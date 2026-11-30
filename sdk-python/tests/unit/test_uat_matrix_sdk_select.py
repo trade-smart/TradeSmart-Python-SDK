@@ -181,7 +181,9 @@ def _fresh_java(tmp_path: Path) -> Path:
     built.write_bytes(b"\xca\xfe\xba\xbe")
     _set_mtime(built, 2_000)
     classpath = root / "target" / "driver.classpath"
-    classpath.write_text(":".join(_deps(tmp_path)), encoding="utf-8")
+    # Maven writes the separator of the machine that builds (`;` on Windows); the harness reads
+    # it on that same machine.
+    classpath.write_text(os.pathsep.join(_deps(tmp_path)), encoding="utf-8")
     _set_mtime(classpath, 2_000)
     return root
 
@@ -209,7 +211,7 @@ def test_build_java_starts_the_driver_class_on_the_built_classpath(
     environ = {"TRADESMART_ENV": "uat"}
     _build(root, tmp_path / "results", environ)
     (built,) = recorded.made
-    classpath = ":".join(
+    classpath = os.pathsep.join(
         [
             str(root / "target" / "classes"),
             str(root / "target" / "driver-classes"),
@@ -397,7 +399,7 @@ def test_the_jvm_options_check_is_for_the_java_driver_only(
     assert len(recorded.made) == 1
 
 
-@pytest.mark.parametrize("text", ["", "  \n", ":", " : :\n"])
+@pytest.mark.parametrize("text", ["", "  \n", os.pathsep, f" {os.pathsep} {os.pathsep}\n"])
 def test_build_java_refuses_a_classpath_file_without_entries(
     recorded: type[Recorded], tmp_path: Path, text: str
 ) -> None:
@@ -420,11 +422,51 @@ def test_build_java_refuses_a_classpath_entry_that_is_not_an_existing_absolute_f
         bad = str(root / "target" / "test-classes")
         Path(bad).mkdir(parents=True)
     path = root / "target" / "driver.classpath"
-    path.write_text(path.read_text(encoding="utf-8") + ":" + bad, encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8") + os.pathsep + bad, encoding="utf-8")
     _set_mtime(path, 2_000)
     reason = _refused(root, tmp_path, recorded)
     assert bad in reason
     assert sdk_select.JAVA_DEPS_COMMAND in reason and sdk_select.JAVA_BUILD_COMMAND in reason
+
+
+@pytest.mark.parametrize(
+    ("sep", "text", "entries"),
+    [
+        pytest.param(":", "/m2/a.jar:/m2/b.jar\n", ["/m2/a.jar", "/m2/b.jar"], id="posix"),
+        pytest.param(":", " : /m2/a.jar ::\n", ["/m2/a.jar"], id="posix-blanks"),
+        pytest.param(
+            ";",
+            "C:\\Users\\runneradmin\\.m2\\a.jar;D:\\m2\\b.jar\r\n",
+            ["C:\\Users\\runneradmin\\.m2\\a.jar", "D:\\m2\\b.jar"],
+            id="windows-drive-letters",
+        ),
+        pytest.param(";", " ; C:\\m2\\a.jar ;;\r\n", ["C:\\m2\\a.jar"], id="windows-blanks"),
+    ],
+)
+def test_classpath_entries_split_on_the_platform_separator(
+    monkeypatch: pytest.MonkeyPatch, sep: str, text: str, entries: list[str]
+) -> None:
+    # Maven's build-classpath joins with the build machine's separator (`;` on Windows, where a
+    # `:` split would cut `C:\...` at its drive letter); the harness reads it on that machine.
+    monkeypatch.setattr(os, "pathsep", sep)
+    assert sdk_select._classpath_entries(text) == entries
+
+
+def test_build_java_reads_and_joins_the_classpath_with_the_windows_separator(
+    recorded: type[Recorded], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows simulated on any OS: the file written and the `-cp` joined with `;`.
+    monkeypatch.setattr(os, "pathsep", ";")
+    root = _fresh_java(tmp_path)
+    assert ";" in (root / "target" / "driver.classpath").read_text(encoding="utf-8")
+    _build(root, tmp_path / "results")
+    (built,) = recorded.made
+    cp = built.command[built.command.index("-cp") + 1]
+    assert cp.split(";") == [
+        str(root / "target" / "classes"),
+        str(root / "target" / "driver-classes"),
+        *_deps(tmp_path),
+    ]
 
 
 def test_build_java_refuses_a_classpath_file_that_is_not_utf8_text(

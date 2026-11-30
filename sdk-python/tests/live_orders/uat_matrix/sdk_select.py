@@ -24,8 +24,9 @@ The Java driver is ``in.tradesmartonline.sdk.liveorders.Driver``, compiled on it
 loopback-only resolver would block every request). It is started as ``java -Xlog:disable
 -Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr -XX:ErrorFile=<results>/driver-stderr/
 hs_err_%p.log -cp <target/classes:target/driver-classes:the runtime jars of
-target/driver.classpath> in.tradesmartonline.sdk.liveorders.Driver`` (JVM log lines and VM output
-never on stdout, the protocol; a crash report under the results folder). ``build_java`` refuses
+target/driver.classpath> in.tradesmartonline.sdk.liveorders.Driver`` (the entries joined, and the
+classpath file read, with the platform's ``os.pathsep``; JVM log lines and VM output never on
+stdout, the protocol; a crash report under the results folder). ``build_java`` refuses
 to start it when the build is missing, stale against ``src/`` or ``pom.xml``, names a jar that is
 not there, or puts the resolver service file on the classpath (``java_build_refusal``; each
 refusal names the command to run), then builds ``DriverSdk`` exactly as for JavaScript.
@@ -34,6 +35,7 @@ refusal names the command to run), then builds ``DriverSdk`` exactly as for Java
 from __future__ import annotations
 
 import contextlib
+import os
 import secrets
 import zipfile
 from collections.abc import Callable, Mapping
@@ -70,9 +72,11 @@ JAVA_DRIVER_CLASS_FILE = Path(JAVA_DRIVER_CLASSES, *JAVA_DRIVER_CLASS.split(".")
     ".class"
 )
 JAVA_SDK_CLASSES = Path("target", "classes")
-# Runtime-scope dependency jars, Maven's ``dependency:build-classpath`` output.
+# Runtime-scope dependency jars, Maven's ``dependency:build-classpath`` output: entries joined by
+# the path separator of the machine that builds (``:`` in the Linux containers, ``;`` on Windows,
+# where a ``:`` split would cut ``C:\...`` at its drive letter). The harness reads the file, and
+# starts ``java``, on that same machine, so both use ``os.pathsep`` (read at call time).
 JAVA_CLASSPATH_FILE = Path("target", "driver.classpath")
-JAVA_PATH_SEP = ":"  # the Linux containers' path separator (the file is written in one)
 # A folder on the driver's classpath holding this file is refused: it is the SDK tests' network
 # guard, which would block every request of a live run.
 JAVA_RESOLVER_SERVICE = Path("META-INF", "services", "java.net.spi.InetAddressResolverProvider")
@@ -187,8 +191,9 @@ def _driver_sdk(
 
 
 def _classpath_entries(text: str) -> list[str]:
-    """The entries of a classpath file (``:``-separated, blanks dropped)."""
-    return [entry.strip() for entry in text.split(JAVA_PATH_SEP) if entry.strip()]
+    """The entries of a classpath file (separated by the platform's ``os.pathsep``, the separator
+    Maven wrote it with on this machine; blanks dropped)."""
+    return [entry.strip() for entry in text.split(os.pathsep) if entry.strip()]
 
 
 def _java_folders(java_root: Path) -> list[Path]:
@@ -275,10 +280,13 @@ def java_build_refusal(java_root: Path = JAVA_ROOT) -> str | None:
 def java_command(java_root: Path = JAVA_ROOT, results_root: Path | None = None) -> list[str]:
     """``java -Xlog:disable -Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr
     -XX:ErrorFile=<results>/driver-stderr/hs_err_%p.log -cp <target/classes:target/driver-classes:
-    the classpath file's entries> in.tradesmartonline.sdk.liveorders.Driver``. The classpath file
-    is Maven's ``dependency:build-classpath`` output (runtime scope), written in the Linux
-    ``sdk-java`` container (entries joined by ``:``, jars in the Maven cache at ``/root/.m2``,
-    which the live-testing image mounts read-only at the same path). The log flags keep every
+    the classpath file's entries> in.tradesmartonline.sdk.liveorders.Driver`` (``:`` standing for
+    the platform's ``os.pathsep``, ``;`` on Windows). The classpath file is Maven's
+    ``dependency:build-classpath`` output (runtime scope), written in the Linux ``sdk-java``
+    container (entries joined by that machine's path separator, ``:``; jars in the Maven cache at
+    ``/root/.m2``, which the live-testing image mounts read-only at the same path); it is read
+    with this machine's ``os.pathsep``, the build and the harness running on the same kind of
+    machine. The log flags keep every
     JVM log line and the VM's console output off stdout, the protocol channel; a crash report
     goes under ``results_root`` (``RESULTS_ROOT`` when ``None``)."""
     entries = _classpath_entries((java_root / JAVA_CLASSPATH_FILE).read_text(encoding="utf-8"))
@@ -289,7 +297,7 @@ def java_command(java_root: Path = JAVA_ROOT, results_root: Path | None = None) 
         *JAVA_LOG_FLAGS,
         f"-XX:ErrorFile={root / JAVA_ERROR_FILE}",
         "-cp",
-        JAVA_PATH_SEP.join(classpath),
+        os.pathsep.join(classpath),
         JAVA_DRIVER_CLASS,
     ]
 

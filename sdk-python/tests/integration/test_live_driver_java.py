@@ -69,7 +69,7 @@ def _require_build() -> None:
 
 def _classpath_entries() -> list[str]:
     text = (JAVA_ROOT / sdk_select.JAVA_CLASSPATH_FILE).read_text(encoding="utf-8")
-    return [e.strip() for e in text.split(sdk_select.JAVA_PATH_SEP) if e.strip()]
+    return [e.strip() for e in text.split(os.pathsep) if e.strip()]  # as the harness reads it
 
 
 def test_the_driver_build_is_the_driver_package_alone_on_the_runtime_jars() -> None:
@@ -107,7 +107,7 @@ def test_the_registered_command_is_the_harness_command() -> None:
         "-cp",
     ]
     assert command[-1] == "in.tradesmartonline.sdk.liveorders.Driver"
-    parts = command[6].split(":")
+    parts = command[6].split(os.pathsep)
     assert parts[:2] == [
         str(JAVA_ROOT / "target" / "classes"),
         str(JAVA_ROOT / "target" / "driver-classes"),

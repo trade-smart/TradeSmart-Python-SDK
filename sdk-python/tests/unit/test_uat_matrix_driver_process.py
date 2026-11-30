@@ -58,6 +58,7 @@ NONCE = "nonce-0123456789abcdef"
 SYNTHETIC_TOKEN = "synthetic-token-not-real-0001"
 # A saved-login token: never in the environment (a driver reads it from the token file).
 LOGIN_TOKEN = "synthetic-login-token-not-real-0002"
+ALGO_CHK_LIMIT = 10  # TradeSmart refuses past 10 order calls in the previous second (ALGO_CHK)
 DRIVER_ENV = {
     "TRADESMART_LIVE_TESTS": "1",
     "TRADESMART_LIVE_ORDER_TESTS": "1",
@@ -1972,6 +1973,7 @@ class TimedFakeSdk(FakeSdk):
     def __init__(self, slow_first: float = 0.3) -> None:
         super().__init__()
         self.instants: list[float] = []
+        self.done: list[float] = []  # when each place request's reply was back
         self.slow_first = slow_first
         self._lock = threading.Lock()
         self._slot = threading.Lock()
@@ -1984,7 +1986,10 @@ class TimedFakeSdk(FakeSdk):
             self.instants.append(time.monotonic())
             if len(self.instants) == 1:
                 time.sleep(self.slow_first)  # a slow reply: the calls behind it queue
-            return super().place_order(**kwargs)
+            try:
+                return super().place_order(**kwargs)
+            finally:
+                self.done.append(time.monotonic())  # the reply is back: the write is over
 
 
 def test_driver_sessions_use_the_normal_worker_count(tmp_path: Path) -> None:
@@ -2015,17 +2020,58 @@ def test_driver_calls_queued_behind_a_slow_reply_still_respect_the_pacer(tmp_pat
         session, contracts=Contracts(day=NOW.date()), profile=Profile(None, None, None)
     )
     assert run.workers == batch.WORKERS  # parallel workers, one send slot
+    pacer = session.order_pacer
+    # The exact instant the pacer counted each call: the clock value its own reserve read.
+    read = threading.local()
+    stamps: list[float] = []
+    clock, reserve = pacer.clock, pacer.reserve
+
+    def reading() -> float:
+        read.now = clock()
+        return float(read.now)
+
+    def counted(n: int = 1) -> float:
+        delay = reserve(n)
+        if delay == 0.0:
+            stamps.extend([read.now] * n)
+        return delay
+
+    pacer.clock = reading
+    pacer.reserve = counted  # type: ignore[method-assign]
+    # Between a call's count and its send the intent line is written and fsynced: uneven under
+    # load (CI, 2026-11-30: a send-gap check failed at index 1). One slow write here makes that
+    # jitter certain, so the checks below must hold with it.
+    intent, written = session.ledger.intent, [0]
+
+    def slow_second_intent(*args: Any, **kwargs: Any) -> str:
+        written[0] += 1
+        if written[0] == 2:
+            time.sleep(0.15)
+        return intent(*args, **kwargs)
+
+    session.ledger.intent = slow_second_intent  # type: ignore[method-assign]
     case = CaseRef("pacing-nse-itc-cnc-lmt-day-buy", "nse")
     session.guard.reserve(case.case_id, 14)
     items = list(range(14))
-    batch._in_pool(run, lambda _i: calls.place(session, PLAN, case), items)
-    assert len(sdk.instants) == 14
-    limit = session.order_pacer.per_second
-    window = session.order_pacer.window
-    slack = 0.1  # the intent line is written between the pacer's count and the send
-    for start, instant in enumerate(sdk.instants[:-limit]):
-        assert sdk.instants[start + limit] - instant >= window - slack, start
-    gate.release_run_lock(session)
+    try:
+        batch._in_pool(run, lambda _i: calls.place(session, PLAN, case), items)
+    finally:
+        gate.release_run_lock(session)
+    assert len(sdk.instants) == len(sdk.done) == len(stamps) == 14
+    limit, window = pacer.per_second, pacer.window
+    # 1. The pacer's guarantee, exact: no more than `limit` counts in any rolling window. (A send
+    #    follows its count after the intent's fsync, so send gaps are not this exact.)
+    for start, stamp in enumerate(stamps[:-limit]):
+        assert stamps[start + limit] - stamp >= window, start
+    # 2. The send slot keeps count and write together (an ordering, no timing slack): a call is
+    #    counted only after the previous write's reply is back, so calls queued behind the slow
+    #    first reply cannot burst out after it.
+    for i in range(len(stamps) - 1):
+        assert stamps[i + 1] >= sdk.done[i], i
+    # 3. What TradeSmart counts (ALGO_CHK, 10 order calls in any second) is never reached by the
+    #    sends: the pacer's margin (6) absorbs the jitter between count and send.
+    for start, sent in enumerate(sdk.instants):
+        assert sum(1 for x in sdk.instants[start:] if x - sent < window) <= ALGO_CHK_LIMIT, start
 
 
 def test_a_driver_send_slot_is_its_own_lock_apart_from_the_request_lock(tmp_path: Path) -> None:
