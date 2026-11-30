@@ -125,9 +125,13 @@ def is_rms_limit(message: str | None) -> bool:
 
 
 def is_lpp_refusal(message: str | None) -> bool:
-    """True for the exchange's LPP price-band refusal (``17070: ... out of the current LPP
-    range.``, seen live on production, 14 Nov 2026)."""
-    return message is not None and "LPP range" in message
+    """True for the exchange's LPP price-band refusal: NSE's ``17070: ... out of the current LPP
+    range.`` (production, 14 Nov 2026) or BSE's ``SELL ORDER PRICE [...] IS BEYOND LPP LIMIT:
+    [...]`` (production mock session, 28 Nov 2026), letter case ignored."""
+    if message is None:
+        return False
+    text = message.upper()
+    return "LPP RANGE" in text or "BEYOND LPP LIMIT" in text
 
 
 def is_order_rate_refusal(message: str | None) -> bool:
@@ -136,14 +140,31 @@ def is_order_rate_refusal(message: str | None) -> bool:
     return message is not None and "exceeds Limit" in message and "current minute" in message
 
 
-def environment_refusal(message: str | None) -> str | None:
+def is_orders_per_second_refusal(message: str | None) -> bool:
+    """True for TradeSmart's per-second order check (``ALGO_CHK: More than 10 orders received in
+    the previous second``, seen live 13 Nov 2026), letter case ignored; never the F27 market
+    refusal (``ALGO_CHK: MKT Order type not allowed for API order``)."""
+    if message is None:
+        return False
+    text = message.upper()
+    return ALGO_CHK in text and "PREVIOUS SECOND" in text
+
+
+def environment_refusal(message: str | None, *, per_second: int | None = None) -> str | None:
     """The kind of an environment-limit refusal that is neutral to the segment's circuit
     breaker (``"LPP band"``, ``"order rate"``), else ``None``. Neither adds to nor resets the
-    breaker's unexpected-rejection count, and neither skips the rest of the family."""
+    breaker's unexpected-rejection count, and neither skips the rest of the family.
+
+    ``per_second``: the order pacer's pace of a run with the owner's mock-only rate switch on
+    (``MatrixSession.environment_refusal``); there an ``ALGO_CHK`` per-second refusal is one
+    too, named with that pace (mock-session design §9 R1 addendum). Without it (every other
+    run, whose 6/s pacer keeps under TradeSmart's 10) it is not."""
     if is_lpp_refusal(message):
         return "LPP band"
     if is_order_rate_refusal(message):
         return "order rate"
+    if per_second is not None and is_orders_per_second_refusal(message):
+        return f"orders per second, paced at {per_second}/s"
     return None
 
 

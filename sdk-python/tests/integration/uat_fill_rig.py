@@ -81,6 +81,8 @@ def add_instruments(market: UatLikeMarket) -> None:
     """The roles the M4, M5 and M12 families use, with synthetic prices."""
     market.add("NSE", "1660", "ITC-EQ", last="400.00", lower="320.00", upper="480.00",
                role="nse-b", instrument="EQ")  # fmt: skip
+    market.add("NSE", "3045", "SBIN-EQ", last="1156.00", tick="0.05", lower="1040.00",
+               upper="1272.00", role="nse-l", instrument="EQ")  # fmt: skip
     market.add("NSE", "11915", "YESBANK-EQ", last="20.00", tick="0.01", lower="16.00",
                upper="24.00", role="nse-t", instrument="EQ")  # fmt: skip
     market.add(

@@ -3,7 +3,7 @@
 One canary per segment first (U9): a canary stuck ``PENDING`` (F26) skips its segment for the
 run, naming the stuck order (cancelled once, never again); a canary that rests lets the
 segment run. The BFO canary is M1's (one per session, whichever module runs first). Then the
-M1 grid on BSE ``ITC`` (EOS rests on BSE). One batch per module run; UAT only (``conftest``).
+M1 grid on BSE ``RELIANCE`` (EOS rests on BSE). One batch per module run; UAT only (``conftest``).
 """
 
 from __future__ import annotations

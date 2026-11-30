@@ -14,6 +14,7 @@ from tests.live_orders.uat_matrix import (
     cases,
     cases_amo,
     cases_burst,
+    cases_modify,
     cases_sliced,
     family,
     pricing,
@@ -412,3 +413,60 @@ def test_the_deep_option_price_is_refused_unless_one_percent_below() -> None:
         cases_sliced.deep_far_buy(near, option=True)
     ok = pricing.PriceSnapshot("X", Decimal("100"), Decimal("0.05"), Decimal("97"))
     assert cases_sliced.deep_far_buy(ok, option=True) == Decimal("97.00")
+
+
+# -- the LPP band (spec 2026-11-14 §9): the deep price and the modify band price -----------------
+
+
+def _lpp(last: str, lower: str | None = None, upper: str | None = None) -> pricing.PriceSnapshot:
+    return pricing.PriceSnapshot(
+        "X", Decimal(last), Decimal("0.05"),
+        lower_lpp=None if lower is None else Decimal(lower),
+        upper_lpp=None if upper is None else Decimal(upper),
+    )  # fmt: skip
+
+
+def test_deep_far_buy_is_clamped_up_to_the_lower_lpp() -> None:
+    assert cases_sliced.deep_far_buy(_lpp("100", "85.01")) == Decimal("85.05")  # tick-ceiled
+    assert cases_sliced.deep_far_buy(_lpp("100", "97.01"), option=True) == Decimal("97.05")
+    assert cases_sliced.deep_far_buy(_lpp("100", "0")) == Decimal("80.00")  # zero: no band
+
+
+@pytest.mark.parametrize(("lower", "option"), [("90.01", False), ("99.01", True)])
+def test_deep_far_buy_refuses_an_lpp_band_too_narrow(lower: str, option: bool) -> None:
+    with pytest.raises(Refusal, match=f"^{pricing.LppTooNarrow}"):
+        cases_sliced.deep_far_buy(_lpp("100", lower), option=option)
+
+
+def test_band_price_turns_back_inside_the_lpp_band() -> None:
+    snapshot = _lpp("100", "95.00", "105.00")
+    price, note = cases_modify.band_price(
+        Decimal("95.00"), -1, Decimal("0.05"), snapshot, far_buy=True
+    )
+    assert price == Decimal("95.05")
+    assert note is not None and "lower LPP band 95.00" in note
+    price, note = cases_modify.band_price(
+        Decimal("105.00"), 1, Decimal("0.05"), snapshot, far_buy=False
+    )
+    assert price == Decimal("104.95")
+    assert note is not None and "upper LPP band 105.00" in note
+
+
+def test_band_price_refuses_an_lpp_band_too_narrow() -> None:
+    with pytest.raises(Refusal, match=f"^{pricing.LppTooNarrow}"):  # no tick fits the band
+        cases_modify.band_price(
+            Decimal("95.00"), -1, Decimal("0.05"), _lpp("100", "95.00", "95.00"), far_buy=False
+        )
+    with pytest.raises(Refusal, match=f"^{pricing.LppTooNarrow}"):  # turned up, not far below
+        cases_modify.band_price(
+            Decimal("99.00"), -1, Decimal("0.05"), _lpp("100", "99.00"), far_buy=True
+        )
+
+
+def test_band_price_without_a_band_is_as_before() -> None:
+    snapshot = pricing.PriceSnapshot("X", Decimal("100"), Decimal("0.05"))
+    assert cases_modify.band_price(
+        Decimal("90.00"), -1, Decimal("0.05"), snapshot, far_buy=True
+    ) == (Decimal("89.95"), None)
+    with pytest.raises(Refusal, match="^a BUY limit of 99.05 is not well below"):
+        cases_modify.band_price(Decimal("99.00"), 1, Decimal("0.05"), snapshot, far_buy=True)

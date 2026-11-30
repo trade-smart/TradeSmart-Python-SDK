@@ -6,7 +6,7 @@ its segment run; one stuck ``PENDING`` (F26, seen on UAT for BSE) is cancelled o
 stuck, its segment is skipped for the run with the reason (naming the stuck order), and the
 order is never cancelled again (one CancelOrder per order per session).
 
-- BSE: the ``ITC`` canary (``cases`` family ``bse``), then the M1 grid on BSE ``ITC``
+- BSE: the ``RELIANCE`` canary (``cases`` family ``bse``), then the M1 grid on BSE ``RELIANCE``
   (``cases.shape_grid("bse", "bse-b")``: EOS rests on BSE); smoke is the six M1 smoke shapes
   plus LMT EOS BUY.
 - BFO: **M1's canary** (``cases`` family ``shapes``). It is listed here so a run of this family

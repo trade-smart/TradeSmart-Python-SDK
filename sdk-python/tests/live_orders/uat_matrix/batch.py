@@ -58,8 +58,9 @@ is False), so cases are judged as on production (F27: MARKET and SL-MKT refused 
 
 Concurrency lives here only (threads; one pytest process). Place calls are paced at
 ``PACE_PER_SECOND`` / ``ORDER_PLACES_PER_MINUTE`` (9/s, 180/min; modifies count per second only),
-under the SDK's own order limits (10/s, 200/min by default, never raised), so the SDK never has to
-refuse an order for its client-side rate limit; and every
+under the SDK's own order limits (10/s, 200/min by default; in a mock session with the owner's
+rate switch the run's ``order_rate`` N and ``pace_per_minute(N)`` places a minute, design §9 R1),
+so the SDK never has to refuse an order for its client-side rate limit; and every
 state-changing call of the run (place, modify, cancel, exit, GTT writes) also waits on the
 session's ``order_pacer`` (6 in any rolling second: TradeSmart's ALGO_CHK counts them all). A
 driver SDK serves one request at a time: its calls take the SDK's send slot before the pacer
@@ -86,7 +87,7 @@ from typing import Any, TypeVar
 
 import pytest
 
-from tests.live_orders import safety
+from tests.live_orders import mock_session, safety
 from tests.live_orders.safety import CHECK_THE_ACCOUNT, Refusal, is_final, status_of
 from tests.live_orders.uat_matrix import calls, expect, pricing
 from tests.live_orders.uat_matrix import cases as case_table
@@ -105,6 +106,7 @@ from tests.live_orders.uat_matrix.ledger import (
     nothing_sent,
     read_book,
 )
+from tests.live_orders.uat_matrix.order_pacer import order_calls_per_second
 from tests.live_orders.uat_matrix.positions import PositionLedger
 from tests.live_orders.uat_matrix.pricing import PriceSnapshot
 from tests.live_orders.uat_matrix.quote_pacer import QuotePacer
@@ -127,9 +129,10 @@ MARKET_FILL = "market order filled"  # an accepted MKT / SL-MKT: counted as a fi
 PASSING = frozenset({PASS, RECORD, XPASS, MARKET_FILL})
 
 PACE_PER_SECOND = 9  # place calls per second (the SDK allows 10)
-# Place calls (one per place, one per slice) per 60 seconds: 180, under the SDK's default of 200
+# Place calls (one per place, one per slice) per 60 seconds: 90 % of the run's order rate
+# (``pace_per_minute``; 180 under the SDK's default of 200, 540 under the mock-only 600)
 # (the order limits' per-minute window; modifies, cancels and exits are not counted, D3).
-ORDER_PLACES_PER_MINUTE = 180
+ORDER_PLACES_PER_MINUTE = 180  # ``pace_per_minute(200)``
 # Fill cases (and the market path) only before this time (IST), outside UAT. On UAT
 # (``session.uat``) there is no cut-off and no market-hours check (owner, 2026-11-13: UAT tests run
 # at any hour; a case the closed market refuses or leaves unfilled is recorded as on any day).
@@ -203,6 +206,30 @@ class Pacer:
                         self._minute.append(now)
                     return
                 self.sleep(wait)
+
+
+def pace_per_minute(order_rate: int) -> int:
+    """The run's place calls per minute for the clients' ``order_rate_limit_per_minute``: 90 %
+    of it, rounded down (200 -> 180, 600 -> 540; mock-session design §9 R1)."""
+    return order_rate * 9 // 10
+
+
+def place_calls_per_second(order_rate: int) -> int:
+    """The run's place calls per second for the clients' order rate: ``PACE_PER_SECOND`` (9,
+    one below the SDK's 10) at the default 200, as before, where the session order pacer's 6/s
+    binds them anyway; with the owner's rate switch the order pacer's own pace
+    (``order_pacer.order_calls_per_second``: 6 up to 360, 9 at 600), never above it, so 600
+    gives 9 places a second, 540 a minute (mock-session design §9 R1 addendum)."""
+    if order_rate == mock_session.DEFAULT_ORDER_RATE:
+        return PACE_PER_SECOND
+    return order_calls_per_second(order_rate)
+
+
+def run_pacer(session: MatrixSession) -> Pacer:
+    """The run's place pacer: ``place_calls_per_second`` and ``pace_per_minute`` of the
+    session's ``order_rate``."""
+    rate = session.order_rate
+    return Pacer(per_second=place_calls_per_second(rate), per_minute=pace_per_minute(rate))
 
 
 # -- plans --------------------------------------------------------------------------------------
@@ -464,6 +491,7 @@ def open_run(
         recorder=Recorder(session.run_dir, run_id=session.run_id, forbidden=forbidden),
         positions=PositionLedger(session.positions_path, forbidden=forbidden),
         watcher=watcher,
+        pacer=run_pacer(session),
     )
     if now is not None:
         run.now = now
@@ -1604,7 +1632,7 @@ def _unknown_later(run: MatrixRun, work: _Work) -> bool:
 
 def _judge_rejection(run: MatrixRun, work: _Work, exp: Expectation, message: str) -> None:
     case, guard = work.case, run.session.guard
-    kind = expect.environment_refusal(message)
+    kind = run.session.environment_refusal(message)
     if kind is not None:
         # An exchange LPP band or the per-minute order count: environment, neutral to the breaker
         # (no ``note_rejection``: not added, not reset), the family goes on.
@@ -1889,7 +1917,7 @@ def _close(run: MatrixRun, work: _Work, closing: str, filled: int) -> None:
     status = status_of(close_row)
     if close.verdict == calls.REJECTED or status == "REJECTED":
         message = message or (close_row.reject_reason if close_row is not None else None) or ""
-        kind = expect.environment_refusal(message)
+        kind = run.session.environment_refusal(message)
         if kind is not None:  # neutral to the breaker (no note_rejection)
             _finish(run, work, ENV_LIMIT, f"environment limit ({kind}) on the closing "
                     f"{closing}: {message}; {kept}", sent=True)  # fmt: skip

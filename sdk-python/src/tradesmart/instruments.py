@@ -14,10 +14,11 @@ import os
 import tempfile
 import time
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import TypeVar
 
 import httpx
 
@@ -40,6 +41,7 @@ from tradesmart.models.base import IST
 
 _ENDPOINT = "script_master"
 _log = get_logger("instruments")
+_T = TypeVar("_T")
 
 
 class _CachedFileGone(Exception):
@@ -467,6 +469,23 @@ class AsyncInstruments(_InstrumentsBase):
         except _CachedFileGone:
             _log.debug("cached %s vanished during the re-check; downloading it", target.name)
             return await self._fetch(exchange, target, {}, now)
+
+    async def read(self, exchange: Exchange | str, read: Callable[[Path], Awaitable[_T]]) -> _T:
+        """Download (or reuse) the script master of ``exchange`` and ``read`` it.
+
+        A file removed between the download and the read (a cleanup job, another process) is
+        downloaded once more; removed again → ``ResponseParseError``. Shared by
+        ``AsyncTradeSmart`` and the stream's live option chains.
+        """
+        path = await self.download(exchange)
+        try:
+            return await read(path)
+        except FileNotFoundError:
+            path = await self.download(exchange)
+        try:
+            return await read(path)
+        except FileNotFoundError:
+            raise vanished_error(path) from None
 
     async def _fetch(
         self, exchange: Exchange | str, target: Path, extra: dict[str, str], now: datetime

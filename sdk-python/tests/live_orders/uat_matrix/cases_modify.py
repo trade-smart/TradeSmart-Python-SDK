@@ -23,9 +23,13 @@ change), the newest ``order_history`` entry shows them and an order-stream updat
 refusal is an environment limit, a refusal where acceptance was expected fails the step, and a
 step that depends on an earlier one that did not apply is skipped. An ambiguous modify or cancel
 (CHECK THE ACCOUNT) stops the sequence: the order gets no further call and the case is CHECK THE
-ACCOUNT. A failed step fails the case (the hook raises at the end, after every step ran); the
-steps are recorded with the case (``notes.steps``; every refusal also in ``notes.modify_refusals``:
-modify answers never count for the segment's circuit breaker), with the views of
+ACCOUNT. On UAT an order seen filled after a step (UAT fills at any price, live 27 Nov 2026: a far
+BUY filled one lot after ``qty-up``, then ``qty-down`` to the filled quantity cancelled the rest)
+ends the modifies: that step is recorded, the rest skip, and the engine records the case
+``uat_filled_far`` (off UAT the fill fails the case). A failed step fails the case (the hook
+raises at the end, after every step ran); the steps are recorded with the case (``notes.steps``;
+every refusal also in ``notes.modify_refusals``: modify answers never count for the segment's
+circuit breaker), with the views of
 ``views.RecordViews`` (attached around the family's batch only). A +1 tick step on an order at
 the upper circuit steps down a tick instead (or skips with the reason). ``items`` builds the
 batch items; ``run_cases`` runs them through ``family.run_cases`` (the session's shared run; the
@@ -37,7 +41,7 @@ unchanged (seen live, 13 Nov 2026: a far BUY clamped to ``lc`` and moved a tick 
 tick that would leave the band steps +1 tick instead (a +1 tick at ``uc`` steps down), noted with
 the step; a far LIMIT BUY stays well below the last price; no tick inside the band: skipped.
 
-Ids ``modify-<role>-<product>-<prctyp>-day-buy``; smoke: the LIMIT on NSE ``ITC``, the NIFTY
+Ids ``modify-<role>-<product>-<prctyp>-day-buy``; smoke: the LIMIT on NSE ``RELIANCE``, the NIFTY
 future and the SENSEX future (one per segment; BFO waits for its canary, F26).
 """
 
@@ -52,7 +56,7 @@ from decimal import Decimal
 from typing import Any
 
 from tests.live_orders import safety
-from tests.live_orders.safety import Refusal, is_final, status_of
+from tests.live_orders.safety import Refusal, ceil_to_tick, floor_to_tick, is_final, status_of
 from tests.live_orders.uat_matrix import batch, calls, expect, family, pricing, views
 from tests.live_orders.uat_matrix import cases as case_table
 from tests.live_orders.uat_matrix.batch import BatchItem, CaseResult, MatrixRun, Placed
@@ -202,6 +206,7 @@ class _Ctx:
     applied: dict[str, bool] = field(default_factory=dict)  # step -> its modify took effect
     refusals: list[dict[str, Any]] = field(default_factory=list)  # every modify refusal
     note: str | None = None  # what a step builder changed from the plain step
+    band: pricing.PriceSnapshot | None = None  # the latest fresh quote a step builder read
 
     @property
     def tick(self) -> Decimal:
@@ -226,27 +231,45 @@ def band_price(
     """``price`` moved by ``ticks`` (+1 / -1), inside the circuit band ``[lc, uc]`` of the fresh
     ``snapshot``; a move that would leave the band goes the other way instead (UAT acknowledges
     a modify outside the band ``Ok`` and leaves the order unchanged). ``far_buy`` (a resting
-    LIMIT BUY): the price stays well below the last price (``safety.WELL_BELOW``). Returns the
-    price and a note when it was turned; ``Refusal`` when no tick fits."""
+    LIMIT BUY): the price stays well below the last price (``safety.WELL_BELOW``). The LPP band
+    of the quote bounds it the same way (``[max(lc, llpp), min(uc, ulpp)]``, spec 2026-11-14 §9).
+    Returns the price and a note when it was turned; ``Refusal`` when no tick fits
+    (``pricing.LppTooNarrow`` when the LPP band is what leaves no room)."""
     lower, upper = snapshot.lower_circuit, snapshot.upper_circuit
+    llpp, ulpp = pricing.lpp_band(snapshot)
 
-    def beyond(value: Decimal) -> str | None:
+    def beyond(value: Decimal) -> tuple[str, bool] | None:  # (the bound, an LPP one)
         if value <= 0 or (lower is not None and value < lower):
-            return f"the lower circuit {lower}"
+            return f"the lower circuit {lower}", False
+        if llpp is not None and value < llpp:
+            return f"the lower LPP band {llpp}", True
         if upper is not None and value > upper:
-            return f"the upper circuit {upper}"
+            return f"the upper circuit {upper}", False
+        if ulpp is not None and value > ulpp:
+            return f"the upper LPP band {ulpp}", True
         return None
 
-    target, note = price + ticks * tick, None
-    bound = beyond(target)
-    if bound is not None:
+    target, note, lpp_turned = price + ticks * tick, None, False
+    hit = beyond(target)
+    if hit is not None:
         turned = price - ticks * tick
-        if beyond(turned) is not None:
+        other = beyond(turned)
+        if other is not None:
+            if hit[1] or other[1]:
+                raise Refusal(
+                    f"{pricing.LppTooNarrow}: no tick of {price} inside the circuits [{lower}, "
+                    f"{uc_text(upper)}] and the LPP band [{llpp}, {uc_text(ulpp)}]"
+                )
             raise Refusal(f"no tick of {price} inside the band [{lower}, {uc_text(upper)}]")
         way = "up" if ticks < 0 else "down"
-        note = f"{target} is beyond {bound}: stepped {way} a tick instead"
-        target = turned
+        note = f"{target} is beyond {hit[0]}: stepped {way} a tick instead"
+        target, lpp_turned = turned, hit[1]
     if far_buy and target > snapshot.last_price * safety.WELL_BELOW:
+        if lpp_turned:
+            raise Refusal(
+                f"{pricing.LppTooNarrow}: the lower LPP band {llpp} turned the BUY limit to "
+                f"{target}, not well below the last price {snapshot.last_price}"
+            )
         raise Refusal(
             f"a BUY limit of {target} is not well below the last price {snapshot.last_price}"
         )
@@ -311,7 +334,7 @@ def _tag(ctx: _Ctx) -> tuple[State, str]:
 
 def _snapshot(ctx: _Ctx) -> pricing.PriceSnapshot:
     try:
-        return pricing.fresh_quote(
+        ctx.band = pricing.fresh_quote(
             ctx.placed.run.session.client,
             ctx.placed.contract,
             uat=ctx.placed.run.session.uat,
@@ -320,6 +343,37 @@ def _snapshot(ctx: _Ctx) -> pricing.PriceSnapshot:
         )
     except Refusal as exc:
         raise _Skip(exc.reason) from exc
+    return ctx.band
+
+
+def _at_circuit(
+    target: State, previous: State, band: pricing.PriceSnapshot | None, tick: Decimal
+) -> str | None:
+    """Which price the step changed (``target`` against ``previous``) sits on a circuit limit
+    of ``band`` (the limit on the tick grid, as the builders send it), or ``None``."""
+    if band is None:
+        return None
+    limits = {
+        "lower circuit": None
+        if band.lower_circuit is None
+        else ceil_to_tick(band.lower_circuit, tick),
+        "upper circuit": None
+        if band.upper_circuit is None
+        else floor_to_tick(band.upper_circuit, tick),
+    }
+    changed = (
+        (name, new)
+        for name, new, old in (
+            ("price", target.price, previous.price),
+            ("trigger", target.trigger_price, previous.trigger_price),
+        )
+        if new != old
+    )
+    for name, value in changed:
+        for limit_name, limit in limits.items():
+            if value is not None and limit is not None and value == limit:
+                return f"the new {name} {value} is the {limit_name}"
+    return None
 
 
 def _to_stop(ctx: _Ctx) -> State:
@@ -518,6 +572,7 @@ def _modify_step(ctx: _Ctx, step: Step) -> None:
     entry: dict[str, Any] = {"step": step.name, "expect": step.expect}
     ctx.steps.append(entry)
     ctx.note = None
+    ctx.band = None
     try:
         built = step.build(ctx)
     except _Skip as exc:
@@ -548,12 +603,25 @@ def _modify_step(ctx: _Ctx, step: Step) -> None:
     strict = step.expect == ACCEPT
     check = _verify(ctx, _wanted(step, target, tag), step.status, before, strict=strict)
     entry.update(check)
+    previous = ctx.state
     ctx.state = target if check["book"] == "ok" else ctx.state.seen(ctx.row)
     uat = ctx.placed.run.session.uat
     if step.expect == ACCEPT and check["problems"] and uat and step.name in UAT_RECORDED_STEPS:
         entry["result"] = RECORDED  # UAT (13 Nov 2026): acknowledged Ok, not applied
         entry["note"] = UAT_RECORDED_STEPS[step.name]
         ctx.applied[step.name] = check["book"] == "ok"
+    elif (
+        step.expect == ACCEPT
+        and check["problems"]
+        and check["book"] != "ok"
+        and (edge := _at_circuit(target, previous, ctx.band, ctx.tick)) is not None
+    ):
+        # Production mock session, 28 Nov 2026: a modify whose new limit was the upper circuit was
+        # acknowledged Ok and not applied, with no refusal in the history. Owner: send it; when
+        # it is ignored, record it (the exchange's edge behaviour, not the SDK's).
+        entry["result"] = RECORDED
+        entry["note"] = f"acknowledged Ok, not applied: {edge}"
+        ctx.applied[step.name] = False
     elif step.expect == ACCEPT:
         entry["result"] = PASS if not check["problems"] else FAIL
         if check["problems"]:
@@ -573,7 +641,8 @@ def _note_refusal(ctx: _Ctx, entry: Mapping[str, Any]) -> None:
 
 def _refused(ctx: _Ctx, step: Step, entry: dict[str, Any]) -> None:
     words = entry["words"]
-    if expect.is_rms_limit(words) or expect.environment_refusal(words) is not None:
+    session = ctx.placed.run.session
+    if expect.is_rms_limit(words) or session.environment_refusal(words) is not None:
         entry["result"] = ENV_LIMIT
     elif step.expect == REJECT:
         entry["result"] = PASS
@@ -595,7 +664,7 @@ def _cancel_step(ctx: _Ctx) -> bool:
     assert order_id is not None
     row = _book_row(ctx) or ctx.row
     if is_final(status_of(row)):
-        entry.update(result=SKIPPED, reason=f"already {status_of(row)} (validity-ioc)")
+        entry.update(result=SKIPPED, reason=f"already {status_of(row)}")
         ctx.row = row
         return True
     before = _updates(ctx)
@@ -760,17 +829,33 @@ class ModifySequence:
         stored = _stored_as_limit(placed, ctx.state)
         if stored is not None and not placed.run.session.uat:
             ctx.failures.append(stored)  # off UAT a stop must stay a stop; on UAT: uat_stop_open
+        uat = placed.run.session.uat
+        filled_at: int | None = 0 if uat and _filled(ctx.row) else None
         try:
+            sent: tuple[int, int] | None = None  # (failures, steps) before the last modify sent
             for step in steps:
+                if filled_at is None and uat and sent is not None and _fill_in_book(ctx):
+                    filled_at = _record_fill_step(ctx, sent)  # filled during the step sent last
+                if filled_at is not None:
+                    ctx.steps.append(_skipped_after_fill(step.name, step.expect, ctx.row))
+                    continue
                 if stored is not None and step.name in STOP_ONLY_STEPS:
                     ctx.steps.append(
                         {"step": step.name, "expect": step.expect, "result": SKIPPED,
                          "reason": stored}
                     )  # fmt: skip
                     continue
+                sent = (len(ctx.failures), len(ctx.steps))
                 _modify_step(ctx, step)
+                if uat and _filled(ctx.row):
+                    filled_at = _record_fill_step(ctx, sent)
+            if filled_at is None and uat and sent is not None and _fill_in_book(ctx):
+                filled_at = _record_fill_step(ctx, sent)
+            modify_failures = len(ctx.failures)  # the cancel step's own checks are never excused
             final = _cancel_step(ctx)
-            if final and self.after_cancel:
+            if filled_at is not None and self.after_cancel:
+                ctx.steps.append(_skipped_after_fill("modify-after-cancel", REJECT, ctx.row))
+            elif final and self.after_cancel:
                 _after_cancel(ctx)
             elif self.after_cancel:
                 ctx.steps.append(
@@ -779,8 +864,45 @@ class ModifySequence:
                 )  # fmt: skip
         except _Stop:
             return  # CHECK THE ACCOUNT: the engine judges the case from the outcome
+        if filled_at is not None:  # the engine records the fill (uat_filled_far)
+            del ctx.failures[filled_at:modify_failures]
         if ctx.failures:
             raise AssertionError("modify steps failed: " + " | ".join(ctx.failures))
+
+
+def _filled(row: Order | None) -> bool:
+    return row is not None and (row.filled_quantity or 0) > 0
+
+
+def _fill_in_book(ctx: _Ctx) -> bool:
+    """On UAT, one read-only book read before the next modify: a fill a step's own checks did not
+    see (it came after their book read, or the step was refused) stops the sequence."""
+    row: Order | None = None
+    with contextlib.suppress(Exception):  # a read; unreadable means no fill seen
+        row = _book_row(ctx)
+    if not _filled(row):
+        return False
+    ctx.row = row
+    return True
+
+
+def _skipped_after_fill(name: str, expected: str, row: Order | None) -> dict[str, Any]:
+    return {"step": name, "expect": expected, "result": SKIPPED, "reason": _fill_reason(row)}
+
+
+def _fill_reason(row: Order | None) -> str:
+    return f"the order filled on UAT ({describe(row)}): no further modify ({batch.UAT_FILLED_FAR})"
+
+
+def _record_fill_step(ctx: _Ctx, sent: tuple[int, int]) -> int:
+    """The step during which UAT filled the order (it fills at any price, live 27 Nov 2026): its
+    views cannot show the change, so a failure of it is recorded with the fill. Returns the count
+    of failures before it: those of earlier steps still fail the case."""
+    failures, index = sent
+    entry = ctx.steps[index]
+    if entry.get("result") == FAIL or len(ctx.failures) > failures:
+        entry.update(result=RECORDED, note=_fill_reason(ctx.row))
+    return failures
 
 
 # -- the family's batch -----------------------------------------------------------------------

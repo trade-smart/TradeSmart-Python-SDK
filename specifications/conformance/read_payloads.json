@@ -244,6 +244,40 @@
     },
     {
       "expected": {
+        "body": "jData={\"uid\":\"TEST123\",\"exch\":\"NFO\",\"tsym\":\"NIFTY24NOV26C24000\",\"strprc\":\"24000\",\"cnt\":\"50\"}",
+        "endpoint": "GetOptionChain"
+      },
+      "input": {
+        "arguments": {
+          "count": 50,
+          "exchange": "NFO",
+          "strike_price": "24000",
+          "tradingsymbol": "NIFTY24NOV26C24000"
+        },
+        "call": "option_chain"
+      },
+      "name": "option_chain_count_50_is_the_cap"
+    },
+    {
+      "expected": {
+        "error": "RequestValidationError",
+        "fields": [
+          "cnt"
+        ]
+      },
+      "input": {
+        "arguments": {
+          "count": 51,
+          "exchange": "NFO",
+          "strike_price": "24000",
+          "tradingsymbol": "NIFTY24NOV26C24000"
+        },
+        "call": "option_chain"
+      },
+      "name": "error_option_chain_count_51"
+    },
+    {
+      "expected": {
         "body": "jData={\"uid\":\"TEST123\",\"exch\":\"NSE\",\"token\":\"22\"}",
         "endpoint": "TPSeries"
       },
@@ -434,7 +468,7 @@
       "name": "gtt_alert_types_sends_uid_only"
     }
   ],
-  "description": "Read-method arguments (uid TEST123) to the endpoint and the exact request body, or {\"error\": \"RequestValidationError\", \"fields\": [...]} (wire keys, see order_validation.json) when the arguments are rejected before anything is sent. input.call names the client method, input.arguments its parameters; a time argument is {\"datetime\": ISO 8601} (an offset is required), {\"date\": YYYY-MM-DD} (00:00 IST) or an integer of epoch seconds; a float or text time is rejected. Ids and tokens must be strings (an integer is rejected, never converted). OrderBook sends uid only; EODChartData sends sym = EXCH:TSYM, from, to and no uid; optional TPSeries keys (st, et, intrv) are omitted when not given. GetPendingGTTOrder and GetEnabledGTTs send uid only; GetTrgOi sends uid and actid.",
+  "description": "Read-method arguments (uid TEST123) to the endpoint and the exact request body, or {\"error\": \"RequestValidationError\", \"fields\": [...]} (wire keys, see order_validation.json) when the arguments are rejected before anything is sent. input.call names the client method, input.arguments its parameters; a time argument is {\"datetime\": ISO 8601} (an offset is required), {\"date\": YYYY-MM-DD} (00:00 IST) or an integer of epoch seconds; a float or text time is rejected. Ids and tokens must be strings (an integer is rejected, never converted). OrderBook sends uid only; EODChartData sends sym = EXCH:TSYM, from, to and no uid; optional TPSeries keys (st, et, intrv) are omitted when not given. GetPendingGTTOrder and GetEnabledGTTs send uid only; GetTrgOi sends uid and actid. The option_chain count (cnt) is 1 to 50.",
   "source": "tradesmart.TradeSmart read methods (request captured by an in-memory transport)",
   "tolerance": {}
 }

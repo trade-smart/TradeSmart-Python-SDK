@@ -35,7 +35,7 @@ client = TradeSmart.from_env(config=config)
 | `order_rate_limit_per_second` | `10` | Orders per second the client sends (integer 1 to 30); a rate above 10 needs an exchange-approved strategy and algo ID, so it requires `algo_id` (else `ConfigurationError`). |
 | `order_rate_limit_per_minute` | `200` | PlaceOrder calls per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart documents 600, but production refused an order once 200 had been received in the current minute, so the default is 200. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
 | `algo_id` | `None` | Exchange-approved algo ID, sent as `algo_id` on every `PlaceOrder` and `ModifyOrder` (every `place_sliced_order` slice too); a per-call `algo_id=` overrides it. A non-blank string or `None`. |
-| `user_agent` | `"tradesmart-python/2.1.0"` | `User-Agent` header; `tradesmart-python/<version>` is always included. Printable ASCII only: control characters and non-ASCII text are rejected. |
+| `user_agent` | `"tradesmart-python/2.2.0"` | `User-Agent` header; `tradesmart-python/<version>` is always included. Printable ASCII only: control characters and non-ASCII text are rejected. |
 | `log_payloads` | `False` | Log (redacted) request payloads at DEBUG. |
 | `check_token_expiry` | `True` | Refuse calls locally once a held `AccessToken` passed 06:00 IST. `False` lets the server decide. |
 | `heartbeat_interval` | `30.0` | Seconds between stream heartbeats; twice this without any frame means a dead connection. |
@@ -83,6 +83,7 @@ The SDK enforces these limits per client instance:
 | `place_order` (and `PlaceMultiOrder` via `request()`) | `order_rate_limit_per_second` (10; up to 30 with `algo_id`) | `order_rate_limit_per_minute` (200; up to 600) |
 | `quote` (and `GetQuotesMultiple` via `request()`) | 100 | 1,000 |
 | `historical_data` | 100 | 1,000 |
+| `option_chain` (and `option_chain_snapshot`'s chain lookup and `GetOptionChain` via `request()`; fixed, not a setting) | 5 | 60 |
 | everything else | no limit | no limit |
 
 - `"wait"` mode (default): a call waits for a free slot. An order waits at most

@@ -1,7 +1,8 @@
 """UAT matrix family M16: OCO orders (``cases_oco``; writes at any hour on UAT, as the GTT cases;
 ``cases_oco.write_refusal`` keeps the market-hours rule for any other session).
 
-- ``oco-far-buy`` (smoke): a far BUY OCO on NSE ``ITC-EQ`` placed once, read back, its stop-loss
+- ``oco-far-buy`` (smoke): a far BUY OCO on NSE ``RELIANCE-EQ`` placed once, read back, its
+  stop-loss
   modified once, cancelled, confirmed gone and never fired, then a modify on the cancelled id
   (expected ``OrderRejectedError``).
 - ``oco-far-sell``, ``oco-far-sl-lmt`` (full): the mirror, and a stop-loss leg of ``SL-LMT``.

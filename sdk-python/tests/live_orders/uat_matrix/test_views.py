@@ -1,7 +1,7 @@
 """UAT matrix family M9: views and stream cross-checks, sync and async (live, UAT only).
 
 One order per status path (OPEN -> modified -> CANCELED, REJECTED off-tick, TRIGGER_PENDING ->
-CANCELED, IOC CANCELED, COMPLETE fill with its closing SELL) on NSE ``ITC`` and the NIFTY ATM
+CANCELED, IOC CANCELED, COMPLETE fill with its closing SELL) on NSE ``RELIANCE`` and the NIFTY ATM
 call; every view (book, history, trades, positions, the stream) must agree with the book. First
 through ``TradeSmart`` + ``TradeSmartStream`` (the batch engine), then the same paths through
 ``AsyncTradeSmart`` + ``AsyncTradeSmartStream`` (``calls_async``), both on the session's shared

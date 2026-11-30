@@ -15,6 +15,8 @@ RATE_LIMITS: dict[str, tuple[tuple[int, float], ...]] = {
     "place_order": ((10, 1.0), (200, 60.0)),
     "quotes": ((100, 1.0), (1000, 60.0)),
     "tpseries": ((100, 1.0), (1000, 60.0)),
+    # GetOptionChain (sdk-behaviour 2.3): fixed, no ClientConfig field raises it.
+    "option_chain": ((5, 1.0), (60, 60.0)),
 }
 
 

@@ -1,7 +1,7 @@
 # TradeSmart SDK behaviour contract
 
 Language-neutral contract for every TradeSmart API V2 SDK. An SDK that follows this document
-behaves like the reference implementation, the Python SDK 2.1.0 (`sdk-python/`), without its code
+behaves like the reference implementation, the Python SDK 2.2.0 (`sdk-python/`), without its code
 being read. Python names are used for examples; other languages translate them (section 2).
 
 Keywords: **must** = required for conformance; **should** = recommended; **may** = optional.
@@ -76,6 +76,11 @@ encoding"). An SDK test suite should load each file and assert every case.
 | `script_master_freshness.json` | Required | Script-master cache and re-check decisions (8.2) |
 | `stream_backlog.json` | Required | Stream backpressure merge rule (9.7) |
 | `slice_plan.json` | Required | Sliced-order slice sizes and refusals (5.7) |
+| `chain_window.json` | Required | Live option chain window selection and the auto-recentre distance rule (9.9) |
+| `chain_holders.json` | Required | Touchline key holders (client and live chains): the `t` / `u` sent and the keys delivered to the client (9.4, 9.9) |
+
+`chain_window.json` and `chain_holders.json` have their own case shapes (no `input` /
+`expected` pair), described in `conformance/README.md`.
 
 The Greeks and analytics result types and the `StreamState` / `Buildup` enums are in
 `models.md` with the response models; their functions are listed in 10.8 and 11.5.
@@ -154,11 +159,11 @@ client id. "List" returns are empty lists for the "no data" signal (4.3).
 | `search_instruments(text)` | `SearchScrip` | `text: str` | `uid`, `stext` | `list[ScripMatch]` (from `values`) |
 | `quote(exchange, token)` | `GetQuotes` | `exchange`, `token: str` (any string, no format check; a non-string such as `2885` → `RequestValidationError` field `token`, never converted) | `uid`, `exch`, `token` | `Quote` |
 | `security_info(exchange, token)` | `GetSecurityInfo` | as `quote` | `uid`, `exch`, `token` | `SecurityInfo` |
-| `option_chain(exchange, tradingsymbol, strike_price, count)` | `GetOptionChain` | `count: int >= 1` (no maximum) | `uid, exch, tsym, strprc, cnt` | `list[OptionContract]` (from `values`) |
+| `option_chain(exchange, tradingsymbol, strike_price, count)` | `GetOptionChain` | `count: int` from 1 to 50; outside → `RequestValidationError` field `cnt`, nothing sent; rate group `option_chain` (3.4) | `uid, exch, tsym, strprc, cnt` | `list[OptionContract]` (from `values`) |
 | `historical_data(exchange, token, from_date=None, to_date=None, interval=None)` | `TPSeries` | times: aware datetime, date (00:00 IST) or epoch seconds; `interval` minutes (an integer or its text) in `1,3,5,10,15,30,60,120,240` | `uid, exch, token[, st, et, intrv]` (omitted when `None`) | `list[Candle]` (newest first) |
 | `daily_history(exchange, tradingsymbol, from_date, to_date)` | `EODChartData` | as above | `sym` = `EXCH:TSYM`, `from`, `to` (no `uid`) | `list[DailyCandle]` |
 | `option_greeks(exchange, tradingsymbol, *, rate=0.065, dividend_yield=0.0, option_price=None, underlying_price=None, spot_price=None, expiry_time=None)` | script master + `GetQuotes` | section 10.7 | — | `OptionGreeks` |
-| `option_chain_snapshot(exchange, tradingsymbol, strike_price, count=25)` | `GetOptionChain` + `GetQuotes` | section 11.4 | — | `OptionChainSnapshot` |
+| `option_chain_snapshot(exchange, tradingsymbol, strike_price, count=25)` | `GetOptionChain` + `GetQuotes` | section 11.4; `count` from 1 to 50 as `option_chain` (outside → `RequestValidationError` field `cnt` before any request) | — | `OptionChainSnapshot` |
 | `buildup(exchange, token)` | `GetQuotes` + `TPSeries` | section 11.3 | — | `BuildupReading` |
 | `instruments(exchange)` | script master | `exchange` | GET (8) | `list[dict[str,str]]` |
 | `download_instruments(exchange, dest_dir=None, *, force=False)` | script master | | GET (8) | path of `<EXCH>_symbols.txt` |
@@ -276,6 +281,7 @@ Validation (raises `RequestValidationError`, nothing is sent):
 | Lifecycle | `connect()`, `close()`, `async with`, `async for msg in stream` | `start(timeout=None)`, `stop(timeout=5.0)`, `run_forever()`, `with` |
 | Subscriptions | `subscribe_touchline/unsubscribe_touchline(instruments)`, `subscribe_depth/unsubscribe_depth(instruments)`, `subscribe_orders/unsubscribe_orders()`, `subscribe_positions/unsubscribe_positions()` | same (blocking) |
 | State | `state`, `reconnect_count`, `heartbeat_acks`, `snapshot(key)` | same |
+| Live option chain | `await option_chain(exchange, symbol, *, expiry=None, strike=None, count=25, underlying=None, auto_recenter=False, on_update=None)` | `option_chain(...)` (same parameters, blocking) |
 
 `instruments` is one `"EXCH|TOKEN"` string, one `(exchange, token)` pair, or a list of them. Any
 other argument, including a non-iterable one (`22`, `None`), raises `RequestValidationError`
@@ -541,7 +547,7 @@ Python reference: `_transport/sync_http.py`, `_transport/async_http.py`, `_trans
 | Authorize | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` |
 | Script master | `GET https://v2api.tradesmartonline.in/{EXCH}_symbols.txt.zip` |
 | `Authorization` | `Bearer <access_token>` on every REST call except `GenAcsTok` through `generate_session()` (none); `request()` always sends it (2.5) |
-| `User-Agent` | `tradesmart-<lang>/<version>` (Python: `tradesmart-python/2.0.0`) on REST, WebSocket handshake and script-master downloads. A configured `user_agent` without this token gets it appended after a space. `user_agent` must be printable ASCII (U+0020 to U+007E): a control or non-ASCII character → `ConfigurationError` when the configuration is created (value never echoed). |
+| `User-Agent` | `tradesmart-<lang>/<version>` (Python 2.2.0: `tradesmart-python/2.2.0`) on REST, WebSocket handshake and script-master downloads. A configured `user_agent` without this token gets it appended after a space. `user_agent` must be printable ASCII (U+0020 to U+007E): a control or non-ASCII character → `ConfigurationError` when the configuration is created (value never echoed). |
 | Content-Type | none required |
 
 All base URLs are configurable (12); `http(s)://` and `ws(s)://` schemes are validated.
@@ -603,6 +609,7 @@ Sliding windows per client instance and per group; a call is recorded only when 
 | orders (`place_order`) | `PlaceOrder`, `PlaceMultiOrder` | `order_rate_limit_per_second` (default 10, 1 to 30; above 10 needs `algo_id`) / 1 s and `order_rate_limit_per_minute` (default 200, 1 to 600) / 60 s |
 | quotes | `GetQuotes`, `GetQuotesMultiple` | 100 / 1 s and 1000 / 60 s |
 | tpseries | `TPSeries` | 100 / 1 s and 1000 / 60 s |
+| option_chain | `GetOptionChain` | 5 / 1 s and 60 / 60 s (fixed: not a `ClientConfig` setting, cannot be raised or turned off) |
 | — | everything else (incl. Modify/Cancel) | none |
 
 | Mode | Behaviour |
@@ -611,6 +618,14 @@ Sliding windows per client instance and per group; a call is recorded only when 
 | `raise` | Raise `RateLimitError` (with `retry_after`) at once. |
 
 The official docs say 30 per second and 600 per minute for orders; the owner reports that most client accounts are limited to 10 orders per second, and that a higher rate needs an exchange-approved strategy and its algo ID, which the TradeSmart backend checks. The SDK therefore defaults to 10 per second and lets the caller raise it to at most 30 with `order_rate_limit_per_second`. The docs name the field: `algo_id` on `PlaceOrder` and `ModifyOrder`, "Required when placing more than 10 orders per second" (F29, resolved; 2.4). A configuration with `order_rate_limit_per_second` above 10 and no `ClientConfig.algo_id` is refused with `ConfigurationError` when it is built (12). The per-minute window defaults to 200, not the documented 600, because production refused an order on 14 Nov 2026 with "Order Recieved 202 in a current minute exceeds Limit 200 for user" (F33); `order_rate_limit_per_minute` (an integer 1 to 600, never below `order_rate_limit_per_second`) raises it if TradeSmart confirms a higher limit for the account. Only PlaceOrder and PlaceMultiOrder count in this window (F33 asks TradeSmart whether ModifyOrder, CancelOrder and ExitSNOOrder do too). With the default `order_rate_limit_max_wait` of 1 s a call that would wait longer than that for the minute window raises `RateLimitError` with `retry_after` set to the wait and nothing is sent. The message keeps the prefix `client-side rate limit for <group>` and names the window that refused, for example `client-side rate limit for place_order (200 per minute)` or `(10 per second)`; `place_sliced_order`'s up-front refusal names the minute window.
+
+The `option_chain` group protects the service: the docs give `GetOptionChain` no limit, and these
+numbers are TradeSmart's own decision as the API owner. They count requests (each returns a whole
+contract list); the quotes a chain snapshot then sends stay in the quotes group. Like the quotes and
+tpseries groups it is per client instance, applies to typed calls and to `request("GetOptionChain",
+...)` alike, and follows `rate_limit_mode` (`wait` sleeps without a cap, `raise` raises at once);
+the refusal message is `client-side rate limit for option_chain (5 per second)` or `(60 per
+minute)`. Continuous chain watching belongs on the stream (9.9), which sends no REST request.
 
 The limiter is acquired before each attempt, including retries. A client-side `RateLimitError`
 is not retried.
@@ -1457,6 +1472,31 @@ a tuple that is not one pair, or an invalid key raises `RequestValidationError`.
   and never by neither), and an unsubscribe cannot be undone by a replay that read the registry
   before it. `SubscriptionLimitError` is checked after taking the lock, still before anything is
   sent or registered.
+- **Holders of touchline keys.** The registry keeps, per touchline key, its set of holders: the
+  client itself (one holder however often it subscribes) and each live option chain (9.9). The
+  replay and the 1000 limit use the union of every holder's keys, each key counted once. A stream
+  without chains behaves exactly as before:
+  - The client's `subscribe_touchline` always sends `t` for every key given, held or not (a
+    re-subscribe still gets a fresh acknowledgement), and makes the client a holder.
+  - The client's `unsubscribe_touchline` always removes the client as a holder of the keys given,
+    and sends `u` only for those of them that no chain holds.
+  - A chain sends `t` only for keys that had no holder before it, and `u` only for keys it was the
+    last holder of. Acquiring a key it already holds, or releasing one another holder still holds,
+    sends nothing.
+  - Holder changes take the same send lock as subscriptions and the replay, so a chain created,
+    recentred or closed during a replay sends every key exactly once and leaves none subscribed
+    that no holder holds.
+- **Tick delivery.** A `tk` / `tf` is withheld from the client's handlers (`on_message`,
+  `on_touchline`, iteration) **only** when its key is held by at least one chain and not by the
+  client. Withheld ticks feed the chains alone and never enter the client's delivery buffer or its
+  backlog count (9.7). Every other tick reaches the client's handlers as before: keys the client
+  holds, and keys no one holds (such as late ticks after a `u`). So a stream without chains behaves
+  exactly as before, and a key the client unsubscribed stops reaching it while a chain still holds
+  it, then reaches it again (late ticks) once the last holder has let go. The merged snapshot (9.3)
+  is kept for every key, whoever holds it. Depth keys, order and position updates are unchanged.
+  The `uk` (unsubscribe acknowledgement) that a chain's `u` causes is not a touchline message and
+  still reaches the client's handlers, like every other non-touchline message.
+- Vectors for the holder rules and tick delivery: `chain_holders.json`.
 
 ### 9.5 Heartbeat, liveness and reconnect
 
@@ -1557,6 +1597,159 @@ the same 2 s wait and cancellation.
   received messages were not delivered to the callbacks (M order/position updates)".
   `on_disconnect` and `on_error` still run as described above. A terminal error (not a `stop()`)
   still delivers the messages received before it, then calls `on_error`.
+
+### 9.9 Live option chain
+
+A live option chain watches one option series on the stream: its contracts come from the script
+master (8), its prices and open interest from touchline ticks. Building, reading, recentring,
+reconnecting and closing a chain **must not** send any REST request to the API (no `GetQuotes`,
+no `GetOptionChain`, nothing else); the script-master file download (8.1, 8.2) is the only HTTP
+traffic. Continuous watching belongs here; `option_chain_snapshot()` (11.4) is the one-off read.
+
+**Entry point.** On both streams (2.6):
+
+```python
+chain = stream.option_chain(
+    "NFO", "NIFTY",
+    expiry=None,          # date; None = the nearest expiry not yet past its close (10.2)
+    strike=None,          # centre; None = the underlying's price once known (needs underlying)
+    count=25,             # listed strikes on each side of the centre (1..50)
+    underlying=None,      # optional instrument key, e.g. "NSE|26000"
+    auto_recenter=False,  # needs underlying
+    on_update=None,       # callable(chain, row)
+)
+```
+
+The async factory is awaited (Python: `await stream.option_chain(...)`); the sync one blocks.
+Other languages keep the names in their case style (`optionChain`, `autoRecenter`, `onUpdate`,
+2.1). A chain is usable as a context manager (`with` / `async with`, or the language's
+equivalent), which calls `close()`.
+
+**Validation.** Before anything is downloaded or subscribed, the factory raises `ValueError` for:
+an exchange without options in the script master (only `NFO`, `BFO`, `MCX`, `CDS`, `BCD` are
+accepted), `count` not an integer from 1 to 50, `auto_recenter` without `underlying`, and neither
+`strike` nor `underlying` given. SDKs without `ValueError` raise their equivalent (JavaScript:
+`RangeError`). On the sync stream `on_update` must be a plain function, as
+every sync callback (2.6, 9.8): an `async def` function (or an object whose `__call__` is
+`async def`) raises `TypeError` naming `on_update`, also before anything is downloaded or
+subscribed.
+
+**Contracts.** From the script master of `exchange`, through the same download, refresh and parse
+path as `option_greeks` (8, 8.4, 10.4): the option rows whose `Symbol` equals `symbol` (compared
+trimmed and ignoring case) and whose `Expiry` equals the expiry; `expiry=None` takes the nearest
+listed expiry whose expiry instant (10.2) is after now. Option rows with an unparsable `Expiry`,
+strike, `OptionType` (not `CE` / `PE`) or a blank `Token` are skipped, never raised. The stream
+reads the script master on its own (it has no REST client), from the same instruments folder (12)
+and cache as a client. `symbol` is the script master's `Symbol` column as filed (`NIFTY`,
+`BANKNIFTY`; on BFO the SENSEX options are `BSXOPT`, F28); the SDK maps no index names. No
+matching contract raises `ValueError` naming the symbol, exchange and expiry, and listing (sorted)
+up to five option `Symbol`s of that exchange that start with the same first letter, before
+anything is subscribed; on BFO, when `symbol` is not `BSXOPT`, the message ends with exactly
+`; on BFO the SENSEX options are filed under Symbol BSXOPT` (a first-letter list alone can never
+point a `SENSEX` caller there). A script-master download failure raises its error (8.2); nothing
+is subscribed and the stream stays usable.
+
+**Window.** The listed strikes are the distinct strikes of the series, sorted ascending. The
+**pivot** is the listed strike nearest to the centre (the requested `strike`, or the underlying's
+last price); when two are equally near, the **lower** one. The window is the `count` listed
+strikes at or below the pivot (the pivot included) and the `count` listed strikes above it, fewer
+at the edges of the listed range (no error), each with its CE and PE: at most `4 × 50 = 200`
+contracts, plus the underlying. Strikes are counted in listed steps, never in price steps, so a
+gap in the listed strikes is one step. This is the size `GetOptionChain` documents (`cnt` strikes
+on each side for CE and PE); the docs do not say on which side the mid strike falls, and "at or
+below" is the SDK's choice. Vectors: `chain_window.json` (`cases`).
+
+**Rows and reading.**
+- `rows()` returns the window's `ChainRow`s (11.5), sorted by strike, then CE before PE (the
+  snapshot's order). Values come from the stream's merged snapshot of each key (9.3), so a row
+  starts with the touchline acknowledgement's values and changes with each feed. `ChainRow` has
+  four more optional fields, null by default (so `option_chain_snapshot()` is unchanged): `bid`
+  (wire `bp1`), `ask` (`sp1`), `previous_open_interest` (`poi`) and `updated_at` (the receive
+  instant, IST-aware, of the last touchline message, acknowledgement or tick, received for that
+  key while the chain holds it; null until the first one).
+- `snapshot()` returns an `OptionChainSnapshot` (11.5) of the current values, so `pcr()`,
+  `max_pain()` and the analytics work unchanged; contracts with no tick yet are named in `missing`;
+  its `tradingsymbol` is the `symbol` passed and its `fetched_at` the instant of the read
+  (IST-aware), not a tick time.
+- `strikes` (the window's strikes), `expiry`, `exchange`, `symbol` and `centre` (the pivot) are
+  read-only attributes.
+- With `strike=None` the first centre is taken from the underlying's first tick, or, when the
+  underlying was already held by the client or another chain at creation (no new acknowledgement
+  comes), from the price the stream has for it, under the same 5-second wait and ignoring a
+  missing or non-positive price; the factory then returns once that first window is in place, so
+  `rows()` is filled at once. When the chain itself subscribes the underlying, it waits for the
+  acknowledgement (a price cached from an earlier holding may be stale). Until then `rows()` is
+  empty and no option contract is subscribed.
+
+**Updates.**
+- Sync stream: `on_update(chain, row)` runs on the callback thread (9.8) after the stream has
+  merged a tick for one of the chain's contracts, and after the client's own `on_touchline` when
+  that tick also reaches the client (9.4). An exception in it goes to `on_error`, like any callback.
+- Async stream: a chain is fed in the receive path itself, whether or not the client consumes
+  messages. A plain `on_update` runs inline there; an `on_update` that returns an awaitable has
+  it started as a task, never awaited inline, so a slow callback cannot hold up receiving.
+  Exceptions are logged on the SDK logger, as for the async `on_message` (9.7).
+- SDKs with a single callback-style stream (JavaScript; Java later): `on_update` runs in the
+  receive path, and its errors (a throw or a rejected promise) and the receive-path limit
+  refusals (below) go to the stream's error callback (`onError`), in order with its other
+  callbacks, and to the log. While one `on_update` error still waits for `onError`, later
+  `on_update` errors are only logged: each waiting error is a barrier the backlog cannot merge
+  across (9.7), so one per tick would let a slow consumer's backlog grow without bound. Limit
+  refusals (at most one per cooldown) always reach `onError`.
+- A tick whose key a chain holds and the client does not never reaches the client's handlers;
+  ticks for keys no one holds still do (9.4).
+
+**Recentre.**
+- `recenter(strike)` computes the new window from `strike` as above, then **subscribes the new
+  contracts first and releases the dropped ones after**; contracts in both windows keep their
+  values and are not re-sent.
+- `auto_recenter=True` (needs `underlying`): when the listed strike nearest to the underlying's
+  last price (ties to the lower) is at least **2 listed strikes** away from the current pivot, the
+  chain recentres on it. At most **one automatic recentre per 5 seconds**, so a price swinging
+  around a boundary cannot churn subscriptions; an automatic recentre refused by the limit (below)
+  still starts the 5-second wait. The first window of a `strike=None` chain is governed by the
+  same wait: one 5-second wait counts from the start of the previous automatic try of either kind,
+  refused or not, and the next try is made only on an underlying tick at least 5 seconds later
+  (never on every tick). Vectors for the distance rule: `chain_window.json`
+  (`recenter_cases`); the 5-second rule is time-based and tested per SDK.
+
+**Holders and limits.** A chain is a holder of its window's keys under the rules of 9.4: it sends
+`t` only for keys no one held and `u` only for keys it held last, never unsubscribing a key the
+client or another chain still holds. A chain created with `underlying` holds that key for its whole
+life, whatever `auto_recenter` is, and releases it on `close()`. Anything that would exceed the
+1000-subscription limit (9.4) sends nothing and leaves the chain and the registry unchanged:
+- Creating the chain, or an explicit `recenter()`: `SubscriptionLimitError` is raised to the
+  caller.
+- In the receive path (the first window of a `strike=None` chain, set by the underlying's first
+  tick, or an automatic recentre): nothing is raised into the stream. The chain keeps its old
+  window (empty when it has none yet), and the `SubscriptionLimitError` goes to `on_error` on the
+  sync stream, and is logged at WARNING on the SDK logger (Python: `tradesmart`) on the async
+  stream (a single callback-style stream: both, see Updates). A refused first window is tried again only on an underlying tick at least 5 seconds
+  after the refused try (Recentre, above), never on every tick.
+
+**Reconnect and refresh.** The stream re-subscribes every held key on reconnect (9.4, 9.5). Rows
+keep their last values and their old `updated_at` until the new acknowledgement arrives; no REST
+request is sent. The script master's daily refresh does not change a running chain by itself:
+- An explicit `recenter()` first reads the current script master (the same download, refresh and
+  cache as a new chain, 8.1, 8.2) for the chain's exchange, symbol and expiry, and moves the window
+  over that list, so strikes listed since then are used. When that expiry is no longer listed (or
+  nothing matches) it raises `ValueError`; a download failure raises its error; in both cases the
+  chain is unchanged (contract list, window and held keys).
+- Automatic recentres and the first window of a `strike=None` chain run in the receive path and
+  never download: they use the contract list read when the chain was created or at its last
+  explicit `recenter()`.
+
+**Close.** `close()` is idempotent and runs in this order: (1) the chain stops at once: no
+further `on_update`, its feed is unregistered and queued automatic recentres do nothing;
+(2) its running async callbacks are cancelled where the language can, and given at most the
+close timeout (`CLOSE_TIMEOUT`, 9.7) to end; (3) after the window change in progress, if any
+(an explicit `recenter()` that had not moved the window yet then fails with
+`TradeSmartError`), every key the chain holds is released (9.4). Steps 2 and 3 may overlap
+(the release need not wait for step 2), but `close()` returns only when both are done.
+Closing (or stopping) the stream closes its chains without sending `u` (the socket is
+closing): their holdings are dropped at once, never waiting for the send lock, and their
+callbacks are stopped and waited for as in steps 1 and 2. Reading a closed chain returns its
+last values.
 
 ---
 
@@ -1800,7 +1993,14 @@ missing. Vectors: `pcr.json`, `max_pain.json`, `buildup.json`.
 4. Rows (`ChainRow`: `strike`, `option_type`, `tradingsymbol`, `token`, and from the quote
    `last_price` (wire `lp`), `open_interest` (`oi`), `volume` (`v`), `close` (`c`)) sorted by
    strike, CE before PE; plus `exchange`, `tradingsymbol`, `fetched_at`, `missing`; `pcr()` and
-   `max_pain()` helpers.
+   `max_pain()` helpers. The live-chain fields `bid`, `ask`, `previous_open_interest` and
+   `updated_at` (9.9) stay null here.
+
+The snapshot is the **one-off read**: one `GetOptionChain` plus one `GetQuotes` per contract
+(`4 × count` contracts, 101 requests at the default `count=25`). It has no throttle of its own:
+its `GetOptionChain` is in the `option_chain` rate group and its quotes in the quotes group
+(3.4). Code that watches a chain continuously should use the live option chain (9.9), which sends
+no REST request, instead of calling the snapshot in a loop.
 
 ### 11.5 Public functions and results (`tradesmart.analytics`)
 
@@ -1816,7 +2016,7 @@ missing. Vectors: `pcr.json`, `max_pain.json`, `buildup.json`.
 
 | Result | Fields |
 |---|---|
-| `ChainRow` | `strike` (Decimal), `option_type` (`CE` / `PE`), `tradingsymbol`, `token`, `last_price`, `open_interest`, `volume`, `close` (Decimal or null) |
+| `ChainRow` | `strike` (Decimal), `option_type` (`CE` / `PE`), `tradingsymbol`, `token`, `last_price`, `open_interest`, `volume`, `close` (Decimal or null); live chain only (9.9), null otherwise: `bid`, `ask`, `previous_open_interest` (Decimal or null), `updated_at` (aware instant or null) |
 | `OptionChainSnapshot` | `exchange`, `tradingsymbol`, `fetched_at` (aware instant), `rows` (list of `ChainRow`), `missing` (list of names, 11.4) |
 | `MaxPain` | `strike` (Decimal), `payouts` (map strike → total payout, both Decimal) |
 | `BuildupReading` | `state` (`Buildup`), `price_change`, `oi_change` (Decimal or null), `basis` (`previous_close_and_previous_oi` or `since_open`) |
@@ -1881,7 +2081,10 @@ created, with a message that names the setting and never echoes the value. Types
 
 The vectors spell the non-finite inputs as the strings `"NaN"`, `"Infinity"`, `"-Infinity"`
 and give each error's `message`. Fixed constants (not configurable): subscription limit 1000,
-rate-limit table (3.4), Greeks constants (10), async snapshot concurrency 10, CLI callback
+rate-limit table (3.4; the `option_chain` group 5 per second and 60 per minute, the quotes and
+tpseries groups), `count` of `option_chain` / `option_chain_snapshot` and of the live option
+chain 1 to 50 (live chain default 25), live-chain auto-recentre distance 2 listed strikes and at
+most one automatic recentre per 5 s (9.9), Greeks constants (10), async snapshot concurrency 10, CLI callback
 timeout 120 s and default port 8080 (`--port` changes it, 6.6), stream closing-handshake timeout
 2 s (`CLOSE_TIMEOUT`).
 
@@ -2027,5 +2230,6 @@ market hours. If it does, the lifecycle and drills below are the reference.
 | REST drills (once, on the next call of one endpoint) | `reject(message)` → `Not_Ok`; `timeout_after_send()` → the call takes effect, then a read timeout (`OrderStatusUnknownError` on an order); `connect_error()` → nothing sent or recorded (`NetworkError`); `rate_limit(retry_after)` → HTTP 429 with a JSON `Not_Ok` body (assumed shape); `server_error(status=503, json=False)` → by default a non-JSON HTML gateway page, like a real 5xx (an order gets `OrderStatusUnknownError`, a read `ServerError`), with `json=True` a JSON `Not_Ok` body instead (an order gets `OrderRejectedError`); `bad_body()` → non-JSON; `session_expired()` → `Not_Ok` "Session Expired" |
 | Stream drills | Drop every connection (the client reconnects and resubscribes); refuse the next login (ack `s="Not_Ok"`); stop / resume answering heartbeats (silence detection) |
 | Stream acks | As documented (9.2): no ack for an order subscription |
+| Live option chains | A stream made by the offline broker runs live option chains (9.9) against it: the script master the test sets supplies the contracts and the touchline acknowledgements and ticks the test sets feed the rows. The REST call log shows that a chain sends no `GetQuotes`, `GetOptionChain` or other API request |
 | Read access | The orders received (fields, status, fills, raw payload, history) and every REST call (endpoint and payload, secrets masked, 13) |
 | Shapes | Built from the documented field names and `specifications/test-fixtures/`; every reply the offline broker can produce must parse with the SDK's models. Unconfirmed shapes are listed as "assumed" in the user guide |

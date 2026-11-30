@@ -77,7 +77,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         names = [marker.name for marker in item.iter_markers()]
         tier = gate.tier_of(names)
         reason = gate.collection_refusal(os.environ, tier, markexpr=markexpr)
-        if reason is None:  # mock session: never AMO or GTT; OCO far cases behind its switch
+        if reason is None:  # mock session: AMO, GTT and OCO far cases only, each behind its switch
             reason = gate.mock_family_refusal(os.environ, names, case_id=gate.item_case_id(item))
         if reason is not None:
             item.add_marker(pytest.mark.skip(reason=reason))
@@ -173,7 +173,16 @@ def _notice(session: gate.MatrixSession, report: calls.CancelReport | None) -> s
     if positions is not None:
         with contextlib.suppress(Exception):
             session.ledger.note("positions_notice", notice=positions)
-    shown = "\n".join(line for line in (general, amo, positions) if line is not None)
+    # CO / BO legs still open after their exit_order, with their final status: listed, never a
+    # CHECK THE ACCOUNT (owner, 28 Nov 2026).
+    try:
+        exit_legs = notice.exit_legs_notice(session, report)
+    except Exception as exc:  # recorded instead; it must not hide the teardown's own error
+        exit_legs = (
+            f"{notice.EXIT_LEGS_NOTICE} (run {session.run_id}): the exit-legs notice could not "
+            f"be built ({type(exc).__name__}); check the account's CO / BO orders by hand"
+        )
+    shown = "\n".join(line for line in (general, amo, positions, exit_legs) if line is not None)
     if not shown:
         return None
     NOTICES.append(shown)
@@ -230,7 +239,9 @@ def matrix(request: pytest.FixtureRequest) -> Iterator[gate.MatrixSession]:
         except Refusal as exc:
             pytest.skip(exc.reason)
     group = run_group(os.environ)
-    client = environment_client(os.environ)
+    # The owner's mock-only rate switch (mock-session design §9 R1; the gate above refused it
+    # outside mock mode or with any other text): the harness client carries the run's rate.
+    client = environment_client(os.environ, order_rate_limit_per_minute=gate.order_rate(os.environ))
     session: gate.MatrixSession | None = None
     built: list[SdkUnderTest] = []
 

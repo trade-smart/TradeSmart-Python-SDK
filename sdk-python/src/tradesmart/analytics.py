@@ -36,7 +36,13 @@ def _finite(value: Number) -> bool:
 
 @dataclass(frozen=True)
 class ChainRow:
-    """One option contract of a chain snapshot."""
+    """One option contract of a chain snapshot.
+
+    ``bid``, ``ask``, ``previous_open_interest`` and ``updated_at`` are filled by the live
+    option chain (``stream.option_chain()``): the best bid and ask (wire ``bp1`` / ``sp1``),
+    the previous open interest (``poi``) and the IST-aware receive time of the last touchline
+    message merged into the row. ``option_chain_snapshot()`` leaves them ``None``.
+    """
 
     strike: Decimal
     option_type: str
@@ -46,6 +52,10 @@ class ChainRow:
     open_interest: Decimal | None
     volume: Decimal | None
     close: Decimal | None
+    bid: Decimal | None = None
+    ask: Decimal | None = None
+    previous_open_interest: Decimal | None = None
+    updated_at: datetime | None = None
 
 
 @dataclass(frozen=True)

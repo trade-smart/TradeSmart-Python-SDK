@@ -55,11 +55,18 @@ from tradesmart.models.stream import (
     UnknownMessage,
     UnsubscribeAck,
 )
-from tradesmart.stream import AsyncTradeSmartStream, StreamState, TradeSmartStream
+from tradesmart.stream import (
+    AsyncLiveOptionChain,
+    AsyncTradeSmartStream,
+    LiveOptionChain,
+    StreamState,
+    TradeSmartStream,
+)
 
 __all__ = [
     "APIError",
     "AccessToken",
+    "AsyncLiveOptionChain",
     "AsyncTradeSmart",
     "AsyncTradeSmartStream",
     "AuthenticationError",
@@ -75,6 +82,7 @@ __all__ = [
     "GttAlertType",
     "GttValidity",
     "HeartbeatAck",
+    "LiveOptionChain",
     "NetworkError",
     "NotFoundError",
     "OptionChainSnapshot",

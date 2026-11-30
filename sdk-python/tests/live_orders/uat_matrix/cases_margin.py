@@ -1,7 +1,8 @@
 """The UAT matrix family M10: order margin (inventory §3.2, marker ``m_margin``). Read-only.
 
 ``GetOrderMargin`` (``client.order_margin``) for every M1 shape (role × product × price type ×
-side; margin takes no validity), cover and bracket orders with ``blprc`` (NSE ``ITC-EQ`` and the
+side; margin takes no validity), cover and bracket orders with ``blprc`` (NSE ``RELIANCE-EQ``
+and the
 NIFTY future), and invalid products (CNC and MTF on F&O). Nothing is placed: the live test is
 ``tests/live/test_live_uat_margin.py`` (read-only live gates, UAT mode only).
 

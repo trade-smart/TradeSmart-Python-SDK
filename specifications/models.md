@@ -580,6 +580,8 @@ Lenient record: no.
 | `last_price` | `lp` | Price | no | no |
 | `uc` | `uc` | Price | no | no |
 | `lc` | `lc` | Price | no | no |
+| `ulpp` | `ulpp` | Price | no | no |
+| `llpp` | `llpp` | Price | no | no |
 | `wk52_h` | `wk52_h` | Price | no | no |
 | `wk52_l` | `wk52_l` | Price | no | no |
 | `open_interest` | `oi` | Price | no | no |
@@ -919,6 +921,8 @@ Lenient record: no.
 | `so5` | `so5` | Quantity | no | no |
 | `lc` | `lc` | StreamPrice | no | no |
 | `uc` | `uc` | StreamPrice | no | no |
+| `ue` | `ue` | StreamPrice | no | no |
+| `le` | `le` | StreamPrice | no | no |
 | `high_52w` | `52h` | StreamPrice | no | no |
 | `low_52w` | `52l` | StreamPrice | no | no |
 
@@ -987,6 +991,8 @@ Lenient record: no.
 | `so5` | `so5` | Quantity | no | no |
 | `lc` | `lc` | StreamPrice | no | no |
 | `uc` | `uc` | StreamPrice | no | no |
+| `ue` | `ue` | StreamPrice | no | no |
+| `le` | `le` | StreamPrice | no | no |
 | `high_52w` | `52h` | StreamPrice | no | no |
 | `low_52w` | `52l` | StreamPrice | no | no |
 
@@ -1193,6 +1199,10 @@ Module: `tradesmart.analytics`. Immutable.
 | `open_interest` | Decimal | yes |
 | `volume` | Decimal | yes |
 | `close` | Decimal | yes |
+| `bid` | Decimal | yes (optional, default null) |
+| `ask` | Decimal | yes (optional, default null) |
+| `previous_open_interest` | Decimal | yes (optional, default null) |
+| `updated_at` | datetime (timezone-aware) | yes (optional, default null) |
 
 ### OptionChainSnapshot
 

@@ -19,7 +19,7 @@ Check your installed version:
 python -c "import tradesmart; print(tradesmart.__version__)"
 ```
 
-To stay on a major version, pin it, e.g. `tradesmart>=2,<3` once the SDK is on PyPI, or a
+To stay on a major version, pin it, e.g. `tradesmart>=2,<3`, or a
 release tag of the git repository (`git+https://github.com/trade-smart/TradeSmart-Python-SDK.git@<tag>#subdirectory=sdk-python`).
 
 ## Supported Python versions

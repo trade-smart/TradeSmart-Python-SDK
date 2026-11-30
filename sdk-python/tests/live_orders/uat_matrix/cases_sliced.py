@@ -124,13 +124,21 @@ def deep_far_buy(snapshot: PriceSnapshot, *, option: bool = False) -> Decimal:
     """A BUY limit 20 % below the last price (an option 4 %), raised to the lower circuit;
     ``Refusal`` when the circuit leaves it less than 10 % below (an option: 1 %) (three
     freeze-size option slices are a large position if the premium falls through a regular far
-    price)."""
+    price). The lower LPP band raises it the same way (``pricing.LppTooNarrow`` when that
+    leaves it too near)."""
     last, tick, lower = snapshot.last_price, snapshot.tick_size, snapshot.lower_circuit
     depth, floor = (OPTION_DEEP, OPTION_REGULAR) if option else (DEEP, REGULAR)
     price = floor_to_tick(last * (1 - depth), tick)
     if lower is not None and lower > 0 and price < lower:
         price = ceil_to_tick(lower, tick)
+    price, raised = pricing.raise_to_lpp(price, snapshot)
     if price > last * (1 - floor):
+        if raised:
+            raise Refusal(
+                f"{pricing.LppTooNarrow}: the lower LPP band {snapshot.lower_lpp} keeps a deep "
+                f"far BUY of {snapshot.tradingsymbol} within {floor * 100:.0f} % of the last "
+                f"price {last}; not placed"
+            )
         raise Refusal(
             f"{snapshot.tradingsymbol}: the lower circuit {lower} keeps a deep far BUY within "
             f"{floor * 100:.0f} % of the last price {last}; not placed"

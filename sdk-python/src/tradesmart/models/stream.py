@@ -107,6 +107,8 @@ class _Depth(_Touchline):
     so5: Quantity = None
     lc: StreamPrice = None
     uc: StreamPrice = None
+    ue: StreamPrice = None  # upper LPP band (F&O only; undocumented, seen live 2026-11-28)
+    le: StreamPrice = None  # lower LPP band
     high_52w: StreamPrice = Field(default=None, alias="52h")
     low_52w: StreamPrice = Field(default=None, alias="52l")
 

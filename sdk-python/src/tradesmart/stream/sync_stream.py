@@ -11,13 +11,17 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Coroutine
+from datetime import date
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from tradesmart._logging import get_logger
+from tradesmart.analytics import ChainRow
 from tradesmart.auth import AccessToken
 from tradesmart.config import ClientConfig
-from tradesmart.errors import RequestTimeoutError, TradeSmartError
+from tradesmart.enums import Exchange
+from tradesmart.errors import RequestTimeoutError, SubscriptionLimitError, TradeSmartError
+from tradesmart.models.base import PriceInput
 from tradesmart.models.stream import (
     DepthAck,
     DepthFeed,
@@ -28,8 +32,20 @@ from tradesmart.models.stream import (
     TouchlineAck,
     TouchlineFeed,
 )
-from tradesmart.stream.async_stream import AsyncTradeSmartStream, client_identity, env_identity
-from tradesmart.stream.protocol import Instruments, as_instrument_list
+from tradesmart.stream.async_stream import (
+    CLOSE_TIMEOUT,
+    AsyncTradeSmartStream,
+    client_identity,
+    env_identity,
+)
+from tradesmart.stream.live_chain import (
+    CHAIN_OPEN_TIMEOUT,
+    AsyncLiveOptionChain,
+    LiveOptionChain,
+    SyncOnUpdate,
+    open_chain,
+)
+from tradesmart.stream.protocol import InstrumentKey, Instruments, as_instrument_list
 from tradesmart.stream.state import StreamState
 
 if TYPE_CHECKING:
@@ -39,12 +55,15 @@ if TYPE_CHECKING:
 _log = get_logger("stream")
 
 _M = TypeVar("_M", bound=StreamMessage)
+_T = TypeVar("_T")
 Callback = Callable[[_M], None] | None
 SignalCallback = Callable[[], None] | None
 
 _SUBMIT_TIMEOUT = 10.0  # seconds a sync subscribe/unsubscribe waits for the loop thread
+_CHAIN_TIMEOUT_MARGIN = 30.0  # seconds added to a live chain call's own bounds
 
 _Job = Callable[[], None] | None  # work for the callback thread; None ends it
+_ChainUpdate = tuple[LiveOptionChain, ChainRow]
 
 
 def _set_done(future: asyncio.Future[None]) -> None:
@@ -184,6 +203,13 @@ class TradeSmartStream:
         self._connected_before = False  # a later CONNECTED is a reconnect
         self._background: set[asyncio.Task[Any]] = set()  # strong refs for scheduled tasks
         self._awaitable_reported: set[str] = set()  # callbacks already reported as async
+        # Live chains (loop thread only): each async chain and its sync wrapper, in creation
+        # order, set by the chain's first update or when its factory returns.
+        self._chain_wrappers: dict[AsyncLiveOptionChain, LiveOptionChain] = {}
+        # Updates of contracts the client does not hold, waiting for the callback thread:
+        # the latest row per (chain, key), one job each (so a lagging thread cannot pile up).
+        self._chain_rows: dict[tuple[LiveOptionChain, str], ChainRow] = {}
+        self._chain_rows_lock = threading.Lock()
 
     @classmethod
     def from_env(
@@ -415,6 +441,59 @@ class TradeSmartStream:
     def unsubscribe_positions(self) -> None:
         self._submit(self._stream.unsubscribe_positions)
 
+    # -- live option chain (sdk-behaviour.md 9.9) ---------------------------------------------
+
+    def option_chain(
+        self,
+        exchange: Exchange | str,
+        symbol: str,
+        *,
+        expiry: date | None = None,
+        strike: PriceInput | None = None,
+        count: int = 25,
+        underlying: InstrumentKey | None = None,
+        auto_recenter: bool = False,
+        on_update: SyncOnUpdate | None = None,
+    ) -> LiveOptionChain:
+        """Watch one option series live; blocks until the chain is subscribed. No REST calls.
+
+        The same parameters and rules as ``AsyncTradeSmartStream.option_chain`` (contracts
+        from the script master, ``count`` listed strikes on each side of the centre, the
+        centre from ``strike`` or the ``underlying``'s price, ``auto_recenter``). Needs a
+        started stream (``TradeSmartError`` otherwise). ``on_update(chain, row)`` must be a
+        plain function (an ``async def`` one raises ``TypeError`` before anything is
+        downloaded or subscribed); it runs on the callback thread, after the client's own
+        ``on_touchline`` for the same tick, and its errors go to ``on_error``. Raises
+        ``ValueError`` for bad arguments (before anything is downloaded) or when no contract
+        matches (before anything is subscribed), ``TypeError`` for an ``on_update`` that is not
+        a plain callable, the script-master download error, ``SubscriptionLimitError`` over
+        the 1000-subscription limit, ``TradeSmartError`` once the stream is stopped, and
+        ``RequestTimeoutError`` when the stream thread does not finish in time (the call is
+        cancelled; anything it subscribed is released); a first window or automatic recentre
+        refused by the limit goes to ``on_error``. ``stop()`` closes the stream's chains.
+        """
+        _reject_async_callbacks(on_update=on_update)
+        if on_update is not None and not callable(on_update):
+            raise TypeError("on_update must be callable")
+        chain = LiveOptionChain(self, on_update)
+        arguments: dict[str, Any] = {
+            "exchange": exchange,
+            "symbol": symbol,
+            "expiry": expiry,
+            "strike": strike,
+            "count": count,
+            "underlying": underlying,
+            "auto_recenter": auto_recenter,
+        }
+        self._submit(
+            self._open_chain,
+            chain,
+            arguments,
+            timeout=self._chain_timeout(),
+            timeout_message=CHAIN_OPEN_TIMEOUT,
+        )
+        return chain
+
     # -- internals: threads ----------------------------------------------------
 
     def _in_callback_thread(self) -> bool:
@@ -503,13 +582,23 @@ class TradeSmartStream:
         has started, the remaining messages are queued without waiting.
         """
         handled: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self._jobs.put(functools.partial(self._run_message, message, handled))
+        updates = self._chain_updates(message)
+        self._jobs.put(functools.partial(self._run_message, message, handled, updates))
         shutdown = self._shutdown
         if shutdown is not None and not shutdown.done() and not self._callbacks_dead:
             await asyncio.wait({handled, shutdown}, return_when=asyncio.FIRST_COMPLETED)
 
-    def _run_message(self, message: StreamMessage, handled: asyncio.Future[None]) -> None:
-        """Runs on the callback thread. After ``stop()`` the message is only counted."""
+    def _run_message(
+        self,
+        message: StreamMessage,
+        handled: asyncio.Future[None],
+        updates: tuple[_ChainUpdate, ...] = (),
+    ) -> None:
+        """Runs on the callback thread. After ``stop()`` the message is only counted.
+
+        ``updates``: the live chains' ``on_update`` calls for the same tick, run after the
+        client's own callbacks for it.
+        """
         try:
             if self._stop_requested:
                 self._skipped += 1
@@ -517,6 +606,9 @@ class TradeSmartStream:
                     self._skipped_updates += 1
             else:
                 self._dispatch(message)
+                for chain, row in updates:
+                    if not chain.closed and not self._stop_requested:
+                        self._call("on_update", chain._on_update, chain, row)
         finally:
             loop = self._loop
             if loop is not None:
@@ -546,10 +638,18 @@ class TradeSmartStream:
         task.add_done_callback(self._background.discard)
         return task
 
-    def _submit(self, method: Callable[..., Coroutine[Any, Any, None]], *args: Any) -> None:
+    def _submit(
+        self,
+        method: Callable[..., Coroutine[Any, Any, _T]],
+        *args: Any,
+        timeout: float = _SUBMIT_TIMEOUT,
+        timeout_message: str | None = None,
+    ) -> _T:
         """Run a stream coroutine method on the loop thread and wait for it.
 
         Also safe from a callback: callbacks run on their own thread, so the loop is free.
+        ``timeout_message`` (``{timeout}`` is filled in) replaces the subscription wording of
+        the ``RequestTimeoutError`` for calls that are not subscriptions (the live chain's).
         """
         if self._stop_requested or self._stream.state is StreamState.CLOSED:
             raise TradeSmartError("stream is closed; create a new stream")
@@ -563,15 +663,114 @@ class TradeSmartStream:
             coro.close()
             raise TradeSmartError("stream is not running; call start() first") from None
         try:
-            future.result(_SUBMIT_TIMEOUT)
+            return future.result(timeout)
         except concurrent.futures.TimeoutError:
             future.cancel()
+            if timeout_message is not None:
+                raise RequestTimeoutError(timeout_message.format(timeout=timeout)) from None
             raise RequestTimeoutError(
-                f"stream did not confirm the request within {_SUBMIT_TIMEOUT}s; "
+                f"stream did not confirm the request within {timeout}s; "
                 "it may still take effect and will be restored on reconnect"
             ) from None
         except concurrent.futures.CancelledError:
             raise TradeSmartError("stream stopped before the request was processed") from None
+
+    # -- internals: live chains ---------------------------------------------------------
+    #
+    # The async chain lives on the loop thread and is fed by the reader. Its ``on_update`` is
+    # ``_chain_ticked`` (loop thread), which queues the user's ``on_update`` for the callback
+    # thread: directly for a key only chains hold (such a tick never reaches the client), or,
+    # for a key the client holds too, through ``_hand_over`` with the client's own message
+    # (``_chain_updates``), so it runs right after that message's callbacks.
+
+    async def _open_chain(self, chain: LiveOptionChain, arguments: dict[str, Any]) -> None:
+        """Loop thread: create the async chain behind ``chain`` and bind it."""
+        try:
+            created = await open_chain(
+                self._stream,
+                **arguments,
+                # Without a user on_update no row is built per tick (bound when it returns).
+                on_update=None
+                if chain._on_update is None
+                else functools.partial(self._chain_ticked, chain),
+                on_limit=self._chain_limit,
+            )
+        except BaseException:
+            if chain._bound is not None:  # failed after its first update: forget it
+                self._chain_wrappers.pop(chain._bound, None)
+            raise
+        self._bind_chain(chain, created)
+
+    def _chain_timeout(self) -> float:
+        """How long a sync live chain call waits for the stream thread.
+
+        Generous but finite: a script-master check and download (two requests, each bounded
+        by the connect and read timeouts), a chain close (``CLOSE_TIMEOUT``), and a margin
+        for the sends, so a lost future can never block the caller forever.
+        """
+        config = self._stream._config
+        http = 2 * (config.connect_timeout + config.read_timeout)
+        return http + CLOSE_TIMEOUT + _CHAIN_TIMEOUT_MARGIN
+
+    def _bind_chain(self, chain: LiveOptionChain, created: AsyncLiveOptionChain) -> None:
+        """Loop thread: ``created`` is the async chain behind ``chain`` (set once)."""
+        if chain._bound is None:
+            chain._bound = created
+            self._chain_wrappers[created] = chain
+
+    async def _close_chain(self, chain: AsyncLiveOptionChain) -> None:
+        """Loop thread: close ``chain`` and forget its wrapper."""
+        try:
+            await chain.close()
+        finally:
+            self._chain_wrappers.pop(chain, None)
+
+    def _chain_ticked(
+        self, chain: LiveOptionChain, created: AsyncLiveOptionChain, row: ChainRow
+    ) -> None:
+        """Loop thread (the reader): a tick of one of ``created``'s contracts was merged."""
+        self._bind_chain(chain, created)
+        if chain._on_update is None or self._stop_requested:
+            return
+        key = f"{created.exchange}|{row.token}"
+        if self._stream._registry.delivers_to_client(key):
+            return  # the client gets this tick too: _hand_over queues the update after it
+        item = (chain, key)
+        with self._chain_rows_lock:
+            fresh = item not in self._chain_rows
+            self._chain_rows[item] = row
+        if fresh:
+            self._jobs.put(functools.partial(self._run_chain_update, item))
+
+    def _run_chain_update(self, item: tuple[LiveOptionChain, str]) -> None:
+        """Callback thread: the latest row of a key only chains hold."""
+        with self._chain_rows_lock:
+            row = self._chain_rows.pop(item, None)
+        chain = item[0]
+        if row is None or self._stop_requested or chain.closed:
+            return
+        self._call("on_update", chain._on_update, chain, row)
+
+    def _chain_updates(self, message: StreamMessage) -> tuple[_ChainUpdate, ...]:
+        """Loop thread: the chains' rows for a touchline message the client also gets."""
+        if not self._chain_wrappers or not isinstance(message, (TouchlineAck, TouchlineFeed)):
+            return ()
+        key = f"{message.raw.get('e')}|{message.raw.get('tk')}"
+        holders = self._stream._registry.chain_holders.get(key)
+        if not holders:
+            return ()
+        updates: list[_ChainUpdate] = []
+        for created, chain in self._chain_wrappers.items():  # in creation order
+            if created in holders and not created.closed and chain._on_update is not None:
+                contract = created._by_key.get(key)
+                if contract is not None:
+                    updates.append((chain, created._row(contract)))
+        return tuple(updates)
+
+    def _chain_limit(self, exc: SubscriptionLimitError) -> None:
+        """Loop thread: a first window or automatic recentre was refused by the limit."""
+        if not self._stop_requested:
+            self._jobs.put(functools.partial(self._report_error, exc))
 
     # -- internals: callbacks (queued on the loop thread, run on the callback thread)
 

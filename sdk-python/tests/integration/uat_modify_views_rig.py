@@ -9,7 +9,10 @@ clock, ``UatLikeMarket``, one instrument per role) plus:
 - UAT-like modify rules on that client only (the offline broker's surface does not grow): a product
   change is refused; a test may script the n-th modify call: ``"lie"`` (acknowledged, nothing
   changes), ``"stop"`` (the STOP file appears, then the call goes out), ``"interrupt"`` (the
-  session is marked interrupted, as Ctrl-C between calls does) or ``"reject:<message>"``;
+  session is marked interrupted, as Ctrl-C between calls does), ``"reject:<message>"`` or
+  ``"fill-cancel"`` (UAT, live 27 Nov 2026: the resting order fills one unit at its price, the
+  rest is cancelled, and the modify is acknowledged without being applied) or
+  ``"fill-reject:<message>"`` (one unit fills, the rest stays open, and the modify is refused);
 - ``install_async``: the same UAT-like place / cancel policy on an ``AsyncTradeSmart``.
 """
 
@@ -143,6 +146,16 @@ def _modify_policy(rig: ModifyViewsRig) -> None:
         action = rig.script.get(rig.modify_calls, "")
         if action == "lie":
             return order_id  # acknowledged; the order does not change
+        if action.startswith("fill-reject:"):  # one unit fills (the rest rests), then a refusal
+            order = next(o for o in rig.broker.orders if o.id == order_id)
+            rig.broker.fill(order_id, order.price, 1)
+            rig.broker.fail_next("ModifyOrder", drills.reject(action.removeprefix("fill-reject:")))
+            return modify(order_id, **kwargs)
+        if action == "fill-cancel":
+            order = next(o for o in rig.broker.orders if o.id == order_id)
+            rig.broker.fill(order_id, order.price, 1)  # a partial fill at the order's price
+            rig.broker.cancel(order_id)  # the rest cancelled; the modify is not applied
+            return order_id
         if action.startswith(ACK_PREFIXES):
             _acknowledge_only(rig, order_id, action, kwargs)
             return order_id

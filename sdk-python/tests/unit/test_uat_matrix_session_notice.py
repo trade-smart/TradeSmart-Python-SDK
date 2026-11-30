@@ -163,3 +163,20 @@ def test_an_amo_with_a_call_in_flight_at_the_end_is_in_the_amo_notice(tmp_path: 
     amo = _placed(session, AMO)
     text = cases_amo.open_amo_notice(session, CancelReport(pending=[amo]))
     assert text is not None and amo in text
+
+
+def test_co_bo_legs_open_after_their_exit_are_listed_never_check_the_account(
+    tmp_path: Path,
+) -> None:
+    # Production mock session, 28 Nov 2026: a CO / BO stop-loss leg stayed open after an
+    # acknowledged exit_order and executed later. The run goes on (owner); the end of the run
+    # lists each such leg with its final status, so a later fill is not lost.
+    session = _session(MatrixClient(), tmp_path)
+    report = CancelReport(exit_legs={"7101": "COMPLETE (filled 1)", "7102": "CANCELED"})
+    text = notice.exit_legs_notice(session, report)
+    assert text is not None and CHECK_THE_ACCOUNT not in text
+    assert "7101 COMPLETE (filled 1)" in text and "7102 CANCELED" in text
+    assert session.run_id in text
+    assert notice.exit_legs_notice(session, CancelReport()) is None
+    assert notice.exit_legs_notice(session, None) is None
+    assert notice.leftover_notice(session, report) is None  # not a CHECK THE ACCOUNT part

@@ -42,6 +42,17 @@ re-checked before every place and modify. A driver never decides whether an orde
 The driver builds its client from the same `TRADESMART_*` environment variables and the same saved
 login as the SDK's own live tests, and never writes them anywhere.
 
+**Order rate (mock session only).** When the owner's mock-only rate switch is on
+(`TRADESMART_LIVE_MOCK_ORDER_RATE`; the harness checks it, the driver
+never reads or parses it), the harness puts the run's rate in the driver's environment as
+`TRADESMART_LIVE_DRIVER_ORDER_RATE=<N>`, a plain integer from 10 to 600, and only then; it drops any
+inherited value of that variable otherwise. The driver builds its client with that per-minute order
+limit (Python `order_rate_limit_per_minute`, JavaScript `orderRateLimitPerMinute`, Java the same
+setting) and keeps the SDK's per-second default (10, so no algo id is needed; the harness's own
+pacer sends at most 9 order calls a second); unset, the SDK default (200) stands. A value that is not a plain integer from 10 to 600
+(ASCII digits, no sign, no leading zero, no decimals, nothing around it) is a start-up refusal like
+the two above: one line to stderr, a non-zero exit, no client built.
+
 ## Handshake
 
 The first line the driver writes, once its client is built:
@@ -50,7 +61,7 @@ The first line the driver writes, once its client is built:
 {"hello": {"sdk": "javascript", "version": "2.1.0", "environment": "uat", "client_id": "<id>", "run": "<nonce>", "protocol": 2}}
 ```
 
-- `sdk`: the SDK's name (`python`, `javascript`), `version`: its version.
+- `sdk`: the SDK's name (`python`, `javascript`, `java`), `version`: its version.
 - `environment`: the environment the client was built for (`uat` or `production`, the
   `TRADESMART_ENV` name; `production` when it is unset).
 - `client_id`: the account the client holds. This is the **one place** a driver writes an account
@@ -210,7 +221,10 @@ timeouts plus its order rate limiter's longest wait plus a margin of 14 s for th
 the SDK defaults (connect 5 s, read 10 s, `order_rate_limit_max_wait` 1 s) that is **30 seconds** per
 SDK call; `place_sliced_order` waits that times (`max_slices` + 2), for its slices and its two reads.
 The same timeout applies to the handshake. A driver must therefore keep the SDK's default timeouts
-(or the harness must be given the longer value).
+(or the harness must be given the longer value). The timeout does not change with
+`TRADESMART_LIVE_DRIVER_ORDER_RATE`: at any per-minute rate the limiter waits at most
+`order_rate_limit_max_wait` (a longer wait is a `RateLimitError` with nothing sent), so the 30 seconds
+cover the limiter's wait at 600 as at 200.
 
 The request line is written **once**. When the reply does not come within the reply timeout, or it is
 a partial line, not a JSON object, the answer to another `id` (out of order), without exactly one of

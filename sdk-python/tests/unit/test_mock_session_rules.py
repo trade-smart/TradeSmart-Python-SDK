@@ -6,8 +6,9 @@ In a mock session (the production server during an exchange mock trading session
   opens), in every family and both MCX and NSE windows;
 - keeps the per-instrument position ceiling;
 - judges as production does: the UAT-only recording rules are off;
-- sends no AMO and no GTT (both are stored past the session): the AMO and GTT families skip,
-  and the never-resend wrappers refuse ``amo=True`` and every GTT write with no SDK call;
+- sends no AMO and no GTT without their own switches (both are stored past the session): the
+  AMO and GTT families skip, and the never-resend wrappers refuse ``amo=True`` and every GTT
+  write with no SDK call;
 - checks the switch again before every place, sliced place and modify (sync and async): once
   the date rolls over the run stops, while cancels still go out (teardown clears ours).
 """
@@ -310,6 +311,20 @@ def test_compose_passes_the_mock_session_switch_through() -> None:
         assert not any(line.startswith(f"- {name}=") for line in lines), name
 
 
+def test_both_compose_files_pass_the_order_rate_switch_through() -> None:
+    """Design §9 R1: the owner's rate switch reaches the matrix container, in the SDK's compose
+    file and in the several-SDKs one; never with a value, never the driver's own variable."""
+    here = Path(__file__).resolve()
+    several = here.parents[3] / ("inter" + "nal") / "tools" / "live-sdks" / "compose.yaml"
+    for compose in (here.parents[2] / "compose.yaml", several):
+        if not compose.is_file():  # the Python-only export has only its own SDK folder
+            continue
+        lines = [line.strip() for line in compose.read_text(encoding="utf-8").splitlines()]
+        assert f"- {mock_session.RATE_ENV}" in lines, compose
+        assert not any(line.startswith(f"- {mock_session.RATE_ENV}=") for line in lines)
+        assert not any("TRADESMART_LIVE_DRIVER_ORDER_RATE" in line for line in lines)
+
+
 def test_a_family_module_batch_runs_outside_hours_in_mock_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -337,7 +352,7 @@ FAR_IDS = ("oco-far-buy", "oco-far-sell", "oco-far-sl-lmt")
 FIRES_IDS = ("oco-fires-buy", "oco-fires-sell", "oco-slots-reversed")
 
 
-def test_the_amo_and_gtt_families_are_the_only_markers_skipped_whatever_the_switch() -> None:
+def test_the_amo_and_gtt_families_are_the_markers_skipped_without_their_own_switch() -> None:
     assert frozenset({"m_amo", "m_gtt"}) == gate.MOCK_SKIPPED_MARKERS
 
 

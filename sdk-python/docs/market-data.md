@@ -75,6 +75,7 @@ quote = client.quote("NSE", "22")
 print(quote.last_price, quote.open, quote.high, quote.low, quote.close, quote.volume)
 print(quote.bp1, quote.bq1, quote.sp1, quote.sq1)  # best bid / ask; levels 1..5
 print(quote.lc, quote.uc)  # the day's lower / upper price limits
+print(quote.llpp, quote.ulpp)  # upper/lower LPP (limit price protection) band; F&O only; not in the API docs (observed live 2026-11-28)
 
 info = client.security_info("NSE", "22")
 print(info.symname, info.isin, info.lot_size, info.tick_size, info.frzqty)
@@ -122,8 +123,20 @@ for contract in chain:
     print(contract.tradingsymbol, contract.option_type, contract.strike_price, contract.token)
 ```
 
-`count` (at least 1) strikes either side of `strike_price`, calls and puts, in the order
-TradeSmart sends them.
+`count` strikes either side of `strike_price`, calls and puts, in the order TradeSmart sends
+them. `count` is 1 to 50: anything else raises `RequestValidationError` and nothing is sent
+(before 2.2.0, a larger `count` was sent to the server).
+
+`GetOptionChain` is limited to **5 calls per second and 60 per minute** per client, a fixed limit
+set by TradeSmart to protect the service (not a `ClientConfig` setting; it cannot be raised or
+turned off). It follows `rate_limit_mode`: `"wait"` (the default) sleeps until a call is allowed,
+`"raise"` raises `RateLimitError` at once with the message
+`client-side rate limit for option_chain (5 per second)` or `(60 per minute)`. It counts calls
+made through `request("GetOptionChain", ...)` too.
+
+To **watch** a chain, do not call `option_chain()` or `option_chain_snapshot()` in a loop: open a
+[live option chain](option-analytics.md#live-option-chain-streamoption_chain) on the stream, which
+sends no REST request at all.
 
 ## Async
 

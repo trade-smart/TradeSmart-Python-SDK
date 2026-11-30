@@ -222,6 +222,8 @@ class Ledger:
         self._consumed: dict[str, str] = {}  # tag -> order id: used by a modify's tag change
         self._cancel_sent: set[str] = set()  # order ids with a cancel intent (one per order)
         self._stuck: set[str] = set()  # order ids noted stuck (not final after the cancel)
+        # CO / BO legs of ours still open after their exit_order (read again at the teardown)
+        self._exit_open: set[str] = set()
         self._gtt_tags: dict[str, dict[str, Any]] = {}  # GTT tag -> {case_id, segment}
         self._alert_tag: dict[str, str] = {}  # alert id -> GTT tag (our GTTs)
         self._flagged_alerts: set[str] = set()  # alert ids with an unknown outcome
@@ -328,6 +330,8 @@ class Ledger:
                 self._apply_gtt_intent(record)
         elif kind == "stuck" and record.get("order_id"):
             self._stuck.add(str(record["order_id"]))
+        elif kind == "exit_leg_open" and record.get("order_id"):
+            self._exit_open.add(str(record["order_id"]))
         elif kind == "outcome":
             intent = self._pending.pop(str(record.get("call")), None)
             call_kind = intent.get("kind") if intent is not None else record.get("kind")
@@ -435,6 +439,11 @@ class Ledger:
         sent, is in flight, or has an unknown outcome (a NOT_SENT outcome releases it)."""
         with self._lock:
             return order_id in self._cancel_sent
+
+    def exit_legs_open(self) -> list[str]:
+        """CO / BO legs of ours noted still open after their exit_order (``exit_leg_open``)."""
+        with self._lock:
+            return sorted(self._exit_open)
 
     def stuck(self, order_id: str) -> bool:
         """Whether the order was noted stuck (still open after its cancel)."""

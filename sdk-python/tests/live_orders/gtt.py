@@ -6,7 +6,7 @@ true it places a real order, and **a GTT whose condition is already true when it
 at once** (owner, 2026-11-12). The live GTT test therefore runs only on UAT (UAT mode) or on the
 zero-funds production account, never in funded mode, and ``run_gtt`` keeps these rules:
 
-- the GTT: NSE ``ITC-EQ``, alert ``LTP_A_O`` (LTP greater than the trigger) with the trigger at
+- the GTT: NSE ``RELIANCE-EQ``, alert ``LTP_A_O`` (LTP greater than the trigger) with the trigger at
   3 x a fresh last price (``quote()`` read just before sending); refused before sending when the
   fresh quote has no last price or the condition would already be true. Its order: a CNC LIMIT
   BUY of 1 share well below the market (``safety.prepare_plan``'s price). The alert validity is
@@ -72,7 +72,7 @@ GTT_CALLS = 3  # place, modify and cancel: each counts against the run cap and t
 PLACE_FACTOR = Decimal("3")  # the trigger: 3 x a fresh last price ...
 MODIFY_FACTOR = Decimal("3.1")  # ... modified once to 3.1 x
 ALERT_TYPE = GttAlertType.LTP_ABOVE  # LTP_A_O: fires when the LTP is greater than the trigger
-SEGMENT = Segment("nse", "NSE", "CNC", dtime(9, 15), dtime(15, 30), tradingsymbol="ITC-EQ")
+SEGMENT = Segment("nse", "NSE", "CNC", dtime(9, 15), dtime(15, 30), tradingsymbol="RELIANCE-EQ")
 # The ``stat`` of a ``triggered_gtts()`` row of a cancelled GTT (UAT lists cancelled GTTs there,
 # spec F32), compared ignoring letter case only. Any other row of ours counts as fired.
 CANCELLED_STAT = "cancelled"

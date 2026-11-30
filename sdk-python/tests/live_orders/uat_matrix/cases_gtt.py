@@ -7,13 +7,19 @@ ours placed is cancelled through ``calls.cancel`` once the ledger adopted it by 
 ``add_ord_id`` (= our alert id; its tag blank or the GTT's, its instrument and side the GTT's).
 On UAT (``session.uat``) writes run at any hour (owner, 2026-11-13); a session that is not UAT
 writes inside market hours only and never while ``TRADESMART_LIVE_ORDER_OUTSIDE_HOURS`` is set
-(``write_refusal``). In a mock session (``session.mock``) nothing at all: every case skips
-(``mock_session.NO_AMO_GTT``) and ``calls`` refuses every GTT write. Before each case: not done in
+(``write_refusal``). In a mock session (``session.mock``) nothing at all without the owner's
+GTT switch ``TRADESMART_LIVE_MOCK_GTT`` (exactly ``gtt in mock session <today's IST date>``;
+``session.mock_gtt``): every case skips (``mock_session.NO_AMO_GTT``) and ``calls`` refuses
+every GTT write. With it (design §9 G1-G3) only ``FAR`` runs (``mock_session.MOCK_GTT_CASES``:
+its GTT can never fire; ``FIRES`` skips, ``MOCK_GTT_FAR_ONLY``), with no hours check, the mock
+switch re-checked before each place and modify, and ``mock_cleanup`` after the module cancels
+the run's own GTTs and confirms them gone (else CHECK THE ACCOUNT). Before each case: not done in
 this run (resume), the run not
 stopped, the open-order invariant (``check_open_orders``; a foreign open order stops the run),
 the segment not tripped, the case's declared count (one GTT place).
 
-- ``FAR`` (the GTT design spec §5, smoke): NSE ``ITC-EQ`` (role ``nse-b``), ``LTP_A_O`` with the
+- ``FAR`` (the GTT design spec §5, smoke): NSE ``RELIANCE-EQ`` (role ``nse-b``), ``LTP_A_O``
+  with the
   trigger at 3 x a fresh last price (refused when the condition would already be true), its
   order a CNC LIMIT BUY of 1 share far below the market (``pricing.far_buy``), alert validity
   ``DAY``. Read back from ``pending_gtts()`` by its tag (type, trigger, validity, quantity,
@@ -37,7 +43,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -66,14 +72,20 @@ from tests.live_orders.uat_matrix.calls import ACKNOWLEDGED, RESOLVED, CaseRef, 
 from tests.live_orders.uat_matrix.cases import FULL, REST, SMOKE, Case
 from tests.live_orders.uat_matrix.contracts import Contract
 from tests.live_orders.uat_matrix.guard import MaxOpenReached, StopRun
-from tests.live_orders.uat_matrix.ledger import NOT_SENT, REJECTED, check_open_orders, read_book
+from tests.live_orders.uat_matrix.ledger import (
+    NOT_SENT,
+    REJECTED,
+    Ledger,
+    check_open_orders,
+    read_book,
+)
 from tests.live_orders.uat_matrix.pricing import PriceSnapshot
 from tradesmart.enums import GttAlertType, GttValidity, OrderType, TransactionType, Validity
 from tradesmart.models.gtt import Gtt
 from tradesmart.models.orders import Order
 
 FAMILY = "gtt"
-ROLE = "nse-b"  # NSE ITC-EQ
+ROLE = "nse-b"  # NSE RELIANCE-EQ
 FIRE_FACTOR = Decimal("1.05")  # LTP_B_O 5 % above the last price: already true, fires at once
 TRIGGER_WAIT_SECONDS = 30.0  # how long the order of a GTT that fires at once is looked for
 ALERT_TYPES_ID = "gtt-alert-types"
@@ -98,6 +110,10 @@ def _case(suffix: str, tier: str) -> Case:
 FAR = _case("", SMOKE)
 FIRES = _case("-fires", FULL)
 GTT_CASES: list[Case] = [FAR, FIRES]
+# The cases whose GTT can never fire (``mock_session.MOCK_GTT_CASES``, design §9 G2).
+FAR_CASES = (FAR.id,)
+# The mock-session clean-up's record (``mock_cleanup``; not a case of the matrix table).
+MOCK_CLEANUP = _case("-mock-cleanup", SMOKE)
 
 
 @dataclasses.dataclass
@@ -153,7 +169,9 @@ def _write_hours(work: _Work) -> str | None:
     """Right before each GTT write (place, modify): the GTT rule (``write_refusal``) at the
     run's clock (none on UAT); a cancel is never refused (it only removes risk)."""
     session = work.run.session
-    return write_refusal(os.environ, work.run.now(), uat=session.uat, mock=session.mock)
+    return write_refusal(
+        os.environ, work.run.now(), uat=session.uat, mock=session.mock, mock_gtt=session.mock_gtt
+    )
 
 
 def _refusal(work: _Work) -> str | None:
@@ -183,7 +201,7 @@ def _refusal(work: _Work) -> str | None:
         return f"circuit breaker tripped for {case.segment}: {tripped}"
     contract = work.run.contracts.get(ROLE)
     if contract is None:
-        return f"role {ROLE} (NSE ITC-EQ) is not available in this run"
+        return f"role {ROLE} (NSE RELIANCE-EQ) is not available in this run"
     return batch.ceiling_refusal(work.run, contract)  # a GTT's order may fill on UAT
 
 
@@ -685,9 +703,13 @@ def write_refusal(
     *,
     uat: bool = False,
     mock: bool = False,
+    mock_gtt: bool = False,
 ) -> str | None:
     """Why the GTT writes must not run now, else ``None``. In a mock session (``mock``: the
-    session's ``mock``) always (``mock_session.NO_AMO_GTT``: a GTT outlives the session). Outside
+    session's ``mock``) unless the owner's GTT switch is on (``mock_gtt``: the session's;
+    ``mock_session.NO_AMO_GTT``: a GTT outlives the session); with it, no hours check (the owner
+    starts a mock run once mock trading opens, as every family; design §9 G1) and the wrappers
+    re-check the mock switch before each place and modify. Outside
     UAT the GTT rule (as in the GTT live test, ``gtt.gtt_session``) refuses whenever
     ``TRADESMART_LIVE_ORDER_OUTSIDE_HOURS`` is set, to any value (a DAY GTT placed after the close
     has an undocumented lifetime), and outside market hours (``family.hours_refusal``). On UAT
@@ -695,7 +717,7 @@ def write_refusal(
     writes only: the teardown's GTT cancels (``calls.cancel_our_gtts``) are allowed at any time,
     as a cancel only removes risk."""
     if mock:
-        return mock_session.NO_AMO_GTT
+        return None if mock_gtt else mock_session.NO_AMO_GTT
     if uat:
         return None
     if OUTSIDE_HOURS_ENV in environ:
@@ -704,15 +726,140 @@ def write_refusal(
 
 
 def run_case(run: MatrixRun, case: Case) -> CaseResult:
-    """Run one GTT case (``FAR`` or ``FIRES``); in a mock session neither (a skip, nothing
-    sent: ``mock_session.NO_AMO_GTT``)."""
-    if run.session.mock:
+    """Run one GTT case (``FAR`` or ``FIRES``). In a mock session only the far GTT, and only
+    with the owner's GTT switch (``session.mock_gtt``); anything else skips with nothing read
+    or sent (``mock_session.NO_AMO_GTT``, ``MOCK_GTT_FAR_ONLY``; design §9 G1, G2)."""
+    session = run.session
+    if session.mock and not session.mock_gtt:
         return _finish(_Work(run, case), SKIP, mock_session.NO_AMO_GTT)
+    if session.mock and case.id not in mock_session.MOCK_GTT_CASES:
+        return _finish(_Work(run, case), SKIP, mock_session.MOCK_GTT_FAR_ONLY)
     if case.id == FAR.id:
         return run_far(run, case)
     if case.id == FIRES.id:
+        closed = family.fires_hours_refusal(run.now(), uat=run.session.uat)
+        if closed is not None:
+            return _finish(_Work(run, case), SKIP, closed)
         return run_fires(run, case)
     raise ValueError(f"not a GTT case: {case.id}")
+
+
+# -- the mock-session clean-up of the run's alerts (GTT §9 G3, OCO E4) ----------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class AlertCleanup:
+    """What differs between the GTT and the OCO mock clean-up: the record (``case``), the
+    family's words in every reason (``label``: ``GTT`` / ``OCO``; ``one``: ``a GTT`` / ``an
+    OCO``), the note key of the cancelled alert ids, the tags that show the run placed one of
+    the family, and the alerts whose orders are cleaned up."""
+
+    case: Case
+    label: str
+    one: str
+    cancelled_key: str
+    placed_tags: Callable[[Ledger], set[str]]
+    order_alerts: Callable[[Ledger], set[str]]
+
+
+def alert_mock_cleanup(run: MatrixRun, spec: AlertCleanup) -> CaseResult:
+    """In a mock session only, after the family's cases: cancel the alerts this run placed
+    (``calls.cancel_our_gtts``: ours by the ledger's alert ids and the run's tags, once each;
+    never another alert) and any order one of ``spec.order_alerts`` placed (ours by
+    ``add_ord_id`` and the ledger, once each), then read the pending list and the order book
+    again and confirm each alert gone and each order final. An alert still listed, one of the
+    run with an unknown outcome (``Ledger.alert_flagged``: a call whose answer was lost, so its
+    state is not confirmed), a list that cannot be read, or an order not final is CHECK THE
+    ACCOUNT (the segment's breaker trips); nothing else in the account is ever touched. The
+    session teardown repeats it for the whole run. After Ctrl-C nothing is sent (CHECK THE
+    ACCOUNT: the cleanup tool); outside a mock session, or when the run placed none of the
+    family (``spec.placed_tags``), nothing is read or sent (a skip). One record,
+    ``spec.case``."""
+    work = _Work(run, spec.case)
+    session = run.session
+    ledger = session.ledger
+    if not session.mock:
+        return _finish(work, SKIP, "not a mock session: the session teardown cleans up")
+    if not spec.placed_tags(ledger):
+        return _finish(work, SKIP, f"the run placed no {spec.label}: nothing to clean up")
+    if session.interrupted:
+        what = (
+            "interrupted (Ctrl-C): nothing cancelled; run the cleanup tool for the run's "
+            f"{spec.label}s"
+        )
+        return _cleanup_check(work, [what])
+    gtts = calls.cancel_our_gtts(session)
+    work.notes[spec.cancelled_key] = gtts.cancelled
+    work.notes["alerts_untouched"] = len(gtts.untouched)  # not the run's: never touched
+    problems: list[str] = []
+    if gtts.unreadable:
+        problems.append(
+            f"pending_gtts() could not be read: the run's {spec.label}s are not confirmed gone"
+        )
+    unknown = {a for a in ledger.alerts() if ledger.alert_flagged(a)}  # an outcome unknown
+    unconfirmed = sorted(set(gtts.left) | set(gtts.flagged) | unknown)
+    if unconfirmed:
+        problems.append(f"{spec.label}(s) {', '.join(unconfirmed)} of the run not confirmed gone")
+    problems += _clean_alert_orders(work, spec)
+    if problems:
+        return _cleanup_check(work, problems)
+    return _finish(
+        work,
+        PASS,
+        f"cancelled {len(gtts.cancelled)} {spec.label}(s) and {len(work.order_ids)} order(s) of "
+        "the run and confirmed them gone / final; nothing else touched",
+    )
+
+
+def _clean_alert_orders(work: _Work, spec: AlertCleanup) -> list[str]:
+    """Cancel once each open order one of ``spec.order_alerts`` (the run's) placed and confirm
+    it final; the problems (CHECK THE ACCOUNT) as text."""
+    session = work.run.session
+    alert_ids = spec.order_alerts(session.ledger)
+    if not alert_ids:
+        return []
+    book = read_book(session.client, sleep=session.sleep)
+    if book is None:
+        return [
+            f"orders() could not be read: the orders of the run's {spec.label}s are not confirmed"
+        ]
+    problems: list[str] = []
+    for row in book:
+        if not _of_our_gtt(work, row, alert_ids):
+            continue  # not placed by an alert of the run: never touched
+        _cancel_fired_order(work, row)
+        order_id = (row.order_id or "").strip()
+        if order_id not in work.order_ids:
+            problems.append(f"order {order_id} of {spec.one} of the run could not be adopted")
+    refused = work.notes.get("order_cancel_refused")
+    if refused:
+        problems.append(f"a cancel was refused: {refused}")
+    for order_id in work.order_ids:
+        if _confirm_final(work, order_id) is None:
+            problems.append(f"order {order_id} of {spec.one} of the run is not final")
+    return problems
+
+
+def _cleanup_check(work: _Work, problems: list[str]) -> CaseResult:
+    what = "; ".join(problems)
+    work.run.session.guard.note_check_the_account(work.case.segment, what)
+    return _finish(work, CHECK, f"{CHECK_THE_ACCOUNT}: {what}")
+
+
+GTT_CLEANUP = AlertCleanup(
+    case=MOCK_CLEANUP,
+    label="GTT",
+    one="a GTT",
+    cancelled_key="gtts_cancelled",
+    placed_tags=lambda ledger: ledger.gtt_tags() - ledger.oco_tags(),
+    order_alerts=lambda ledger: ledger.alerts(),
+)
+
+
+def mock_cleanup(run: MatrixRun) -> CaseResult:
+    """G3, in a mock session only, after the GTT cases: ``alert_mock_cleanup`` of the run's
+    GTTs (``GTT_CLEANUP``; the orders of any alert of the run are cleaned up)."""
+    return alert_mock_cleanup(run, GTT_CLEANUP)
 
 
 def report(result: CaseResult) -> None:

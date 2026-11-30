@@ -33,6 +33,7 @@ in a POSIX shell prefix the command with `TRADESMART_LIVE_TESTS=1`.
 | Instruments | `test_live_instruments.py` | `docker compose run --rm dev pytest tests/live/test_live_instruments.py -v` |
 | Greeks / analytics | `test_live_analytics.py` | `docker compose run --rm dev pytest tests/live/test_live_analytics.py -v` |
 | Stream | `test_live_stream.py` | `docker compose run --rm dev pytest tests/live/test_live_stream.py -v -s` |
+| Live option chain (NFO NIFTY, sync and async) | `test_live_option_chain.py` | `docker compose run --rm dev pytest tests/live/test_live_option_chain.py -v -rs` |
 | Smoke (older) | `test_live_readonly.py` | `docker compose run --rm dev pytest tests/live/test_live_readonly.py -v` |
 | UAT only: account and options | `test_live_uat.py` | `docker compose run --rm dev pytest tests/live/test_live_uat.py -v` (skips unless `TRADESMART_ENV=uat`) |
 
@@ -66,6 +67,12 @@ recorded in `.live-results/contracts.jsonl`), not repeated per test.
 - An empty account (no holdings, positions, orders, trades) is a pass.
 - Market closed: quotes/candles may be empty (pass); the stream test waits up to 20 s for a tick and
   then **skips** with "market closed"; it never fails for that.
+- The live option chain test opens `count=2` (8 contracts plus the NIFTY future) on the stream, waits
+  up to 20 s (from the chain's opening) for a priced row and then for a real feed update (a second
+  message for one contract: the first is its subscription acknowledgement, which carries the last
+  values even when the market is closed), then recentres once and closes; no priced row or only
+  acknowledgements (market closed), no NIFTY contract or a subscription-limit refusal **skips** it
+  with the reason; any other stream error fails it.
 - `option_chain_snapshot` uses `count=5` (about 10 quotes); the script master is downloaded once per
   session.
 
@@ -73,7 +80,7 @@ recorded in `.live-results/contracts.jsonl`), not repeated per test.
 
 Each test appends a JSON line (shapes, counts, column names, headers, latencies; never tokens or
 keys) to `.live-results/<suite>.jsonl` (`auth`, `account`, `market`, `instruments`, `analytics`,
-`stream`); the folder is git-ignored. Useful for checking the holdings shape on an empty account,
+`stream`, `option_chain`); the folder is git-ignored. Useful for checking the holdings shape on an empty account,
 the script-master columns and `Last-Modified`/`ETag`, and the stream connect and first-tick
 latency. Every line carries `environment`, the `TRADESMART_ENV` name of the run (`production`
 when unset), so a run against a test environment is never mistaken for a production one.

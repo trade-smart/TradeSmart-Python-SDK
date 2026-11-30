@@ -1,15 +1,18 @@
 # Option Greeks and analytics
 
-Three read-only helpers for option traders, on both `TradeSmart` and `AsyncTradeSmart`:
+Read-only helpers for option traders. To watch a chain, use the stream; the clients' methods are
+one-off reads:
 
 | Method | What you get |
 |---|---|
+| `stream.option_chain(exchange, symbol, ...)` | A [live option chain](#live-option-chain-streamoption_chain) on `TradeSmartStream` or `AsyncTradeSmartStream`: rows, PCR and max pain kept current by ticks, with no REST requests |
 | `option_greeks(exchange, tradingsymbol, ...)` | Implied volatility (IV), delta, gamma, theta, vega and rho of one option |
-| `option_chain_snapshot(exchange, tradingsymbol, strike_price, count=25)` | Quotes for the contracts around a strike, with put-call ratio (PCR) and max pain |
+| `option_chain_snapshot(exchange, tradingsymbol, strike_price, count=25)` | Quotes for the contracts around a strike, with put-call ratio (PCR) and max pain (1 + 4 × `count` requests) |
 | `buildup(exchange, token)` | Long or short buildup, unwinding or covering, from price and open-interest changes |
 
-None of them places or changes an order. The async client has the same methods and parameters;
-`await` them.
+None of them places or changes an order. `option_greeks`, `option_chain_snapshot` and `buildup`
+are on both `TradeSmart` and `AsyncTradeSmart`, with the same parameters; `await` them on the
+async client.
 
 > **The Greeks are estimates.** The SDK computes them with standard option-pricing models from
 > the prices TradeSmart gives you. They are **not** exchange values, they can differ from the
@@ -171,6 +174,197 @@ Errors that **are** raised:
 - `APIError` when TradeSmart answers a `GetQuotes` call with `Not_Ok` (before expiry), plus the usual
   `AuthenticationError`, `RateLimitError` and network errors.
 
+## Live option chain: `stream.option_chain()`
+
+To **watch** an option chain, open it on the stream. Its contracts come from the script master
+and its prices, open interest, bid and ask from touchline ticks, so building, reading,
+recentring, reconnecting and closing a chain **send no REST request** (the script-master file
+download is its only HTTP traffic). `option_chain_snapshot()` (below) is the one-off read.
+
+*Illustrative — the asyncio stream; `NIFTY` is the script master's `Symbol` of the series and
+`NSE|26000` a placeholder key for its underlying index:*
+
+```python
+from tradesmart import AsyncTradeSmartStream
+
+
+async def watch():
+    async with AsyncTradeSmartStream.from_env() as stream:
+        chain = await stream.option_chain(
+            "NFO", "NIFTY",
+            strike=None,           # centre on the underlying's first price
+            count=10,              # listed strikes on each side (1 to 50)
+            underlying="NSE|26000",
+            auto_recenter=True,    # follow the underlying
+            on_update=lambda chain, row: print(row.strike, row.option_type, row.last_price),
+        )
+        async with chain:  # close() on exit
+            ...
+            for row in chain.rows():  # sorted by strike, then CE before PE
+                print(row.tradingsymbol, row.last_price, row.bid, row.ask, row.open_interest)
+            snap = chain.snapshot()  # an OptionChainSnapshot: pcr(), max_pain() as below
+            print(snap.pcr(), chain.centre, chain.strikes)
+            await chain.recenter(25000)
+```
+
+`stream.option_chain(exchange, symbol, *, expiry=None, strike=None, count=25, underlying=None,
+auto_recenter=False, on_update=None)`:
+
+- **Series.** `exchange` is one with options in the script master (`NFO`, `BFO`, `MCX`, `CDS`,
+  `BCD`). `symbol` is the script master's `Symbol` as filed (`NIFTY`, `BANKNIFTY`; on BFO the
+  SENSEX options are `BSXOPT`). `expiry` is a `date`; a `datetime` counts as its date (an aware
+  one as its IST calendar day). `underlying` is one key, `"NSE|26000"` or `("NSE", "26000")`. `expiry=None` takes the nearest expiry not yet past its close. Bad
+  arguments (`count` outside 1 to 50, `auto_recenter` without `underlying`, neither `strike`
+  nor `underlying`) raise `ValueError` before anything is downloaded; no matching contract
+  raises `ValueError` before anything is subscribed.
+- **Window.** The centre is `strike`, or with `strike=None` the underlying's price: its known
+  price when you or another chain already hold the underlying (the first window is then in place
+  when `option_chain()` returns), else the price of its first acknowledgement or tick (until then
+  `rows()` is empty and no contract is subscribed). The window is the `count`
+  listed strikes at or below the centre's nearest listed strike and the `count` above it, each
+  with CE and PE: **4 × `count` contracts, at most 200**, plus the underlying key. Strikes are
+  counted in listed steps, and the window is shorter at the edge of the listed range.
+- **Rows.** `rows()` returns `ChainRow`s with `last_price`, `open_interest`, `volume`, `close`,
+  `bid`, `ask`, `previous_open_interest` and `updated_at` (when the last touchline
+  message, acknowledgement or tick, for that contract arrived while the chain held it; `None`
+  until the first), taken from the stream's latest merged values: a row starts with the subscription
+  acknowledgement's values and changes with every tick. `snapshot()` returns an
+  `OptionChainSnapshot` of the current values (contracts with no value yet are in `missing`), so
+  PCR and max pain work as for `option_chain_snapshot()`. `centre`, `strikes`, `expiry`,
+  `exchange` and `symbol` are read-only; a closed chain still reads its last values.
+- **Recentre.** `recenter(strike)` subscribes the new contracts first and releases the dropped
+  ones after; contracts in both windows keep their values. It first re-reads the script master,
+  so strikes listed since the chain was opened are used. With `auto_recenter=True` the chain
+  recentres on its own when the strike nearest the underlying's price is **2 listed strikes or
+  more** from the centre, **at most once every 5 seconds**. Automatic recentres never download
+  the script master; they use the list read last.
+- **Updates.** On the asyncio stream `on_update(chain, row)` runs in the receive path: a plain
+  function inline (keep it short), an `async def` one as a task. Its exceptions are logged on the
+  `tradesmart` logger. On `TradeSmartStream` (callbacks) `stream.option_chain(...)` takes the same
+  arguments and blocks until the chain is open (start the stream first; before `start()` it
+  raises `TradeSmartError`); `on_update` must be a plain function, runs on the callback thread
+  after your own `on_touchline` for the same tick, and its exceptions go to `on_error`. The
+  sync chain has the same methods without `await`, and `with chain:` closes it. The sync
+  stream's `option_chain(...)` and the chain's `recenter()` and `close()` wait for the stream
+  thread and raise `RequestTimeoutError` when it does not finish in time; so can leaving a
+  `with chain:` block. After a `close()` timeout the chain's keys are normally still released in
+  the background; check `chain.closed`, and call `close()` again if it is still `False`.
+- **Subscriptions.** A chain shares the stream's connection and its 1,000-subscription limit
+  with your own subscriptions; see [Live option chains on the stream](streaming.md#live-option-chains-on-the-stream)
+  for how the keys are shared. Opening a chain or calling `recenter()` beyond the limit raises
+  `SubscriptionLimitError` and changes nothing. When the first window of a `strike=None` chain
+  or an automatic recentre would go beyond it, nothing is raised into the stream: the chain keeps
+  its old window and the error goes to `on_error` (callbacks stream) or is logged as a WARNING
+  (asyncio stream); the next try waits 5 seconds.
+- **Close.** `close()` (or leaving `with` / `async with`) releases every key the chain holds and
+  stops its callbacks. Closing or stopping the stream closes its chains.
+- **Known limitation.** A `strike=None` chain whose underlying key you (or another chain) already
+  hold, but whose subscription TradeSmart has not acknowledged yet, can centre on an older cached
+  price of that key. The next automatic recentre (with `auto_recenter=True`) corrects it, or call
+  `recenter()`.
+
+A runnable example that needs no account is `examples/live_option_chain.py` (it runs on the
+offline broker).
+
+### Live Greeks, buildup, PCR and max pain from the stream
+
+A live chain keeps its rows, PCR and max pain current; Greeks and buildup you compute yourself
+from its rows. Nothing here sends a REST request.
+
+- **PCR and max pain.** `chain.snapshot()` is an `OptionChainSnapshot`, so `pcr()` (by open
+  interest, or `pcr(by="volume")`) and `max_pain()` work on it. They cover **the chain's window
+  only** (4 × `count` contracts), not every strike of the series: open the chain with a `count`
+  wide enough for the reading you want.
+- **Buildup.** Each row has `last_price`, `close`, `open_interest` and `previous_open_interest`,
+  so `tradesmart.analytics.classify_buildup(last_price - close, open_interest -
+  previous_open_interest)` gives the same previous-day reading as `buildup_from_snapshot()`
+  ([Buildup](#buildup-buildup)); a missing value is `NEUTRAL`.
+
+**Greeks** come from `tradesmart.greeks.greeks_from_price()` with the row's price and the
+stream's price of the underlying future. `option_greeks()` makes these choices for you on each
+call; here they are yours:
+
+- **Underlying.** Black-76 needs the **future with the chain's expiry** (for a weekly series
+  without one, bring a later future to the chain's expiry with the carry formula in
+  [Which model](#which-model-and-which-underlying)). Subscribe it on the stream; the index or
+  spot price is not the forward.
+- **Expiry instant.** The exchange's close on the expiry date in IST (NFO and BFO 15:30, CDS and
+  BCD 12:30, MCX 23:30; [Expiry time and units](#expiry-time-and-units)), not midnight.
+- **Option price.** The last price can be old in a quiet strike; the mid of bid and ask (when both
+  are known) is often the better input. Pass `tick_size=` (the script master's `TickSize`) so a
+  price within half a tick of intrinsic gives `price_at_or_below_intrinsic`.
+- **Rate.** `0.065` below; use your own (the defaults are in
+  [Risk-free rate](#risk-free-rate-and-dividend-yield-the-defaults-and-how-to-change-them)).
+- **Statuses.** Check `status` as for `option_greeks()`: `no_price` and
+  `price_at_or_below_intrinsic` (no IV) are normal for deep in-the-money or stale strikes.
+- **Cost.** Each call solves for the IV. A chain of `count=25` is 100 contracts and a busy one ticks
+  many times a second, so recompute on a timer (below) rather than in `on_update` for every tick.
+
+*Illustrative — the asyncio stream; `NFO|YOUR_FUTURE_TOKEN` stands for the future of the chain's
+expiry (its token from the script master), `NSE|26000` for the index:*
+
+```python
+import asyncio
+from datetime import datetime, time
+
+from tradesmart import AsyncTradeSmartStream
+from tradesmart.analytics import classify_buildup
+from tradesmart.greeks import greeks_from_price
+from tradesmart.models.base import IST
+
+FUTURE = "NFO|YOUR_FUTURE_TOKEN"  # the future with the chain's expiry
+RATE = 0.065                      # your rate
+TICK_SIZE = 0.05                  # the options' TickSize from the script master
+
+
+def option_price(row):
+    """Mid of bid and ask when both are known, else the last price (None when neither)."""
+    if row.bid and row.ask:
+        return (row.bid + row.ask) / 2
+    return row.last_price
+
+
+def change(now, before):
+    """now - before, or None when either is unknown (classify_buildup then says NEUTRAL)."""
+    return None if now is None or before is None else now - before
+
+
+async def live_greeks():
+    async with AsyncTradeSmartStream.from_env() as stream:
+        await stream.subscribe_touchline([FUTURE])
+        chain = await stream.option_chain("NFO", "NIFTY", count=10, underlying="NSE|26000")
+        close = datetime.combine(chain.expiry, time(15, 30), tzinfo=IST)  # NFO close
+        async with chain:
+            while True:
+                tick = stream.snapshot(FUTURE)  # wire-keyed dict, None until the first tick
+                future = tick.get("lp") if tick else None
+                years = (close - datetime.now(IST)).total_seconds() / (365 * 24 * 3600)
+                for row in chain.rows():
+                    g = greeks_from_price(
+                        option_price(row),
+                        float(future) if future is not None else None,  # None -> "no_price"
+                        row.strike,
+                        years,
+                        RATE,
+                        row.option_type,
+                        tick_size=TICK_SIZE,
+                    )
+                    buildup = classify_buildup(
+                        change(row.last_price, row.close),
+                        change(row.open_interest, row.previous_open_interest),
+                    )
+                    print(row.strike, row.option_type, g.status, g.iv, g.delta, buildup.value)
+                snap = chain.snapshot()  # PCR and max pain of the chain's window
+                pain = snap.max_pain()
+                print("PCR", snap.pcr(), "max pain", pain.strike if pain else None)
+                await asyncio.sleep(1)  # recompute once a second, not on every tick
+```
+
+The same works on `TradeSmartStream` (callbacks), with `with chain:` and `time.sleep(1)` on your
+own thread. To react to a tick instead, read the row in `on_update(chain, row)` and recompute
+only that row, at most every so often per contract. A row's numbers are `Decimal`; the function
+takes `Decimal`, `int` or `float`.
+
 ## Option chain snapshot: `option_chain_snapshot()`
 
 *Illustrative — symbol and strike are placeholders:*
@@ -190,14 +384,18 @@ if snap.missing:
 ```
 
 It calls `option_chain()` (`count` strikes either side of `strike_price`, CE and PE) and then
-`quote()` for every contract. **That is about 4 × `count` quotes** (the default `count=25` means
-about 100 `GetQuotes` calls), and quotes are rate-limited (100 a second, 1,000 a minute), so keep
-`count` small and do not poll it in a tight loop. The sync client quotes one contract after
+`quote()` for every contract. **That is 1 + 4 × `count` requests**: one `GetOptionChain` and up
+to 4 × `count` `GetQuotes` (**101 requests at the default `count=25`**). `GetOptionChain` is
+limited to 5 calls a second and 60 a minute, quotes to 100 a second and 1,000 a minute, and
+`count` must be 1 to 50 (`RequestValidationError` otherwise, nothing sent). It is a one-off read:
+keep `count` small and never poll it in a loop; to watch a chain use the
+[live option chain](#live-option-chain-streamoption_chain). The sync client quotes one contract after
 another; the async client keeps at most 10 in flight and cancels the pending ones if a fatal
 error occurs.
 
 - `snapshot.rows` has one `ChainRow` per contract (`strike`, `option_type`, `tradingsymbol`,
-  `token`, `last_price`, `open_interest`, `volume`, `close`), all prices as `Decimal`.
+  `token`, `last_price`, `open_interest`, `volume`, `close`), all prices as `Decimal`. The
+  live-chain fields `bid`, `ask`, `previous_open_interest` and `updated_at` are `None` here.
 - `snapshot.missing` lists the contracts that have **no usable quote**: the quote for that
   contract alone failed (`Not_Ok`, not found) or was unreadable, or the contract itself is
   unusable (no token, no strike, or a type other than CE or PE). Each entry is the trading symbol, else the token, else
@@ -322,10 +520,12 @@ with TradeSmartStream.from_env() as stream:
 
 Buildup for a whole chain needs one stream subscription per contract (a REST loop would need
 several calls per contract and would hit the rate limits), then
-`buildup_from_snapshot()` on each contract's latest values.
+`buildup_from_snapshot()` on each contract's latest values. A [live option chain](#live-option-chain-streamoption_chain)
+holds those subscriptions for a whole series, and its rows carry `open_interest` and
+`previous_open_interest`.
 
 ## Related
 
 - [Market data](market-data.md): quotes, candles and the plain `option_chain()`.
-- [Streaming](streaming.md): subscriptions and snapshots.
+- [Streaming](streaming.md): subscriptions, snapshots and how live chains share the stream.
 - [Troubleshooting](troubleshooting.md): error messages.

@@ -101,7 +101,8 @@ def test_the_mcx_and_gtt_modules_pass_the_sessions_uat_flag() -> None:
     mcx = (MATRIX / "test_mcx.py").read_text(encoding="utf-8")
     gtt = (MATRIX / "test_gtt.py").read_text(encoding="utf-8")
     assert "cases_mcx.hours_refusal(uat=matrix.uat, mock=matrix.mock)" in mcx
-    assert "cases_gtt.write_refusal(os.environ, uat=matrix.uat, mock=matrix.mock)" in gtt
+    assert "cases_gtt.write_refusal(" in gtt
+    assert "os.environ, uat=matrix.uat, mock=matrix.mock, mock_gtt=matrix.mock_gtt" in gtt
 
 
 class _Session:

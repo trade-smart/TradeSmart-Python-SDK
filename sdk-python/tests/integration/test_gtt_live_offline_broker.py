@@ -25,7 +25,7 @@ from tradesmart.models.market import Quote
 from tradesmart.models.orders import Order
 from tradesmart.testing import OfflineBroker, drills
 
-TOKEN = "1660"
+TOKEN = "2885"
 WRITES = (
     "PlaceGTTOrder",
     "ModifyGTTOrder",
@@ -81,7 +81,7 @@ def _make_rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, uat: bool) -> 
 
     monkeypatch.setattr(gtt, "run_gtt", run_without_waiting)
     with OfflineBroker("UAT01" if uat else "PROD01") as broker:
-        broker.add_instrument("NSE", TOKEN, "ITC-EQ", lot_size=1, tick_size="0.05")
+        broker.add_instrument("NSE", TOKEN, "RELIANCE-EQ", lot_size=1, tick_size="0.05")
         broker.set_quote("NSE", TOKEN, lp="400.00", lc="320.00", uc="480.00", ti="0.05", ls="1")
         client = broker.client()
         limit = safety.UAT_MAX_ORDERS_PER_RUN if uat else safety.MAX_ORDERS_PER_RUN
@@ -122,7 +122,7 @@ def test_the_gtt_is_placed_read_back_modified_once_and_cancelled(rig: Rig) -> No
         "DAY",
     )
     assert Decimal(placed["prc"]) == Decimal("360.00") and placed["qty"] == "1"
-    assert placed["remarks"].startswith("sdkgtt-") and placed["tsym"] == "ITC-EQ"
+    assert placed["remarks"].startswith("sdkgtt-") and placed["tsym"] == "RELIANCE-EQ"
     (modified,) = rig.requests("ModifyGTTOrder")
     assert Decimal(modified["d"]) == Decimal("1240.00")  # 3.1 x the fresh last price
     assert modified["remarks"] == placed["remarks"] and modified["ai_t"] == "LTP_A_O"
@@ -264,7 +264,7 @@ def _book_with_uat_remarks(rig: Rig, token: Callable[[str], str]) -> None:
         (placed,) = rig.requests("PlaceGTTOrder")
         word = token(placed["remarks"])
         row = Order.model_validate({
-            "norenordno": "880001", "status": "OPEN", "exch": "NSE", "tsym": "ITC-EQ",
+            "norenordno": "880001", "status": "OPEN", "exch": "NSE", "tsym": "RELIANCE-EQ",
             "trantype": "B", "qty": "1",
             "remarks": f"LTP_B_O: {word}: Ltp 284.25 is below 298.55: {word}",
         })  # fmt: skip
@@ -459,7 +459,8 @@ def test_the_oco_is_placed_read_back_modified_cancelled_and_probed_on_uat(
         assert _triggers(placed) == {"x": Decimal("440.00"), "y": Decimal("360.00")}
         leg = placed["place_order_params"]
         assert (leg["trantype"], leg["prctyp"], leg["prd"], leg["qty"]) == ("B", "LMT", "C", "1")
-        assert placed["tsym"] == "ITC-EQ" and placed["place_order_params_leg2"]["prctyp"] == "LMT"
+        assert placed["tsym"] == "RELIANCE-EQ"
+        assert placed["place_order_params_leg2"]["prctyp"] == "LMT"
         first, probe = rig.requests("ModifyOCOOrder")
         assert _triggers(first) == {"x": Decimal("460.00"), "y": Decimal("360.00")}
         assert probe["al_id"] == first["al_id"]
@@ -660,7 +661,7 @@ def test_an_oco_pending_before_the_place_is_never_taken_for_this_run(rig: Rig) -
     # another OCO on the same instrument, with the same two triggers the run will send
     other = rig.broker.client().place_oco(
         exchange="NSE",
-        tradingsymbol="ITC-EQ",
+        tradingsymbol="RELIANCE-EQ",
         transaction_type="BUY",
         quantity=1,
         product="CNC",

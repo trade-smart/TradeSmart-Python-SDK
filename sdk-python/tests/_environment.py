@@ -19,6 +19,7 @@ would send a login that is not the environment's own to its host.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import threading
@@ -60,8 +61,21 @@ def environment_name(environ: Mapping[str, str]) -> str:
     return name
 
 
-def environment_config(environ: Mapping[str, str]) -> ClientConfig:
-    """The client configuration of the selected environment (see the module docstring)."""
+def environment_config(
+    environ: Mapping[str, str], *, order_rate_limit_per_minute: int | None = None
+) -> ClientConfig:
+    """The client configuration of the selected environment (see the module docstring).
+
+    ``order_rate_limit_per_minute`` is given only by the live-order matrix harness (the owner's
+    mock-only rate switch, ``tests/live_orders/mock_session.py``); ``None`` keeps the SDK
+    default. It is never read from the environment here."""
+    config = _selected_config(environ)
+    if order_rate_limit_per_minute is None:
+        return config
+    return dataclasses.replace(config, order_rate_limit_per_minute=order_rate_limit_per_minute)
+
+
+def _selected_config(environ: Mapping[str, str]) -> ClientConfig:
     name = environment_name(environ)
     if name == PRODUCTION:
         base_url = _value(environ, "TRADESMART_BASE_URL") or ClientConfig().base_url
@@ -187,9 +201,14 @@ def _credentials_refusal(environ: Mapping[str, str], name: str, path: Path) -> s
     return None
 
 
-def _build_from_env(environ: Mapping[str, str], factory: Callable[[ClientConfig], _T]) -> _T:
+def _build_from_env(
+    environ: Mapping[str, str],
+    factory: Callable[[ClientConfig], _T],
+    *,
+    order_rate_limit_per_minute: int | None = None,
+) -> _T:
     """``factory(config)`` (a ``from_env`` call) under the environment's token file rules."""
-    config = environment_config(environ)
+    config = environment_config(environ, order_rate_limit_per_minute=order_rate_limit_per_minute)
     name = environment_name(environ)
     path = token_file_for(environ)
     if path is None:
@@ -202,14 +221,21 @@ def _build_from_env(environ: Mapping[str, str], factory: Callable[[ClientConfig]
         return factory(config)
 
 
-def environment_client(environ: Mapping[str, str]) -> TradeSmart:
+def environment_client(
+    environ: Mapping[str, str], *, order_rate_limit_per_minute: int | None = None
+) -> TradeSmart:
     """``TradeSmart.from_env`` for the selected environment and its own token file.
 
     ``TRADESMART_TOKEN_FILE`` is set only while the client is built (the token is read then),
     so it never leaks into other tests. Outside production the shell's credentials are checked
     first (see the module docstring); a refusal raises ``OSError`` before any client is built.
+    ``order_rate_limit_per_minute``: as ``environment_config`` (the matrix harness only).
     """
-    return _build_from_env(environ, lambda config: TradeSmart.from_env(config=config))
+    return _build_from_env(
+        environ,
+        lambda config: TradeSmart.from_env(config=config),
+        order_rate_limit_per_minute=order_rate_limit_per_minute,
+    )
 
 
 def environment_stream(environ: Mapping[str, str], **callbacks: Any) -> TradeSmartStream:

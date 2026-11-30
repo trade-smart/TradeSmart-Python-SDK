@@ -35,8 +35,8 @@ MARGIN_REPLY = {
 }
 CO_PROBE = "cobo-nse-b-co-lmt-day-buy"
 BO_PROBE = "cobo-nse-b-bo-lmt-day-buy"
-CO_FILL = "cobo-nse-t-co-lmt-day-buy-fill"
-BO_FILL = "cobo-nse-t-bo-lmt-day-buy-fill"
+CO_FILL = "cobo-nse-l-co-lmt-day-buy-fill"
+BO_FILL = "cobo-nse-l-bo-lmt-day-buy-fill"
 EXIT_REGULAR = "cobo-nse-b-mis-lmt-day-buy-exit"
 ALL_EXCHANGES = frozenset({"NSE", "NFO", "BSE", "BFO", "MCX"})
 
@@ -234,7 +234,7 @@ def test_a_filled_cover_order_exits_its_sno_leg(tmp_path: Path) -> None:
         assert payload["norenordno"] == leg and payload["prd"] == "H"
         exit_record = rig.record(CO_FILL, "exit")
         assert exit_record["exit_order_id"] == leg and exit_record["legs_open_after"] == []
-        assert rig.run.positions.net("YESBANK-EQ") == 1  # the leg did not fill: kept
+        assert rig.run.positions.net("SBIN-EQ") == 1  # the leg did not fill: kept
         assert all(o.status in ("COMPLETE", "CANCELED") for o in rig.broker.orders)
 
 
@@ -282,13 +282,13 @@ def test_an_accepted_market_cover_order_counts_as_a_fill_and_is_exited(tmp_path:
 
 def test_a_fill_order_is_sent_even_when_the_circuit_band_is_narrow(tmp_path: Path) -> None:
     for rig in make_rig(tmp_path, profile=None):
-        inst = rig.market.instruments["YESBANK-EQ"]
-        inst.lower, inst.upper = Decimal("19.90"), Decimal("20.10")  # no far price exists
-        rig.market.set_last("YESBANK-EQ", "20.00")
+        inst = rig.market.instruments["SBIN-EQ"]
+        inst.lower, inst.upper = Decimal("1155.90"), Decimal("1156.10")  # no far price exists
+        rig.market.set_last("SBIN-EQ", "1156.00")
         [result] = cases_cobo.run_family(rig.run, _cases(CO_FILL)).values()
         assert result.verdict == batch.RECORD, result.reason
         [order] = rig.broker.orders
-        assert order.price == Decimal("20.00") and order.status == "COMPLETE"
+        assert order.price == Decimal("1156.00") and order.status == "COMPLETE"
 
 
 def test_the_exit_keeps_a_failing_engine_verdict(tmp_path: Path) -> None:
@@ -341,26 +341,43 @@ def test_a_leg_that_appears_only_after_the_exit_is_followed(tmp_path: Path, tagg
         [leg] = rig.market.legs
         exit_record = rig.record(CO_FILL, "exit")
         assert leg in exit_record["legs"]
-        if tagged:  # ours: cancelled once, then final
+        if tagged:  # ours: followed only (the exit alone is the flow, owner 28 Nov 2026)
             assert result.verdict == batch.RECORD, result.reason
-            assert rig.market.cancels == [leg]
-            assert exit_record["legs_open_after"] == []
+            assert rig.market.cancels == []
+            assert exit_record["legs_open_after"] == [leg]  # still open: named, not cancelled
         else:  # not an order of this run: never touched, CHECK THE ACCOUNT
             assert result.verdict == batch.CHECK and leg in result.reason
             assert rig.market.cancels == []
             assert rig.session.guard.tripped("nse") is not None
 
 
-def test_an_unknown_cancel_of_a_leg_is_check_the_account(tmp_path: Path) -> None:
+def test_the_exit_alone_is_sent_no_leg_is_cancelled(tmp_path: Path) -> None:
+    # Owner, 28 Nov 2026: exit_order alone is the intended flow for a filled CO / BO.
+    for rig in _leg_rig(tmp_path, tagged=True):
+        [result] = cases_cobo.run_family(rig.run, _cases(CO_FILL)).values()
+        assert result.verdict == batch.RECORD, result.reason
+        assert rig.requests("ExitSNOOrder") == 1
+        assert rig.market.cancels == []  # no CancelOrder for any leg
+
+
+def test_a_leg_still_open_after_the_exit_is_recorded_and_the_run_goes_on(tmp_path: Path) -> None:
+    # Production mock session, 28 Nov 2026: exit acknowledged, the stop-loss leg stayed
+    # TRIGGER_PENDING (one executed 6 minutes later). Owner: record it and continue; no
+    # CHECK THE ACCOUNT, the segment's breaker is not tripped.
     for rig in _leg_rig(tmp_path, tagged=True):
         client: Any = rig.session.client
         client.exit_order = lambda order_id, product: order_id  # acknowledged, no effect
-        rig.broker.fail_next("CancelOrder", drills.connect_error())
         [result] = cases_cobo.run_family(rig.run, _cases(CO_FILL)).values()
-        assert result.verdict == batch.CHECK and "unknown outcome" in result.reason
         assert isinstance(rig.market, LegMarket)
         [leg] = rig.market.legs
-        assert rig.market.cancels == [leg]  # one cancel, never repeated
+        assert result.verdict == batch.RECORD, result.reason
+        assert leg in result.reason and "still open" in result.reason
+        assert rig.market.cancels == []
+        assert rig.session.guard.tripped("nse") is None
+        assert rig.record(CO_FILL, "exit")["legs_open_after"] == [leg]
+        # the run goes on: the next case on the segment is placed, not skipped
+        later = cases_cobo.run_family(rig.run, _cases(BO_FILL))[BO_FILL]
+        assert later.verdict != batch.SKIP, later.reason
 
 
 def test_only_the_entrys_own_legs_are_exited(tmp_path: Path) -> None:
@@ -415,3 +432,20 @@ def test_fill_cases_skip_at_1530_ist_without_sending(
         assert {r.verdict for r in results.values()} == {batch.SKIP}
         assert all("before 15:30" in r.reason for r in results.values())
         assert rig.requests("PlaceOrder") == 0 and rig.requests("ExitSNOOrder") == 0
+
+
+def test_a_leg_open_after_the_exit_is_read_again_at_the_teardown(tmp_path: Path) -> None:
+    # The leg that stayed open after the exit executed about 6 minutes later (28 Nov 2026): the
+    # teardown reads every such leg again and reports its final status (the notice lists it).
+    for rig in _leg_rig(tmp_path, tagged=True):
+        client: Any = rig.session.client
+        client.exit_order = lambda order_id, product: order_id  # acknowledged, no effect
+        cases_cobo.run_family(rig.run, _cases(CO_FILL))
+        assert isinstance(rig.market, LegMarket)
+        [leg] = rig.market.legs
+        assert rig.session.ledger.exit_legs_open() == [leg]
+        order = next(o for o in rig.broker.orders if o.id == leg)
+        rig.broker.fill(leg, order.price, order.quantity)  # the leg executes later
+        report = calls.teardown(rig.session)
+        assert report is not None
+        assert report.exit_legs == {leg: f"COMPLETE (filled {order.quantity})"}

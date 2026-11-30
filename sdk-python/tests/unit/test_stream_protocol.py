@@ -121,6 +121,17 @@ def test_depth_feed_values_and_key():
     assert m.key == "NSE|22" and m.bp1 == Decimal("1156.00") and m.bq2 == 67
 
 
+def test_depth_ack_lpp_band_ue_le():
+    m = parse_message(fixture("ws_messages")["dk"])
+    assert isinstance(m, DepthAck)
+    assert m.ue == Decimal("32.30") and m.le == Decimal("0.00")
+
+
+def test_depth_feed_without_lpp_band_is_none():
+    m = parse_message(fixture("ws_messages")["df"])
+    assert isinstance(m, DepthFeed) and m.ue is None and m.le is None
+
+
 def test_depth_ack_aliases_and_order_position_fields():
     msgs = fixture("ws_messages")
     dk = parse_message(msgs["dk"])

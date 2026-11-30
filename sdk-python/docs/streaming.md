@@ -223,7 +223,7 @@ cancelled, so keep it short or let it be cancelled safely.
 | Message | Delivered for | Useful fields |
 |---|---|---|
 | `TouchlineAck` / `TouchlineFeed` | touchline subscribe / update | `key`, `last_price`, `percent_change`, `volume`, `open`/`high`/`low`/`close`, `bp1`/`sp1` |
-| `DepthAck` / `DepthFeed` | depth subscribe / update | five levels `bp1..5`, `bq1..5`, `sp1..5`, `sq1..5`, `uc`/`lc` |
+| `DepthAck` / `DepthFeed` | depth subscribe / update | five levels `bp1..5`, `bq1..5`, `sp1..5`, `sq1..5`, `uc`/`lc`, `ue`/`le` (LPP band, F&O only) |
 | `OrderUpdate` | every order event | `order_id`, `status`, `reporttype`, `price`, `quantity`, `filled_quantity`, `average_price`, `reject_reason`, `tag` |
 | `PositionAck` / `PositionUpdate` | position subscribe / update | `net_quantity`, `realized_pnl`, `product`, buy/sell averages |
 | `ConnectAck` / `HeartbeatAck` | the connect reply / a heartbeat reply | `status` (`Ok` / `Not_Ok`) / `ft` (server time) |
@@ -249,3 +249,35 @@ are `None`. `stream.snapshot("NSE|22")` returns the latest merged values for one
 
 The stream never places, modifies or cancels orders; it only reads. Settings are in
 [Configuration](configuration.md).
+
+## Live option chains on the stream
+
+`stream.option_chain(...)` opens a live option chain on the stream's own connection: its rows
+follow the touchline ticks of one option series, with no REST requests. What it shows and how to
+use it is in [Option analytics](option-analytics.md#live-option-chain-streamoption_chain); this
+section is how a chain shares the stream with your own subscriptions.
+
+- **Keys have holders.** Each touchline key is held by you (your `subscribe_touchline`) and/or by
+  any number of chains. TradeSmart is sent a subscribe only for a key no one held, and an
+  unsubscribe only when its last holder lets go. So your `unsubscribe_touchline` never cuts a key
+  a chain still holds, and closing a chain never cuts a key you (or another chain) still hold.
+  Your `subscribe_touchline` still sends every key you give, held or not, so you get a fresh
+  acknowledgement as before.
+- **Tick routing.** A chain's keys never reach your handlers (`on_touchline`, `on_message`,
+  `async for`) unless you subscribed them yourself; their ticks feed the chains alone. Keys you
+  hold reach you as before, and so do late ticks for keys no one holds any more.
+  `stream.snapshot(key)` has the latest values of every key, whoever holds it. The unsubscribe
+  acknowledgement (`UnsubscribeAck`, `uk`) that a chain's release causes is not a price message
+  and still reaches your handlers.
+- **One limit.** The 1,000-subscription limit counts every key once, however many holders it
+  has. A chain holds 4 × `count` keys (at most 200) plus its underlying; the same contract in two
+  chains, or in a chain and your own subscriptions, counts once.
+- **Refusals.** Opening a chain or calling `recenter()` over the limit raises
+  `SubscriptionLimitError` and changes nothing. A window change the chain makes on its own (the
+  first window of a `strike=None` chain, an automatic recentre) is never raised into the stream:
+  the chain keeps its old window, and the error goes to `on_error` on `TradeSmartStream` or is
+  logged as a WARNING on the `tradesmart` logger on `AsyncTradeSmartStream`.
+- **Reconnects.** After a reconnect every held key is subscribed again once, chains' keys
+  included; rows keep their last values until the new acknowledgements arrive.
+- **Close.** Closing a chain releases its keys. Closing (or stopping) the stream drops its chains
+  at once without sending unsubscribes (the connection is closing anyway).

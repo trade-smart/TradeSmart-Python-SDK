@@ -374,6 +374,8 @@ def _result_table(cls: type[Any], module: str | None = None) -> list[str]:
     ]
     for field in dataclasses.fields(cls):
         label, nullable = _result_label(field.type)
+        if field.default is None:  # optional: a record may be built without it
+            nullable = "yes (optional, default null)"
         lines.append(f"| `{field.name}` | {label} | {nullable} |")
     methods = _methods(cls)
     if methods:
@@ -565,13 +567,14 @@ def _json_record(cls: type[Any], module: str) -> dict[str, Any]:
     for field in dataclasses.fields(cls):
         text = field.type if isinstance(field.type, str) else getattr(field.type, "__name__", "")
         parts = [p.strip() for p in text.split("|")]
-        fields.append(
-            {
-                "name": field.name,
-                "type": _json_record_type(parts),
-                "nullable": "None" in parts,
-            }
-        )
+        entry: dict[str, Any] = {
+            "name": field.name,
+            "type": _json_record_type(parts),
+            "nullable": "None" in parts,
+        }
+        if field.default is None:  # optional: a record may be built without it
+            entry["default"] = None
+        fields.append(entry)
     return {
         "name": cls.__name__,
         "module": module,

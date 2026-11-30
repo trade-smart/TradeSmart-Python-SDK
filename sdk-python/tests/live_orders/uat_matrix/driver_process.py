@@ -9,7 +9,9 @@ return types and the Python error classes, so the matrix's classification is unc
 Start-up (only once every harness gate has passed: ``gate.matrix_session`` builds it):
 
 - the process starts with the run's nonce in ``TRADESMART_LIVE_DRIVER_RUN`` (and the given
-  environment), in its own process group, so the whole tree can be killed;
+  environment), in its own process group, so the whole tree can be killed; with the owner's
+  mock-only rate switch on, ``order_rate`` goes in ``TRADESMART_LIVE_DRIVER_ORDER_RATE`` (an
+  inherited value of it is always dropped);
 - its first stdout line must be the handshake: ``protocol`` 2, a known ``sdk`` (the selected
   one when ``name`` is given), a ``version``, the harness's ``environment``, the nonce echoed in
   ``run``, and a ``client_id`` equal, ignoring case, to ``TRADESMART_LIVE_ORDER_ACCOUNT`` and to
@@ -69,6 +71,7 @@ from pathlib import Path
 from typing import IO, Any, NoReturn
 
 from tests._environment import environment_name
+from tests.live_orders import mock_session
 from tests.live_orders.safety import ACCOUNT_ENV, Refusal, ResponseLog
 from tests.live_orders.uat_matrix.sdk_under_test import SDK_CODES
 from tradesmart import ClientConfig, OcoLeg, OrderType
@@ -103,10 +106,16 @@ from tradesmart.errors import (
 )
 
 DRIVER_RUN_ENV = "TRADESMART_LIVE_DRIVER_RUN"
+# The run's order rate for the driver's client (``order_rate``; the owner's mock-only rate switch,
+# mock-session design §9 R1): set by the harness, in the driver's environment only, only when the
+# switch is on; an inherited value is always dropped. A plain integer 10-600
+# (``mock_session.is_order_rate``).
+DRIVER_ORDER_RATE_ENV = "TRADESMART_LIVE_DRIVER_ORDER_RATE"
 PROTOCOL = 2
 # The reply timeout (``live-driver.md``): the driver's configured connect and read timeouts
-# (the SDK defaults: 5 s + 10 s), its order rate limiter's longest wait (1 s) and a margin of
-# 14 s for the process itself: 30 s per SDK call. ``place_sliced_order`` makes up to
+# (the SDK defaults: 5 s + 10 s), its order rate limiter's longest wait (1 s, at any per-minute
+# rate: a longer wait raises before anything is sent) and a margin of 14 s for the process
+# itself: 30 s per SDK call. ``place_sliced_order`` makes up to
 # ``max_slices`` order calls plus two reads (the script master and ``security_info``), so it
 # waits that many times as long.
 REPLY_MARGIN = 14.0
@@ -412,9 +421,16 @@ class DriverSdk:
         start_timeout: float | None = None,
         secrets: Iterable[str] = (),
         stderr_log: Path | None = None,
+        order_rate: int | None = None,
     ) -> None:
         if not isinstance(nonce, str) or not nonce.strip():
             raise Refusal(f"no per-run nonce for the driver ({DRIVER_RUN_ENV}); refusing")
+        if order_rate is not None and not mock_session.is_order_rate(order_rate):
+            raise Refusal(
+                f"the driver's order rate ({DRIVER_ORDER_RATE_ENV}) must be an integer from "
+                f"{mock_session.MIN_ORDER_RATE} to {mock_session.MAX_ORDER_RATE}, not "
+                f"{order_rate!r}; refusing"
+            )
         if not reply_timeout > 0:
             raise ValueError("reply_timeout must be a positive number of seconds")
         account = _norm(environ.get(ACCOUNT_ENV))
@@ -452,6 +468,9 @@ class DriverSdk:
         self.client_id = ""
         env = dict(environ)
         env[DRIVER_RUN_ENV] = nonce
+        env.pop(DRIVER_ORDER_RATE_ENV, None)  # only the harness sets it (the switch is on)
+        if order_rate is not None:
+            env[DRIVER_ORDER_RATE_ENV] = str(order_rate)
         extra: dict[str, Any] = {"start_new_session": True} if os.name == "posix" else {}
         try:
             self.process: subprocess.Popen[bytes] = subprocess.Popen(  # noqa: S603 - our command

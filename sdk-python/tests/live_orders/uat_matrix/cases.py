@@ -11,7 +11,7 @@ Families here:
   ATM options of NIFTY, BANKNIFTY and SENSEX (CE and PE) get the full grid; the ITM / OTM rungs
   of the NIFTY and BANKNIFTY ladders the resting DAY shapes (``rung_shapes``). Smoke: the six
   smoke shapes once per segment (NFO splits them between the future and the ATM CE).
-- ``bse`` (M14): the BSE ``ITC`` canary first, then the same grid; smoke: the six smoke shapes
+- ``bse`` (M14): the BSE ``RELIANCE`` canary first, then the same grid; smoke: the six smoke shapes
   plus LMT EOS BUY (``cases_bse`` adds M1's BFO canary to the family's module, not a second).
 - ``mcx`` (M15): the grid on CRUDEOIL, GOLD, GOLDM and GOLDPETAL (trade units, U7); smoke: the
   six on CRUDEOIL and a far LIMIT BUY NRML on each other commodity (``cases_mcx`` adds the

@@ -8,17 +8,23 @@ import inspect
 import json
 import logging
 import random
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import date
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from pydantic import SecretStr
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from tradesmart._client_core import check_expiry, env_kwargs
+from tradesmart._contract_cache import AsyncContractCache
 from tradesmart._logging import get_logger
+from tradesmart._transport.sync_http import pool_limits
 from tradesmart.auth import AccessToken
 from tradesmart.config import ClientConfig, header_user_agent
+from tradesmart.enums import Exchange
 from tradesmart.errors import (
     AuthenticationError,
     NetworkError,
@@ -26,6 +32,8 @@ from tradesmart.errors import (
     TradeSmartError,
     TransportError,
 )
+from tradesmart.instruments import AsyncInstruments
+from tradesmart.models.base import PriceInput
 from tradesmart.models.stream import (
     ConnectAck,
     DepthAck,
@@ -38,7 +46,9 @@ from tradesmart.models.stream import (
     TouchlineFeed,
 )
 from tradesmart.stream.delivery import DeliveryBuffer, StreamEnded
+from tradesmart.stream.live_chain import AsyncLiveOptionChain, OnUpdate, open_chain
 from tradesmart.stream.protocol import (
+    InstrumentKey,
     Instruments,
     _invalid,
     connect_msg,
@@ -57,6 +67,7 @@ from tradesmart.stream.protocol import (
 from tradesmart.stream.state import SnapshotCache, StreamState, SubscriptionRegistry
 
 if TYPE_CHECKING:
+    from tradesmart._option_contracts import ContractIndex
     from tradesmart.async_client import AsyncTradeSmart
     from tradesmart.client import TradeSmart
 
@@ -76,6 +87,8 @@ _STATE_CALLBACK_OF: contextvars.ContextVar[AsyncTradeSmartStream | None] = conte
 )
 
 _SNAPSHOT_TYPES = (TouchlineAck, TouchlineFeed, DepthAck, DepthFeed)
+_TOUCHLINE_TYPES = (TouchlineAck, TouchlineFeed)
+_DEPTH_TYPES = (DepthAck, DepthFeed)
 _OPEN_ERRORS = (OSError, asyncio.TimeoutError, WebSocketException)
 
 
@@ -180,6 +193,15 @@ class AsyncTradeSmartStream:
         self._state = StreamState.DISCONNECTED
         self._registry = SubscriptionRegistry()
         self._snapshots = SnapshotCache()
+        # Live chains: holder -> its feed, called by the reader for each touchline message
+        # (ack or feed) of a key that holder holds (set by the live chain).
+        self._chain_feeds: dict[object, Callable[[StreamMessage], None]] = {}
+        self._chains: dict[AsyncLiveOptionChain, None] = {}  # open live chains, in creation order
+        self._chain_clock: Callable[[], float] = time.monotonic  # their recentre cooldown clock
+        # The script master for live chains: the stream's own HTTP client (created on first
+        # use, closed by close(); the offline broker sets one) and parse cache. No REST client.
+        self._script_master_http: httpx.AsyncClient | None = None
+        self._contracts = AsyncContractCache()
         limit = self._config.stream_backlog_limit
         self._buffer = DeliveryBuffer(limit)  # reader -> dispatcher
         self._iter_buffer = DeliveryBuffer(limit)  # dispatcher -> async for
@@ -325,6 +347,7 @@ class AsyncTradeSmartStream:
             return
         except BaseException:
             self._finish()
+            await self._close_script_master()
             raise
         self._dispatcher = asyncio.create_task(self._deliver())
         self._reader = asyncio.create_task(self._run())
@@ -345,9 +368,12 @@ class AsyncTradeSmartStream:
         """
         current = asyncio.current_task()
         self._user_closed = True
+        if not self._closing:
+            await self._close_chains()
         if self._closing:
             if current is not self._reader:  # the reader itself must not wait on itself
                 await self._closed.wait()
+            await self._close_script_master()
             await self._wait_state_tasks()
             return
         self._closing = True
@@ -363,7 +389,30 @@ class AsyncTradeSmartStream:
             await self._drop_socket()
         finally:
             self._finish()
+        await self._close_script_master()
         await self._wait_state_tasks()
+
+    async def _close_chains(self) -> None:
+        """Stop the open live chains without sending ``u`` (the socket is closing anyway).
+
+        Their feeds are dropped at once, never waiting for the send lock; their cancelled async
+        ``on_update`` calls get up to ``CLOSE_TIMEOUT`` to finish. Their holdings stay
+        registered during that wait, so the ticks of keys only they held keep being withheld
+        from the client; they are dropped right before the caller marks the stream closing
+        (no await in between), after which nothing more is delivered.
+        """
+        current = asyncio.current_task()
+        chains = list(self._chains)
+        pending = [t for chain in chains for t in chain._abandon(current, release=False)]
+        if pending:
+            await asyncio.wait(pending, timeout=CLOSE_TIMEOUT)
+        for chain in chains:  # registry only: the socket goes
+            self._registry.release(chain, self._registry.held_by(chain))
+
+    async def _close_script_master(self) -> None:
+        http, self._script_master_http = self._script_master_http, None
+        if http is not None:
+            await http.aclose()
 
     async def _wait_state_tasks(self) -> None:
         """Give the running async ``on_state_change`` calls ``CLOSE_TIMEOUT``, then cancel them.
@@ -442,8 +491,11 @@ class AsyncTradeSmartStream:
         keys = format_keys(instruments)
         if keys:
             async with self._send_lock:
-                self._registry.remove_touchline(keys)
-                await self._send_locked(unsubscribe_touchline_msg(keys))
+                # A key a live chain still holds stays subscribed (no u); the client's
+                # handlers stop receiving its ticks all the same.
+                unsubscribe = self._registry.remove_client_touchline(keys)
+                if unsubscribe:
+                    await self._send_locked(unsubscribe_touchline_msg(unsubscribe))
 
     async def subscribe_depth(self, instruments: Instruments) -> None:
         self._ensure_open()
@@ -485,6 +537,116 @@ class AsyncTradeSmartStream:
         async with self._send_lock:
             self._registry.positions = False
             await self._send_locked(unsubscribe_positions_msg())
+
+    # -- live chain holders (internal; sdk-behaviour.md 9.4, 9.9) ------------------------
+    #
+    # A live chain holds touchline keys next to the client. Like the subscriptions above,
+    # each change updates the registry and sends under the send lock the replay also holds,
+    # so a change made during a reconnect is sent exactly once (by the replay or here).
+
+    async def _chain_acquire(self, holder: object, keys: Sequence[str]) -> list[str]:
+        """Make ``holder`` hold ``keys`` (formatted ``EXCH|TOKEN``); ``t`` only for unheld keys.
+
+        Raises ``SubscriptionLimitError`` (nothing registered or sent) when the union of every
+        holder's keys plus the depth keys would exceed the limit, and ``TradeSmartError`` once
+        the stream is CLOSED. Returns the keys that had no holder before (a ``t`` was sent for
+        them, or will be replayed while not connected): only they get a new acknowledgement.
+        """
+        self._ensure_open()
+        if not keys:
+            return []
+        async with self._send_lock:
+            self._ensure_open()  # closed while waiting for the lock: register nothing
+            if isinstance(holder, AsyncLiveOptionChain) and holder not in self._chains:
+                # Dropped by a stream close still in progress (or closed): register nothing.
+                raise TradeSmartError("live option chain is closed")
+            self._registry.ensure_capacity(touchline_add=keys)
+            subscribe = self._registry.acquire(holder, keys)
+            if subscribe:
+                await self._send_locked(touchline_msg(subscribe))
+        return subscribe
+
+    async def _chain_release(self, holder: object, keys: Sequence[str]) -> None:
+        """``holder`` lets go of ``keys``; ``u`` only for keys it held last.
+
+        Never raises for a CLOSED stream (closing the stream closes its chains).
+        """
+        if not keys:
+            return
+        async with self._send_lock:
+            unsubscribe = self._registry.release(holder, keys)
+            if unsubscribe:
+                await self._send_locked(unsubscribe_touchline_msg(unsubscribe))
+
+    # -- live option chain (sdk-behaviour.md 9.9) ----------------------------------------------
+
+    async def option_chain(
+        self,
+        exchange: Exchange | str,
+        symbol: str,
+        *,
+        expiry: date | None = None,
+        strike: PriceInput | None = None,
+        count: int = 25,
+        underlying: InstrumentKey | None = None,
+        auto_recenter: bool = False,
+        on_update: OnUpdate | None = None,
+    ) -> AsyncLiveOptionChain:
+        """Watch one option series live: a chain fed by touchline ticks, with no REST calls.
+
+        The contracts come from the script master of ``exchange`` (``NFO``, ``BFO``, ``MCX``,
+        ``CDS``, ``BCD``): the option rows whose ``Symbol`` is ``symbol`` as filed (``NIFTY``,
+        ``BANKNIFTY``; on BFO the SENSEX options are ``BSXOPT``) and whose expiry is
+        ``expiry`` (a ``datetime`` counts as its date, an aware one as its IST day; ``None``:
+        the nearest one not yet past its close). The window is ``count`` (1 to 50) listed
+        strikes at or below the centre and ``count`` above it, each with CE and PE. The centre
+        is ``strike``, or with ``strike=None`` the ``underlying``'s price (one instrument key
+        such as ``"NSE|26000"`` or ``("NSE", "26000")``): its known price when the client or
+        another chain already holds the underlying (the first window is then in place when this
+        returns), else the price of its first acknowledgement or tick; until then the chain is
+        empty. ``auto_recenter=True`` follows the underlying (2 listed strikes away, at most
+        once per 5 s). A chain created with ``underlying`` holds that key until it is closed.
+
+        Raises ``ValueError`` for bad arguments (before anything is downloaded) or when no
+        contract matches (before anything is subscribed), ``TypeError`` for an ``on_update``
+        that is not callable, the script-master download error, ``SubscriptionLimitError``
+        (nothing subscribed) over the 1000-subscription limit, and ``TradeSmartError`` once the
+        stream is closed (or ``close()`` was called, also during the download). A first window
+        or automatic recentre refused by the limit is logged at WARNING instead and the chain
+        keeps its old window. ``on_update(chain, row)`` runs in the receive path: a plain
+        function inline, one that returns an awaitable as a task; its errors are logged.
+        Closing the stream closes its chains.
+        """
+        return await open_chain(
+            self,
+            exchange,
+            symbol,
+            expiry=expiry,
+            strike=strike,
+            count=count,
+            underlying=underlying,
+            auto_recenter=auto_recenter,
+            on_update=on_update,
+        )
+
+    def _ensure_chains_allowed(self) -> None:
+        """``TradeSmartError`` once ``close()`` was called or the stream is closing or CLOSED."""
+        if self._user_closed or self._closing or self._state is StreamState.CLOSED:
+            raise TradeSmartError("stream is closed; create a new stream")
+
+    async def _script_master_index(self, exchange: str) -> ContractIndex:
+        """Script-master lookups of ``exchange`` through the shared download, refresh and cache.
+
+        Uses the stream's own HTTP client (created here on first use) and the same instruments
+        folder as a REST client; raises ``TradeSmartError`` once the stream is closed.
+        """
+        self._ensure_chains_allowed()
+        if self._script_master_http is None:
+            self._script_master_http = httpx.AsyncClient(
+                limits=pool_limits(self._config), follow_redirects=False
+            )
+        instruments = AsyncInstruments(self._script_master_http, self._config)
+        return await instruments.read(exchange, lambda path: self._contracts.get(exchange, path))
 
     # -- internals: connection -------------------------------------------------
 
@@ -597,6 +759,8 @@ class AsyncTradeSmartStream:
         if error is not None and self._error is None:
             self._error = error
         self._closing = True
+        for chain in list(self._chains):  # a stream that ended closes its chains (no u needed)
+            chain._abandon()
         self._set_state(StreamState.CLOSED)
         if not self._ended:
             self._ended = True
@@ -687,6 +851,7 @@ class AsyncTradeSmartStream:
             await self._drop_socket()
         finally:
             self._finish(error)
+            await self._close_script_master()
 
     async def _send_heartbeats(self) -> None:
         """Heartbeat task; an unexpected failure terminates the stream (never degrades silently)."""
@@ -735,9 +900,38 @@ class AsyncTradeSmartStream:
         if isinstance(message, ConnectAck):
             return
         if isinstance(message, _SNAPSHOT_TYPES):
-            self._snapshots.update(message.raw)
+            self._snapshots.update(message.raw)  # every key, whoever holds it
+        if isinstance(message, _TOUCHLINE_TYPES) and not self._route_to_chains(message):
+            return  # held by chains only: never reaches the client's handlers or backlog
+        if isinstance(message, _DEPTH_TYPES):
+            self._route_to_chains(message)  # the chains keep the merged values of their keys
         if self._on_message is not None or self._iterating:  # else nobody consumes it
             self._buffer.put(message)
+
+    def _route_to_chains(
+        self, message: TouchlineAck | TouchlineFeed | DepthAck | DepthFeed
+    ) -> bool:
+        """Feed ``message`` to the chains holding its key; True if the client gets it too.
+
+        Called right after the snapshot merge, so a chain keeps the merged values with the
+        tick that made them (a depth message changes its values, not its ``updated_at``).
+        A feed never stops the reader: its exceptions are logged.
+        """
+        exchange, token = message.raw.get("e"), message.raw.get("tk")
+        if not exchange or not token:
+            return True
+        key = f"{exchange}|{token}"
+        holders = self._registry.chain_holders.get(key)
+        if holders:
+            for holder in list(holders):  # a feed may change the holders
+                feed = self._chain_feeds.get(holder)
+                if feed is None:
+                    continue
+                try:
+                    feed(message)
+                except Exception:
+                    _log.exception("live option chain feed raised")
+        return self._registry.delivers_to_client(key)
 
     async def _deliver(self) -> None:
         """Dispatcher: call ``on_message``, then feed iteration, in arrival order."""

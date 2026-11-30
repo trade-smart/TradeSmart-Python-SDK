@@ -9,7 +9,7 @@ not create a host virtual environment.
 
 ```bash
 git clone https://github.com/trade-smart/TradeSmart-Python-SDK.git
-cd tradesmart-sdks/sdk-python
+cd TradeSmart-Python-SDK/sdk-python
 docker compose build        # builds the dev images (Python 3.12, and 3.11, 3.13, 3.14, 3.15)
 ```
 

@@ -12,6 +12,7 @@ book, as the newest history entry and as a stream update.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -128,6 +129,51 @@ def test_a_modify_acknowledged_but_not_applied_fails_the_case(rig: Rig) -> None:
     assert first["result"] == "fail" and any("book" in p for p in first["problems"])
     assert [s["step"] for s in _steps(result)] == LMT_STEPS  # the rest still ran, from the book
     assert rig.statuses()[result.order_ids[0]] == "CANCELED"
+
+
+def _fill_mid_sequence(tmp_path: Path, *, uat: bool) -> Iterator[tuple[Rig, batch.CaseResult]]:
+    with modify_views_rig(tmp_path, uat=uat) as built:
+        built.script[4] = "fill-cancel"  # qty-down: UAT filled the order meanwhile (27 Nov 2026)
+        [result] = cases_modify.run_cases(built.run, [_case("nse-b")], timing=FAST).values()
+        yield built, result
+
+
+def test_a_fill_mid_sequence_on_uat_is_recorded_and_stops_the_modifies(tmp_path: Path) -> None:
+    for built, result in _fill_mid_sequence(tmp_path, uat=True):
+        assert result.verdict == batch.RECORD, (result.reason, _steps(result))
+        assert batch.UAT_FILLED_FAR in result.reason
+        assert result.record["notes"][batch.UAT_FILLED_FAR]["filled"] == 1
+        steps = {s["step"]: s for s in _steps(result)}
+        assert steps["qty-down"]["result"] == "record", steps["qty-down"]
+        for name in ("product", "tag", "to-sl-lmt", "validity-ioc", "modify-after-cancel"):
+            assert steps[name]["result"] == "skipped", steps[name]
+            assert "filled" in steps[name]["reason"]
+        assert built.modify_calls == 4  # nothing more went out after the fill was seen
+        [order_id] = result.order_ids
+        assert built.count_for("CancelOrder", order_id) == 0  # already final
+
+
+def test_a_fill_seen_only_before_the_next_modify_stops_the_sequence(tmp_path: Path) -> None:
+    """A refused step does not refresh the row: the read before the next modify finds the fill."""
+    with modify_views_rig(tmp_path, uat=True) as built:
+        built.script[4] = "fill-reject:Rejected : ORA:something unexpected"  # qty-down (2 rest)
+        [result] = cases_modify.run_cases(built.run, [_case("nse-b")], timing=FAST).values()
+        assert result.verdict == batch.RECORD, (result.reason, _steps(result))
+        assert batch.UAT_FILLED_FAR in result.reason
+        steps = {s["step"]: s for s in _steps(result)}
+        assert steps["qty-down"]["result"] == "record"  # the step during which the order filled
+        for name in ("product", "tag", "to-sl-lmt", "validity-ioc"):
+            assert steps[name]["result"] == "skipped" and "filled" in steps[name]["reason"]
+        assert built.modify_calls == 4  # nothing more after the fill
+        [order_id] = result.order_ids
+        assert built.count_for("CancelOrder", order_id) == 1  # the open rest cancelled once
+        assert steps["cancel"]["result"] == "pass"
+        assert built.statuses()[order_id] == "CANCELED"
+
+
+def test_a_fill_mid_sequence_off_uat_fails_the_case(tmp_path: Path) -> None:
+    for _built, result in _fill_mid_sequence(tmp_path, uat=False):
+        assert result.verdict == batch.FAIL, (result.reason, _steps(result))
 
 
 def test_an_ambiguous_modify_is_check_the_account_and_never_repeated(rig: Rig) -> None:
@@ -331,3 +377,35 @@ def test_an_unreadable_history_after_the_modify_is_recorded_never_a_pass(
     result, after = _after(after_cancel_rig, "ack-unreadable")
     assert after["result"] == "record" and after["note"] == "modify_after_cancel_unverified"
     assert result.verdict == batch.PASS, (result.reason, after)  # recorded: not a failure
+
+
+def _at_the_upper_circuit(built: Rig) -> Any:
+    """The nse-b band is set so the to-sl-lmt step's limit (4 % above) is capped at ``uc``."""
+    inst = next(i for i in built.market.instruments.values() if i.role == "nse-b")
+    inst.upper = (inst.last * Decimal("1.035")).quantize(inst.tick)
+    built.market.set_last(inst.tradingsymbol, str(inst.last))  # the quote carries the new uc
+    return inst
+
+
+def test_a_modify_at_the_circuit_acknowledged_and_ignored_is_recorded(tmp_path: Path) -> None:
+    # Production mock session, 28 Nov 2026: a modify to SL-LMT whose limit was the upper circuit
+    # was acknowledged Ok and not applied (no refusal in the history). Owner: send it; when it is
+    # ignored, record it instead of failing the case.
+    with modify_views_rig(tmp_path) as built:
+        inst = _at_the_upper_circuit(built)
+        built.script[7] = "lie"  # to-sl-lmt: acknowledged, the order does not change
+        [result] = cases_modify.run_cases(built.run, [_case("nse-b")], timing=FAST).values()
+        steps = {s["step"]: s for s in _steps(result)}
+        step = steps["to-sl-lmt"]
+        assert step["changes"]["price"] == inst.upper  # sent, at the circuit
+        assert step["result"] == "record", step
+        assert "circuit" in step["note"]
+        assert result.verdict in batch.PASSING, (result.reason, _steps(result))
+
+
+def test_a_modify_away_from_the_circuit_that_is_ignored_still_fails(tmp_path: Path) -> None:
+    with modify_views_rig(tmp_path) as built:
+        built.script[7] = "lie"
+        [result] = cases_modify.run_cases(built.run, [_case("nse-b")], timing=FAST).values()
+        step = {s["step"]: s for s in _steps(result)}["to-sl-lmt"]
+        assert step["result"] == "fail", step

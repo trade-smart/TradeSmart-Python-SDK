@@ -29,6 +29,7 @@ from tests.live_orders.uat_matrix import conftest as matrix_conftest
 from tests.live_orders.uat_matrix.calls import CaseRef
 from tests.live_orders.uat_matrix.contracts import Contracts
 from tests.live_orders.uat_matrix.driver_process import (
+    DRIVER_ORDER_RATE_ENV,
     DRIVER_RUN_ENV,
     DriverSdk,
     default_reply_timeout,
@@ -41,6 +42,7 @@ from tests.live_orders.uat_matrix.run_group import RunGroup
 from tests.live_orders.uat_matrix.sdk_under_test import SDK_CODES
 from tests.unit.test_uat_matrix_safety import ACCOUNT, MATRIX_ENV, NOW, PLAN, FakeTime, MatrixClient
 from tradesmart import (
+    ClientConfig,
     NetworkError,
     OcoLeg,
     OrderRejectedError,
@@ -187,7 +189,7 @@ def test_the_handshake_names_the_sdk_and_passes_the_nonce(tmp_path: Path) -> Non
     try:
         assert (sdk.name, sdk.code, sdk.version) == ("javascript", "j", "2.0.0")
         assert sdk.client_id.upper() == ACCOUNT
-        assert fake.entries()[0] == {"started": True, "nonce": NONCE}
+        assert fake.entries()[0] == {"started": True, "nonce": NONCE, "order_rate": None}
         assert fake.requests() == []  # nothing is sent before a call
     finally:
         sdk.close()
@@ -2240,3 +2242,46 @@ def test_an_oco_success_reply_without_raw_is_unknown(tmp_path: Path) -> None:
     finally:
         sdk.close()
     assert len(fake.request_lines()) == 1
+
+
+# -- the mock-only order rate (mock-session design §9 R1) -----------------------------------------
+
+
+def test_the_driver_gets_the_order_rate_only_when_the_harness_passes_it(tmp_path: Path) -> None:
+    fake = Fake(tmp_path, _script())
+    sdk = fake.start(order_rate=600)
+    try:
+        assert fake.entries()[0]["order_rate"] == "600"
+        assert DRIVER_ORDER_RATE_ENV == "TRADESMART_LIVE_DRIVER_ORDER_RATE"
+        assert DRIVER_ORDER_RATE_ENV not in fake.environ  # never in the harness's environment
+    finally:
+        sdk.close()
+
+
+def test_an_inherited_driver_order_rate_never_reaches_the_driver(tmp_path: Path) -> None:
+    """Only the harness sets it (the switch is on): a value from the shell is dropped."""
+    fake = Fake(tmp_path, _script())
+    fake.environ[DRIVER_ORDER_RATE_ENV] = "600"
+    sdk = fake.start()
+    try:
+        assert fake.entries()[0]["order_rate"] is None
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("rate", [0, 1, 9, 601, -1, True, 600.0, "600"])
+def test_a_driver_order_rate_outside_10_to_600_is_refused_before_any_process(
+    tmp_path: Path, rate: Any
+) -> None:
+    fake = Fake(tmp_path, _script())
+    with pytest.raises((Refusal, ValueError), match="order rate"):
+        fake.start(order_rate=rate)
+    assert fake.entries() == []  # no process started
+
+
+def test_the_reply_timeout_allows_the_limiters_wait_at_600() -> None:
+    """The SDK's limiter never waits longer than ``order_rate_limit_max_wait`` at any rate (a
+    longer wait raises before anything is sent), so 600 keeps the 30 s reply timeout."""
+    assert default_reply_timeout(ClientConfig(order_rate_limit_per_minute=600)) == 30.0
+    text = (REPO / "specifications" / "live-driver.md").read_text(encoding="utf-8")
+    assert DRIVER_ORDER_RATE_ENV in text

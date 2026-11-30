@@ -82,7 +82,13 @@ def _relay(port: int) -> int:
 def main() -> int:
     with open(os.environ["FAKE_DRIVER_SCRIPT"], encoding="utf-8") as fh:
         script: dict[str, Any] = json.load(fh)
-    _log({"started": True, "nonce": os.environ.get(RUN_ENV)})
+    _log(
+        {
+            "started": True,
+            "nonce": os.environ.get(RUN_ENV),
+            "order_rate": os.environ.get("TRADESMART_LIVE_DRIVER_ORDER_RATE"),
+        }
+    )
     for line in script.get("stderr", []):
         sys.stderr.write(str(line) + "\n")
     sys.stderr.flush()

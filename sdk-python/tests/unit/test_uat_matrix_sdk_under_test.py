@@ -8,9 +8,9 @@ from typing import Any
 
 import pytest
 
-from tests.live_orders.uat_matrix import calls
+from tests.live_orders.uat_matrix import calls, gate
 from tests.live_orders.uat_matrix.ledger import TAG_MAX, Ledger
-from tests.live_orders.uat_matrix.sdk_under_test import PythonSdk, SdkUnderTest
+from tests.live_orders.uat_matrix.sdk_under_test import SDK_CODES, PythonSdk, SdkUnderTest
 
 WRITES = (
     "place_order",
@@ -154,3 +154,25 @@ def test_old_and_new_tags_both_map_back_to_their_case(tmp_path: Path) -> None:
     ledger2 = Ledger(path, "1116abcd")
     ledger2._note_tag_number(old)
     assert ledger2.new_tag("case-a") == "sdkuat-1116abcd-p001-8"  # numbering continues
+
+
+# -- the Java SDK's code --------------------------------------------------------------------------
+
+
+def test_java_has_the_code_v_and_every_code_is_one_unique_letter() -> None:
+    assert SDK_CODES["java"] == "v"
+    assert SDK_CODES["python"] == "p" and SDK_CODES["javascript"] == "j"  # unchanged
+    codes = list(SDK_CODES.values())
+    assert len(codes) == len(set(codes))
+    assert all(len(code) == 1 and code.islower() and code.isalpha() for code in codes)
+
+
+def test_the_java_run_id_and_tags_carry_v_and_still_fit(tmp_path: Path) -> None:
+    assert gate.sdk_run_id("1116abcd", "java") == "1116abcdv"
+    assert "1116abcdv" in gate.group_run_ids("1116abcd")
+    java = Ledger(tmp_path / "java.jsonl", "1116abcdv", sdk_code="v")
+    tag = java.new_tag("case-a")
+    assert tag == "sdkuat-1116abcdv-v001-1" and len(tag) == 23 <= TAG_MAX
+    longest = Ledger(tmp_path / "long.jsonl", "12345678901v", sdk_code="v")  # a 12-character run id
+    for _ in range(1, 10):
+        assert len(longest.new_tag("case-a")) <= TAG_MAX

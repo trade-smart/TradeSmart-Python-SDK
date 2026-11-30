@@ -4,6 +4,47 @@ All notable changes to the `tradesmart` Python SDK are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.2.0] — 2026-11-30
+
+Default `User-Agent`: `tradesmart-python/2.2.0`. A minor release: the live option chain and the LPP
+band fields, plus two behaviour changes to `GetOptionChain` (see "Changed").
+
+### Added
+
+- **Live option chain** on both streams: `stream.option_chain(exchange, symbol, *, expiry=None,
+  strike=None, count=25, underlying=None, auto_recenter=False, on_update=None)` returns an
+  `AsyncLiveOptionChain` (`await` it) on `AsyncTradeSmartStream` and a `LiveOptionChain` on
+  `TradeSmartStream`. Contracts come from the script master, values from touchline ticks:
+  building, reading, recentring and closing a chain send no REST request. `rows()`,
+  `snapshot()` (an `OptionChainSnapshot`, so `pcr()` and `max_pain()` work), `recenter(strike)`,
+  `close()` and `with` / `async with`; `auto_recenter=True` follows the underlying (2 listed
+  strikes away, at most once per 5 s). The window is 4 × `count` contracts (at most 200) plus the
+  underlying. Chains and your own subscriptions share keys as holders: your unsubscribe never cuts
+  a chain's key, and a chain's keys never reach your handlers unless you subscribed them. A row's
+  values and `updated_at` always come from the same touchline tick, also when read from another
+  thread while a tick is received; depth updates refresh the values they carry (`bid`, `ask` and
+  any other field) without changing it. Guide:
+  `docs/option-analytics.md` ("Live option chain") and `docs/streaming.md`; example
+  `examples/live_option_chain.py` (runs on the offline broker). The guide also shows live Greeks,
+  buildup, PCR and max pain from a chain ("Live Greeks, buildup, PCR and max pain from the stream").
+- `ChainRow` has four new optional fields, `None` by default: `bid`, `ask`,
+  `previous_open_interest` and `updated_at` (filled by live chains; `option_chain_snapshot()`
+  leaves them `None`).
+- Streams built by `OfflineBroker` can open live chains on the broker's script master.
+- `Quote.ulpp` / `Quote.llpp` and `DepthAck` / `DepthFeed` `ue` / `le`: the LPP (limit price
+  protection) band, upper and lower. F&O contracts only; not in TradeSmart's API docs (observed
+  live 2026-11-28); `None` when absent.
+
+### Changed
+
+- **`GetOptionChain` has a fixed client-side rate limit of 5 calls per second and 60 per minute**
+  (group `option_chain`), set by TradeSmart to protect the service. It covers `option_chain()`,
+  the chain lookup of `option_chain_snapshot()` and `request("GetOptionChain", ...)`, follows
+  `rate_limit_mode`, and is not a `ClientConfig` setting.
+- **`count` above 50 is now refused client-side**: `option_chain()` and `option_chain_snapshot()`
+  raise `RequestValidationError` for a `count` outside 1 to 50 and send nothing (before, a
+  `count` above 50 was sent to the server).
+
 ## [2.1.0] — 2026-11-26
 
 Default `User-Agent`: `tradesmart-python/2.1.0`. A minor release: OCO orders, plus one behaviour

@@ -21,7 +21,19 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 
 ORDER_CALLS_PER_SECOND = 6  # TradeSmart allows 10 per second (ALGO_CHK); 8 still tripped it once
+# With the owner's mock-only rate switch (mock-session design §9 R1 addendum, owner 2026-11-28)
+# the pace follows the run's order rate N: ``max(6, ceil(N / 60))``, at most 9 (one below
+# TradeSmart's 10 without an algo id; 9 * 60 = 540, the run's per-minute pace at 600).
+MAX_ORDER_CALLS_PER_SECOND = 9
 WINDOW_SECONDS = 1.0
+
+
+def order_calls_per_second(order_rate: int) -> int:
+    """The session order pacer's calls per second for the run's order rate N: ``max(6,
+    ceil(N / 60))``, at most 9 (200 and anything up to 360: 6, as before; 600: 9)."""
+    return min(MAX_ORDER_CALLS_PER_SECOND, max(ORDER_CALLS_PER_SECOND, -(-order_rate // 60)))
+
+
 MIN_SLEEP = 0.001  # a fake clock still moves on when float rounding leaves a tiny wait
 
 

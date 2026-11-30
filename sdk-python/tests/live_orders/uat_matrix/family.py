@@ -158,6 +158,22 @@ def hours_refusal(
     return safety.market_closed_reason(safety.SEGMENTS["nse"], moment)
 
 
+def fires_hours_refusal(now: datetime, *, uat: bool) -> str | None:
+    """Why a GTT / OCO "fires" case (a trigger already crossed when placed) must not be sent now,
+    else ``None``: on UAT outside NSE market hours (UAT, 27 Nov 2026 after the close: the trigger
+    engine checks a trigger only on a new price tick, none came, and the case ended CHECK THE
+    ACCOUNT; owner, 28 Nov 2026). Elsewhere the family's own hours rule applies."""
+    if not uat:
+        return None
+    closed = safety.market_closed_reason(safety.SEGMENTS["nse"], now)
+    if closed is None:
+        return None
+    return (
+        "UAT: a trigger is checked only on a new price tick and none come outside NSE market "
+        f"hours ({closed}); the fires case is not sent"
+    )
+
+
 def module_results(
     request: Any,
     session: MatrixSession,

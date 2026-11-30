@@ -4,7 +4,11 @@ Thanks for helping improve the TradeSmart Python SDK. The SDK lives in `sdk-pyth
 contributing guide has the setup, test and style instructions:
 [sdk-python/CONTRIBUTING.md](sdk-python/CONTRIBUTING.md).
 
-The JavaScript SDK lives in its own repository (to be announced), with its own contributing guide.
+The JavaScript SDK lives in its own repository,
+[TradeSmart-JavaScript-SDK](https://github.com/trade-smart/TradeSmart-JavaScript-SDK), with its own
+contributing guide. The Java SDK lives in its own repository,
+[TradeSmart-Java-SDK](https://github.com/trade-smart/TradeSmart-Java-SDK), with its own contributing
+guide.
 
 Language-neutral material lives at the root: documentation in [`docs/`](docs/README.md) and the
 behaviour contract, conformance vectors and test fixtures in [`specifications/`](specifications/).

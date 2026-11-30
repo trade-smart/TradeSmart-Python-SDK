@@ -7,9 +7,12 @@ resume later the same day; a "far" order priced from a stale premium could be ma
 fill). Passing anything but a ``PriceSnapshot`` raises ``TypeError``.
 
 - Non-filling BUY: last price - 10 % floored to the tick, never below ``lc`` (rounded up), and
-  refused unless at least 1 % below the last price (``far_buy``).
+  refused unless at least 2 % below the last price (``far_buy``; owner, 28 Nov 2026).
 - Non-filling SELL: last price + 10 % ceiled to the tick, never above ``uc`` (rounded down), and
-  refused unless at least 1 % above the last price (``far_sell``).
+  refused unless at least 2 % above the last price (``far_sell``).
+- The LPP band of an F&O quote (``llpp`` / ``ulpp``) bounds both like a circuit: a BUY at or above
+  ``max(lc, llpp)``, a SELL at or below ``min(uc, ulpp)``, rounded inward to the tick, then the
+  2 % check; a price the band brings too near is not sent (``LppTooNarrow``; spec 2026-11-14 §9).
 - Stop BUY above the market (``stop_buy``), stop SELL below it (``stop_sell``).
 - Fill: exactly the last price on the tick (UAT matching rule, ``at_last``).
 
@@ -34,13 +37,21 @@ from tests.live_orders.uat_matrix.quote_pacer import QuotePacer
 from tradesmart.models.market import Quote
 
 ABOVE_MARKET = Decimal("1.1")  # SELL at last price + 10 %
-WELL_ABOVE = Decimal("1.01")  # refuse a SELL price less than 1 % above the last price
+# A far (resting) price capped at a circuit must stay at least 2 % from the last price, else the
+# case skips "price band too narrow" (owner, 28 Nov 2026: a far SELL capped at an upper circuit
+# 1.0 % above the market filled in the production mock session). The older live suites keep
+# their own 1 % rule (safety.WELL_BELOW).
+WELL_ABOVE = Decimal("1.02")  # refuse a far SELL price less than 2 % above the last price
+WELL_BELOW = Decimal("0.98")  # refuse a far BUY price less than 2 % below the last price
 OPTION_ABOVE = Decimal("1.04")  # option SELL at last price + 4 % (the exchange LPP band)
 OPTION_BELOW = Decimal("0.96")  # option BUY at last price - 4 %
 STOP_SELL_TRIGGER = Decimal("0.97")  # a stop SELL triggers 3 % below the last price ...
 STOP_SELL_LIMIT = Decimal("0.96")  # ... with its limit 4 % below it
 OPTION_STOP_SELL_TRIGGER = Decimal("0.90")  # options: 10 % and 12 % below
 OPTION_STOP_SELL_LIMIT = Decimal("0.88")
+# The skip reason (its first words) of a far price the LPP band brings too near the last price:
+# the case is not sent (spec 2026-11-14 §9).
+LppTooNarrow = "LPP band too narrow"
 
 
 class QuoteReader(Protocol):
@@ -58,6 +69,10 @@ class PriceSnapshot:
     upper_circuit: Decimal | None = None
     # UAT only: the quote's ``ls`` disagreed with the master lot, which is used (recorded).
     lot_mismatch: str | None = None
+    # The exchange's LPP band (``llpp`` / ``ulpp``, F&O quotes only; spec 2026-11-14 §9), positive
+    # values only: a band value at or below zero is no band.
+    lower_lpp: Decimal | None = None
+    upper_lpp: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not self.last_price > 0 or not self.tick_size > 0:
@@ -66,6 +81,29 @@ class PriceSnapshot:
 
 def _positive(value: Decimal | None) -> Decimal | None:
     return value if value is not None and value > 0 else None
+
+
+def lpp_band(snapshot: PriceSnapshot) -> tuple[Decimal | None, Decimal | None]:
+    """``(lower, upper)`` of the snapshot's LPP band; a value at or below zero is none."""
+    return _positive(snapshot.lower_lpp), _positive(snapshot.upper_lpp)
+
+
+def raise_to_lpp(price: Decimal, snapshot: PriceSnapshot) -> tuple[Decimal, bool]:
+    """A BUY ``price`` raised to the lower LPP band (rounded up to the tick) when below it, and
+    whether it was raised. No band (none, or at or below zero): unchanged."""
+    lower = lpp_band(snapshot)[0]
+    if lower is not None and price < lower:
+        return ceil_to_tick(lower, snapshot.tick_size), True
+    return price, False
+
+
+def lower_to_lpp(price: Decimal, snapshot: PriceSnapshot) -> tuple[Decimal, bool]:
+    """A SELL ``price`` lowered to the upper LPP band (rounded down to the tick) when above it,
+    and whether it was lowered. No band: unchanged."""
+    upper = lpp_band(snapshot)[1]
+    if upper is not None and price > upper:
+        return floor_to_tick(upper, snapshot.tick_size), True
+    return price, False
 
 
 def fresh_quote(
@@ -79,7 +117,9 @@ def fresh_quote(
     """The price snapshot of ``contract`` from a ``quote()`` taken now (one read call; a read
     refused for rate, ``exceeds Limit``, is read again after 0.5 s, 1 s and 2 s).
 
-    Refuses (``safety.Refusal``) without a quote, a last price above 0, or with a lot size other
+    Refuses (``safety.Refusal``) without a quote, a last price above 0, a last price at or below
+    the lower circuit (no trade yet, or trading at the circuit: either way no price to price from,
+    28 Nov 2026), or with a lot size other
     than the contract's; on UAT (``uat``) an F&O / MCX lot that the quote contradicts is the
     contract's (the master lot), noted in ``lot_mismatch``. The tick is the contract's (live UAT
     run, 13 Nov 2026: a NIFTY future quoted ``ti`` 0.05 while its exchange tick is 0.10), or a
@@ -96,6 +136,14 @@ def fresh_quote(
     last = _positive(quote.last_price)
     if last is None:
         raise Refusal(f"{name}: no last price in a fresh quote (market closed or no trades)")
+    lower = _positive(quote.lc)
+    if lower is not None and last <= lower:
+        # Production mock session, 28 Nov 2026: an option quoted lp 0.05 = lc 0.05 (no trade yet)
+        # while the exchange's LPP band wanted a SELL of at least 36.
+        raise Refusal(
+            f"{name}: the last price {last} is at the lower circuit {lower} (no traded price to "
+            "price from); no order"
+        )
     lot_mismatch = None
     if quote.lot_size is not None and quote.lot_size > 0 and quote.lot_size != contract.lot_size:
         if not (uat and contract.kind != "eq"):
@@ -114,6 +162,8 @@ def fresh_quote(
         lower_circuit=_positive(quote.lc),
         upper_circuit=_positive(quote.uc),
         lot_mismatch=lot_mismatch,
+        lower_lpp=_positive(quote.llpp),
+        upper_lpp=_positive(quote.ulpp),
     )
 
 
@@ -137,21 +187,41 @@ def _snapshot(value: Any) -> PriceSnapshot:
 
 def far_buy(snapshot: PriceSnapshot, *, option: bool = False) -> Decimal:
     """A BUY limit that rests: 10 % below the last price (an option 4 %, the exchange's LPP band
-    refuses a far option price), within ``lc``, at least 1 % below."""
+    refuses a far option price), within ``lc`` and the lower LPP band (both rounded up), at
+    least 2 % below (``LppTooNarrow`` when the band raised it nearer)."""
     s = _snapshot(snapshot)
     ratio = OPTION_BELOW if option else safety.BELOW_MARKET
-    return safety.buy_limit_price(s.last_price, s.tick_size, s.lower_circuit, ratio)
+    price = safety.buy_limit_price(s.last_price, s.tick_size, s.lower_circuit, ratio)
+    price, raised = raise_to_lpp(price, s)
+    if price > s.last_price * WELL_BELOW:
+        if raised:
+            raise Refusal(
+                f"{LppTooNarrow}: the lower LPP band {s.lower_lpp} puts the far BUY at {price}, "
+                f"not 2 % below the last price {s.last_price}; not sent"
+            )
+        raise Refusal(
+            f"price band too narrow: the lowest allowed price {price} is not well below the "
+            f"last price {s.last_price} (at least 2 %)"
+        )
+    return price
 
 
 def far_sell(snapshot: PriceSnapshot, *, option: bool = False) -> Decimal:
-    """A SELL limit that rests: 10 % above the last price (an option 4 %), within ``uc``, at
-    least 1 % above."""
+    """A SELL limit that rests: 10 % above the last price (an option 4 %), within ``uc`` and the
+    upper LPP band (both rounded down), at least 2 % above (``LppTooNarrow`` when the band
+    lowered it nearer)."""
     s = _snapshot(snapshot)
     last, tick, uc = s.last_price, s.tick_size, s.upper_circuit
     price = ceil_to_tick(last * (OPTION_ABOVE if option else ABOVE_MARKET), tick)
     if uc is not None and price > uc:
         price = floor_to_tick(uc, tick)
+    price, lowered = lower_to_lpp(price, s)
     if price < last * WELL_ABOVE:
+        if lowered:
+            raise Refusal(
+                f"{LppTooNarrow}: the upper LPP band {s.upper_lpp} puts the far SELL at {price}, "
+                f"not 2 % above the last price {last}; not sent"
+            )
         raise Refusal(
             f"price band too narrow: the highest allowed price {price} is not well above the "
             f"last price {last}"

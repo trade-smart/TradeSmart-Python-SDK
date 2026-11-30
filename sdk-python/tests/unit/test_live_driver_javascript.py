@@ -52,8 +52,9 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_javascript_is_registered_after_python() -> None:
-    assert list(sdk_select.REGISTRY) == ["python", "javascript"]
-    assert sdk_select.selected_sdks({"TRADESMART_LIVE_SDKS": "all"}) == ["python", "javascript"]
+    # Java (registered later) comes after JavaScript.
+    assert list(sdk_select.REGISTRY)[:2] == ["python", "javascript"]
+    assert sdk_select.selected_sdks({"TRADESMART_LIVE_SDKS": "all"})[:2] == ["python", "javascript"]
     assert sdk_select.selected_sdks({"TRADESMART_LIVE_SDKS": "javascript"}) == ["javascript"]
     assert sdk_select.selected_sdks({"TRADESMART_LIVE_SDKS": "javascript,python"}) == [
         "javascript",
@@ -344,8 +345,8 @@ class FakeMetafunc:
     ("value", "names"),
     [
         ("python,javascript", ["python", "javascript"]),
-        ("all", ["python", "javascript"]),
-        (" ALL ", ["python", "javascript"]),
+        ("all", ["python", "javascript", "java"]),
+        (" ALL ", ["python", "javascript", "java"]),
         ("javascript,python", ["javascript", "python"]),
     ],
 )
@@ -796,3 +797,29 @@ def test_oco_legs_as_the_matrix_builds_them_go_through_the_real_driver(
     finally:
         sdk.close()
         gate.release_run_lock(session)
+
+
+def test_the_factory_passes_the_switch_rate_to_the_driver(
+    recorded: type[Recorded], tmp_path: Path
+) -> None:
+    """Mock-session design §9 R1: with the owner's rate switch on, the driver's client uses the
+    harness client's rate (``TRADESMART_LIVE_DRIVER_ORDER_RATE``); without it, nothing."""
+    root = _fresh_js(tmp_path)
+    switch = {**MATRIX_ENV, "TRADESMART_LIVE_MOCK_ORDER_RATE": "600 orders per minute in mock "
+              "session 2026-11-14"}  # fmt: skip
+    sdk_select.build_javascript(
+        Referee(ClientConfig(order_rate_limit_per_minute=600)),  # type: ignore[arg-type]
+        switch,
+        js_root=root,
+        results_root=tmp_path,
+    )
+    sdk_select.build_javascript(
+        Referee(ClientConfig()),  # type: ignore[arg-type]
+        MATRIX_ENV,
+        js_root=root,
+        results_root=tmp_path,
+    )
+    on, off = recorded.made
+    assert on.kwargs["order_rate"] == 600
+    assert off.kwargs["order_rate"] is None
+    assert on.kwargs["reply_timeout"] == 30.0  # the limiter's wait is capped at max_wait

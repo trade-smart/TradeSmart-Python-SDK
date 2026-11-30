@@ -1,14 +1,21 @@
 """The UAT matrix family M8: burst and pacing, and the ``stress`` tier (inventory §3.2).
 
-A case is many far LIMIT BUYs of one share of NSE-B (``ITC-EQ``) placed **back to back** under one
+A case is many far LIMIT BUYs of one share of NSE-B (``RELIANCE-EQ``) placed **back to back**
+under one
 family-level reservation (``Guard.reserve(case, n)``: the declared count is the burst size; each
 order is its own ``calls.place``, never resent). Every place waits on the run's pacer first
 (``batch.Pacer``: ``ORDER_PLACES_PER_MINUTE``, 180 places in any rolling minute, the same window
 as every other family's places), then on the session's order pacer (``order_pacer``: at most 6
 order calls in any rolling second, TradeSmart's ALGO_CHK counting place, modify, cancel and exit
-against 10/s), then the SDK's own order limiter (10/s and 200/min, the defaults, never raised).
+against 10/s), then the SDK's own order limiter (10/s and 200/min, the defaults).
 So live the burst runs at 6/s, its places at most 180 a minute, and the SDK's windows are not
-reached; the notes say so (``matrix_pacer``).
+reached; the notes say so (``matrix_pacer``). In a mock session with the owner's rate switch
+(mock-session design §9 R1) the SDK's per-minute limit is the session's ``order_rate`` N and the
+pace ``N * 9 // 10`` (``run_limits``, ``run_pace``: 600 and 540), and the order pacer runs at
+``max(6, ceil(N / 60))`` a second, at most 9 (``order_pacer.order_calls_per_second``). A burst
+places and cancels every order through that pacer, so the pace it is judged against is
+``burst_pace``: 180 a minute at 6/s (as before), 270 at 9/s. In such a run an ``ALGO_CHK``
+per-second refusal is an environment limit too, named with the pace.
 
 - ``burst-...-50`` (full): 50 orders; ``burst-...-650`` (``stress``, opt-in): 650 orders, meant
   to run at the cap: the run's 180/min pace, under the SDK's 200/min (production refused the
@@ -29,8 +36,9 @@ refusal (an SDK ``RateLimitError`` here means the pacing failed: ``FAIL``); the 
 keep the SDK's limits (``pacing_problems``: for every order ``i``, the order ``i + 10`` returned
 at least one second after order ``i`` was started, and the order ``i + 200`` at least sixty
 seconds after). ``limiter_engaged`` records whether each cap was reached (10 returned in a second;
-180 started in a minute, the run's pace). A case larger than the run's pace whose starts never
-reached 180 in a minute (the waves pause to settle and cancel) is ``record`` "180/min pace not
+the burst pace started in a minute: ``burst_pace``, 180 by default, 270 at 9/s). A case larger
+than that pace whose starts never reached it in a minute (the waves pause to settle and cancel)
+is ``record`` "<pace>/min pace not
 reached (max N/min)", never a pass. The timestamps and rates are in the case record.
 """
 
@@ -53,19 +61,48 @@ from tradesmart.models.orders import Order
 
 FAMILY = "burst"
 ROLE = "nse-b"
-# The SDK's own order limits (the client defaults, never raised): 10/s and 200/min (F33).
+# The SDK's own order limits (the client defaults): 10/s and 200/min (F33). A run's per-minute
+# limit is its session's ``order_rate`` (``run_limits``: the owner's mock-only switch may set
+# up to 600, mock-session design §9 R1), and its pace 90 % of that (``run_pace``).
 PER_SECOND = ClientConfig.order_rate_limit_per_second
 PER_MINUTE = ClientConfig.order_rate_limit_per_minute
 LIMITS = ((PER_SECOND, 1.0), (PER_MINUTE, 60.0))
 RUN_PACE = batch.ORDER_PLACES_PER_MINUTE  # the run's places per minute (180, under the SDK's 200)
 Stamp = tuple[float, float]  # (started, returned) of one place call, client monotonic seconds
 QUOTE_MAX_AGE = 30.0  # seconds a wave's quote prices orders before it is taken again
-MATRIX_PACER_NOTE = (
-    f"places paced at {RUN_PACE}/min by the run's pacer and every order call at "
-    f"{ORDER_CALLS_PER_SECOND}/s by the matrix order pacer (TradeSmart's ALGO_CHK counts place, "
-    f"modify, cancel and exit against 10/s): the SDK's {PER_SECOND}/s and {PER_MINUTE}/min are "
-    "not reached; the stress case passes at the run's pace"
-)
+
+
+def matrix_pacer_note(pace: int, per_minute: int, per_second: int = ORDER_CALLS_PER_SECOND) -> str:
+    """The record's note on who paces the burst (``pace``: the run's places per minute;
+    ``per_minute``: the SDK client's ``order_rate_limit_per_minute``; ``per_second``: the
+    session order pacer's calls per second)."""
+    return (
+        f"places paced at {pace}/min by the run's pacer and every order call at "
+        f"{per_second}/s by the matrix order pacer (TradeSmart's ALGO_CHK counts "
+        f"place, modify, cancel and exit against 10/s): the SDK's {PER_SECOND}/s and "
+        f"{per_minute}/min are not reached; the stress case passes at the run's pace"
+    )
+
+
+MATRIX_PACER_NOTE = matrix_pacer_note(RUN_PACE, PER_MINUTE)
+
+
+def run_limits(run: MatrixRun) -> tuple[tuple[int, float], tuple[int, float]]:
+    """The SDK limits the run's places must keep: 10/s and the session's ``order_rate``/min."""
+    return ((PER_SECOND, 1.0), (run.session.order_rate, 60.0))
+
+
+def run_pace(run: MatrixRun) -> int:
+    """The run's places per minute (``batch.pace_per_minute`` of the session's order rate)."""
+    return batch.pace_per_minute(run.session.order_rate)
+
+
+def burst_pace(run: MatrixRun) -> int:
+    """The places per minute a burst can really reach: the run's pace, or less when the session
+    order pacer binds first. Every burst order is a place and, in its wave, a cancel, and both
+    go through that pacer (``per_second`` calls a second), so at most ``per_second * 60 / 2``
+    places a minute: 180 at 6/s (the run's 180 at 200, as before), 270 at 9/s (600)."""
+    return min(run_pace(run), run.session.order_pacer.per_second * 60 // 2)
 
 
 def _case(count: int, tier: str) -> Case:
@@ -108,15 +145,16 @@ def pacing_problems(
     return problems
 
 
-def limiter_engaged(stamps: Sequence[Sequence[float]]) -> dict[str, bool]:
+def limiter_engaged(stamps: Sequence[Sequence[float]], pace: int = RUN_PACE) -> dict[str, bool]:
     """Whether the burst reached each cap: ``per_second`` when the SDK's 10 calls returned within
-    a second, ``per_minute`` when the run's pace (180) started within a minute (its pacer held
+    a second, ``per_minute`` when ``pace`` places (the burst's pace, ``burst_pace``: 180 by
+    default, 270 at the rate switch's 600) started within a minute (the pacers held
     the places there)."""
     returned = [s[1] for s in stamps]
     started = [s[0] for s in stamps]
     return {
         "per_second": max_in_window(returned, 1.0) >= PER_SECOND,
-        "per_minute": max_in_window(started, 60.0) >= RUN_PACE,
+        "per_minute": max_in_window(started, 60.0) >= pace,
     }
 
 
@@ -174,7 +212,7 @@ def _run_one(run: MatrixRun, case: Case, clock: Callable[[], float]) -> CaseResu
                     break
                 halt = _wave(run, work, case.orders - len(_places(work)), stamps, clock)
                 waves += 1
-                environment = _environment(work) if halt is None else None
+                environment = _environment(run, work) if halt is None else None
                 if environment is not None:  # rejected in the book: no next wave into it
                     halt = f"environment limit ({environment[0]}): {environment[1]}"
         except KeyboardInterrupt:
@@ -263,7 +301,7 @@ def _halt(run: MatrixRun, work: batch._Work, outcome: OrderOutcome, number: int)
     if outcome.verdict == NOT_SENT or batch.outcome_unsent(outcome):
         return f"place #{number} was not sent: {message}"
     if outcome.verdict == calls.REJECTED:
-        kind = expect.environment_refusal(message)
+        kind = run.session.environment_refusal(message)
         if kind is not None:  # neutral to the breaker (no note_rejection)
             return f"environment limit ({kind}) at place #{number}: {message}"
         if expect.is_rms_limit(message):
@@ -315,30 +353,30 @@ def _rms(work: batch._Work) -> str | None:
     return None
 
 
-def _environment_refused(outcome: OrderOutcome) -> bool:
+def _environment_refused(run: MatrixRun, outcome: OrderOutcome) -> bool:
     """A place refused by an LPP-band or order-rate limit (``expect.environment_refusal``)."""
     return outcome.verdict == calls.REJECTED and (
-        expect.environment_refusal(batch._message(outcome)) is not None
+        run.session.environment_refusal(batch._message(outcome)) is not None
     )
 
 
-def _environment_rejected(row: Order | None) -> bool:
+def _environment_rejected(run: MatrixRun, row: Order | None) -> bool:
     """An order the book rejected for an LPP-band or order-rate limit."""
     reason = row.reject_reason if row is not None else None
-    return status_of(row) == "REJECTED" and expect.environment_refusal(reason) is not None
+    return status_of(row) == "REJECTED" and run.session.environment_refusal(reason) is not None
 
 
-def _environment(work: batch._Work) -> tuple[str, str] | None:
+def _environment(run: MatrixRun, work: batch._Work) -> tuple[str, str] | None:
     """The first LPP-band or order-rate refusal of the burst (kind, text), else ``None``: an
     environment limit at the cap, neutral to the segment's breaker."""
     for outcome in _places(work):
-        if _environment_refused(outcome):
+        if _environment_refused(run, outcome):
             message = batch._message(outcome) or ""
-            return expect.environment_refusal(message) or "", message
+            return run.session.environment_refusal(message) or "", message
     for row in work.settled.values():
-        if _environment_rejected(row):
+        if _environment_rejected(run, row):
             reason = str(row.reject_reason if row is not None else "")
-            return expect.environment_refusal(reason) or "", reason
+            return run.session.environment_refusal(reason) or "", reason
     return None
 
 
@@ -346,6 +384,8 @@ def _judge(
     run: MatrixRun, work: batch._Work, halt: str | None, stamps: list[Stamp], waves: int
 ) -> None:
     case, guard = work.case, run.session.guard
+    # the session's, not the defaults: the pace the burst can reach, the SDK's per-minute limit
+    pace, per_limit = burst_pace(run), run.session.order_rate
     places = _places(work)
     returned = [s[1] for s in stamps]
     work.notes.update(
@@ -356,8 +396,10 @@ def _judge(
         max_per_second=max_in_window(returned, 1.0),
         max_per_minute=max_in_window(returned, 60.0),
         max_starts_per_minute=max_in_window([s[0] for s in stamps], 60.0),
-        limiter_engaged=limiter_engaged(stamps),
-        matrix_pacer=MATRIX_PACER_NOTE,
+        limiter_engaged=limiter_engaged(stamps, pace),
+        matrix_pacer=matrix_pacer_note(
+            run_pace(run), per_limit, run.session.order_pacer.per_second
+        ),
         seconds=round(stamps[-1][1] - stamps[0][0], 3) if stamps else 0.0,
         halt=halt,
     )
@@ -385,7 +427,7 @@ def _judge(
                       f"{len(places)} orders: {rms}", issue="RMS", sent=True)  # fmt: skip
         return
     problems = _problems(run, work, places, stamps)
-    environment = _environment(work)
+    environment = _environment(run, work)
     if problems:
         batch._finish(run, work, batch.FAIL, "; ".join(problems), sent=True)
     elif environment is not None:  # LPP band or order rate: neutral to the breaker (no note)
@@ -405,15 +447,15 @@ def _judge(
             f"{len(places)} far LIMIT BUYs placed back to back in {waves} wave(s) (MAX_OPEN "
             f"{guard.max_open}), each acknowledged, OPEN, cancelled once and final; no rate "
             f"refusal; at most {work.notes['max_per_second']} returned in any second and "
-            f"{per_minute} started in any minute (the SDK allows {PER_MINUTE})"
+            f"{per_minute} started in any minute (the SDK allows {per_limit})"
         )
-        if case.orders <= RUN_PACE:
+        if case.orders <= pace:
             batch._finish(run, work, batch.PASS, done, sent=True)
         elif work.notes["limiter_engaged"]["per_minute"]:  # the pacer held it at the cap
-            batch._finish(run, work, batch.PASS, f"at the run's {RUN_PACE}/min pace: {done}",
+            batch._finish(run, work, batch.PASS, f"at the run's {pace}/min pace: {done}",
                           sent=True)  # fmt: skip
         else:  # the waves' settle and cancel pauses kept the places under the pace
-            batch._finish(run, work, batch.RECORD, f"{RUN_PACE}/min pace not reached (max "
+            batch._finish(run, work, batch.RECORD, f"{pace}/min pace not reached (max "
                           f"{per_minute}/min): {done}", sent=True)  # fmt: skip
 
 
@@ -428,7 +470,7 @@ def _problems(
     refused = [
         (n, o)
         for n, o in enumerate(places, 1)
-        if o.verdict not in acknowledged and not _environment_refused(o)  # judged apart
+        if o.verdict not in acknowledged and not _environment_refused(run, o)  # judged apart
     ]
     if refused:
         n, first = refused[0]
@@ -440,7 +482,7 @@ def _problems(
     settled = Counter(
         status_of(work.settled.get(i))
         for i in ids
-        if not _environment_rejected(work.settled.get(i))
+        if not _environment_rejected(run, work.settled.get(i))
     )  # an LPP-band or order-rate rejection is judged apart (``_environment``)
     filled = sum((r.filled_quantity or 0) for r in work.final.values() if r is not None)
     uat_fill = False
@@ -453,7 +495,7 @@ def _problems(
         problems.append(f"orders not OPEN after placing: {dict(settled)}")
     if not all(is_final(status_of(work.final.get(i))) for i in ids):
         problems.append("not every order is final after its cancel")
-    problems += pacing_problems(stamps)
+    problems += pacing_problems(stamps, run_limits(run))
     if work.error is not None:
         problems.append(f"raised: {work.error}")
     return problems

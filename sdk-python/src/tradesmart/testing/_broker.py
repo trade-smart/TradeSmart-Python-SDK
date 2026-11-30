@@ -189,21 +189,32 @@ class OfflineBroker:
         )
 
     def stream(self, **callbacks: Any) -> TradeSmartStream:
-        """A real ``TradeSmartStream`` connected to the offline broker; ``close()`` stops it."""
+        """A real ``TradeSmartStream`` connected to the offline broker; ``close()`` stops it.
+
+        Its live option chains (``option_chain()``) read the broker's script master.
+        """
         stream = TradeSmartStream(
             self.client_id, self._token(), config=self._config({}), **callbacks
+        )
+        # The stream's own script-master client, answered in memory (closed with the stream).
+        stream._stream._script_master_http = httpx.AsyncClient(
+            transport=AsyncOfflineTransport(self._state)
         )
         with self._lock:
             self._streams.add(stream)
         return self._owned(stream)
 
     def async_stream(self, **callbacks: Any) -> AsyncTradeSmartStream:
-        """A real ``AsyncTradeSmartStream`` connected to the broker (close it before the broker)."""
-        return self._owned(
-            AsyncTradeSmartStream(
-                self.client_id, self._token(), config=self._config({}), **callbacks
-            )
+        """A real ``AsyncTradeSmartStream`` connected to the broker (close it before the broker).
+
+        Its live option chains (``option_chain()``) read the broker's script master.
+        """
+        stream = AsyncTradeSmartStream(
+            self.client_id, self._token(), config=self._config({}), **callbacks
         )
+        # The stream's own script-master client, answered in memory (closed with the stream).
+        stream._script_master_http = httpx.AsyncClient(transport=AsyncOfflineTransport(self._state))
+        return self._owned(stream)
 
     # --- state set by the test -----------------------------------------------------------------
 

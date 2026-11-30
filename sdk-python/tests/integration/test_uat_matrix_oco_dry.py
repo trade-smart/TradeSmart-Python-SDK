@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,7 @@ from tests.live_orders import mock_session, safety
 from tests.live_orders.safety import CHECK_THE_ACCOUNT, Refusal
 from tests.live_orders.uat_matrix import batch, calls, cases_oco
 from tradesmart import TradeSmart
+from tradesmart.models.base import IST
 from tradesmart.testing import drills
 
 
@@ -1038,3 +1039,37 @@ def test_the_mock_teardown_cancels_only_the_runs_oco(
         assert [r["al_id"] for r in rig.requests("CancelOCOOrder")] == [ours]
         assert rig.requests("CancelOrder") == [] and _status(rig, foreign_order) == "OPEN"
         assert _pending_ids(rig) == {foreign_oco}
+
+
+NIGHT = datetime(2026, 11, 27, 21, 0, tzinfo=IST)  # UAT, after NSE hours (no price ticks)
+
+
+@pytest.mark.parametrize("case", [cases_oco.FIRES_BUY, cases_oco.FIRES_SELL], ids=lambda c: c.id)
+def test_on_uat_a_fires_oco_skips_outside_nse_hours_and_sends_nothing(
+    tmp_path: Path, case: Any
+) -> None:
+    # Owner, 28 Nov 2026: the trigger engine checks only on a new tick; none come after the close.
+    with family_rig(tmp_path, market_type=FiringOcoMarket, uat=True, now=NIGHT) as rig:
+        result = cases_oco.run_case(rig.run, case)
+        assert result.verdict == batch.SKIP, result.reason
+        assert "tick" in result.reason
+        assert rig.requests("PlaceOCOOrder") == []
+
+
+def test_a_runs_oco_with_an_unknown_outcome_at_the_mock_cleanup_is_check_the_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An OCO of the run whose outcome is unknown (here gone from the list, so neither left nor
+    flagged by the cancel step) is not confirmed: CHECK THE ACCOUNT (as the GTT clean-up)."""
+    with family_rig(tmp_path, market_type=OcoMarket) as rig:
+        _mock_on(rig, monkeypatch)
+        placed = _place_ours(rig)
+        assert placed.alert_id is not None
+        rig.session.ledger.mark_unknown(placed.tag)  # e.g. a modify whose answer was lost
+        rig.session.client.cancel_oco(placed.alert_id)  # gone by another hand: not through calls
+        before = len(rig.requests("CancelOCOOrder"))
+        result = cases_oco.mock_cleanup(rig.run)
+        assert result.verdict == batch.CHECK and CHECK_THE_ACCOUNT in result.reason
+        assert placed.alert_id in result.reason
+        assert len(rig.requests("CancelOCOOrder")) == before  # no call for an unknown one
+        assert rig.session.guard.tripped("nse") is not None

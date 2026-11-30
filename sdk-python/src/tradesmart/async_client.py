@@ -94,7 +94,7 @@ from tradesmart.errors import (
     TradeSmartError,
 )
 from tradesmart.greeks import DEFAULT_DIVIDEND_YIELD, DEFAULT_RATE, OptionGreeks
-from tradesmart.instruments import AsyncInstruments, load, vanished_error
+from tradesmart.instruments import AsyncInstruments, load
 from tradesmart.models.base import PriceInput
 from tradesmart.models.gtt import Gtt, TriggeredGtt
 from tradesmart.models.market import (
@@ -680,7 +680,10 @@ class AsyncTradeSmart:
         strike_price: PriceInput,
         count: int,
     ) -> list[OptionContract]:
-        """Fetch ``count`` strikes either side of ``strike_price`` (CE and PE)."""
+        """Fetch ``count`` (1 to 50) strikes either side of ``strike_price`` (CE and PE).
+
+        Limited client-side to 5 calls a second and 60 a minute (group ``option_chain``).
+        """
         call = option_chain_call(self.client_id, exchange, tradingsymbol, strike_price, count)
         return await self._transport.execute(call)
 
@@ -787,6 +790,7 @@ class AsyncTradeSmart:
         A contract whose quote fails for that contract alone (``Not_Ok``, not found, unreadable
         reply) is listed in ``missing``; session, rate-limit, server, configuration and network
         errors raise. Rows are sorted by strike, then CE before PE.
+        ``count`` is 1 to 50; anything else raises ``RequestValidationError``, nothing sent.
         """
         exch = exchange_code(exchange)
         contracts = await self.option_chain(exch, tradingsymbol, strike_price, count)
@@ -841,20 +845,8 @@ class AsyncTradeSmart:
     async def _read_script_master(
         self, exchange: Exchange | str, read: Callable[[Path], Awaitable[_T]]
     ) -> _T:
-        """Download (or reuse) the script master and ``read`` it.
-
-        A file removed between the download and the read (a cleanup job, another process) is
-        downloaded once more; removed again → ``ResponseParseError``.
-        """
-        path = await self._instruments.download(exchange)
-        try:
-            return await read(path)
-        except FileNotFoundError:
-            path = await self._instruments.download(exchange)
-        try:
-            return await read(path)
-        except FileNotFoundError:
-            raise vanished_error(path) from None
+        """Download (or reuse) the script master and ``read`` it (``AsyncInstruments.read``)."""
+        return await self._instruments.read(exchange, read)
 
     # -- instruments -------------------------------------------------------------
 

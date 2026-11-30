@@ -6,9 +6,9 @@
 - an unknown name (or an empty item): refused (``Refusal``), naming the known ones.
 
 The registry maps a name to a factory ``(client, environ) -> SdkUnderTest``. It holds ``python``
-(in process) and ``javascript`` (a driver process, ``specifications/live-driver.md``). Reading the
-variable never starts anything: a factory runs only once every harness gate has passed
-(``gate.matrix_session``).
+(in process), then ``javascript`` and ``java`` (driver processes,
+``specifications/live-driver.md``). Reading the variable never starts anything: a factory runs only
+once every harness gate has passed (``gate.matrix_session``).
 
 The JavaScript driver is ``sdk-javascript/tests/live_orders/driver.ts``, run by Node's native type
 stripping against the BUILT SDK (``sdk-javascript/dist``). ``build_javascript`` refuses to start
@@ -16,16 +16,31 @@ it when any file under ``sdk-javascript/src`` is newer than ``dist/index.js`` (a
 test the wrong code), then builds ``DriverSdk`` with a fresh random nonce (``secrets.token_hex``,
 passed to the child only, never logged), the reply timeout derived from the referee client's own
 ``ClientConfig``, the referee's account id and secrets (so the driver's stderr and error texts are
-masked), and a stderr log file under the results folder.
+masked), a stderr log file under the results folder, and, with the owner's mock-only rate switch
+on, the referee client's ``order_rate_limit_per_minute`` as the driver's ``order_rate``.
+
+The Java driver is ``in.tradesmartonline.sdk.liveorders.Driver``, compiled on its own into
+``sdk-java/target/driver-classes`` (never the test classes or test resources: the SDK tests'
+loopback-only resolver would block every request). It is started as ``java -Xlog:disable
+-Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr -XX:ErrorFile=<results>/driver-stderr/
+hs_err_%p.log -cp <target/classes:target/driver-classes:the runtime jars of
+target/driver.classpath> in.tradesmartonline.sdk.liveorders.Driver`` (JVM log lines and VM output
+never on stdout, the protocol; a crash report under the results folder). ``build_java`` refuses
+to start it when the build is missing, stale against ``src/`` or ``pom.xml``, names a jar that is
+not there, or puts the resolver service file on the classpath (``java_build_refusal``; each
+refusal names the command to run), then builds ``DriverSdk`` exactly as for JavaScript.
 """
 
 from __future__ import annotations
 
+import contextlib
 import secrets
+import zipfile
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tests.live_orders import mock_session
 from tests.live_orders.safety import Refusal
 from tests.live_orders.uat_matrix.driver_process import DriverSdk, default_reply_timeout
 from tests.live_orders.uat_matrix.gate import RESULTS_ROOT
@@ -44,6 +59,45 @@ JS_COMMAND: tuple[str, str] = (
     str(JS_ROOT / "tests" / "live_orders" / "driver.ts"),
 )
 JS_NAME = "javascript"
+
+JAVA_ROOT = REPO / "sdk-java"
+JAVA_NAME = "java"
+JAVA_DRIVER_CLASS = "in.tradesmartonline.sdk.liveorders.Driver"
+# The driver package compiled on its own (the ``driver`` profile): no test resources, so no
+# test-only service file (the loopback-only resolver) reaches the driver's classpath.
+JAVA_DRIVER_CLASSES = Path("target", "driver-classes")
+JAVA_DRIVER_CLASS_FILE = Path(JAVA_DRIVER_CLASSES, *JAVA_DRIVER_CLASS.split(".")).with_suffix(
+    ".class"
+)
+JAVA_SDK_CLASSES = Path("target", "classes")
+# Runtime-scope dependency jars, Maven's ``dependency:build-classpath`` output.
+JAVA_CLASSPATH_FILE = Path("target", "driver.classpath")
+JAVA_PATH_SEP = ":"  # the Linux containers' path separator (the file is written in one)
+# A folder on the driver's classpath holding this file is refused: it is the SDK tests' network
+# guard, which would block every request of a live run.
+JAVA_RESOLVER_SERVICE = Path("META-INF", "services", "java.net.spi.InetAddressResolverProvider")
+# JVM output never on stdout, the protocol: unified-logging lines (CDS, warnings) and the VM's own
+# console output (a fatal-error banner, a SIGQUIT thread dump) go to stderr.
+JAVA_LOG_FLAGS: tuple[str, str, str] = (
+    "-Xlog:disable",
+    "-Xlog:all=warning:stderr",
+    "-XX:+DisplayVMOutputToStderr",
+)
+# A JVM crash report (``-XX:ErrorFile``) goes under the results folder (local only, never public),
+# not into the working directory; ``%p`` is the process id.
+JAVA_ERROR_FILE = Path("driver-stderr", "hs_err_%p.log")
+# Variables the JVM reads options from; any of them could reopen output on stdout
+# (``-Xlog:...:stdout``, ``-XX:+PrintFlagsFinal``), so the Java driver refuses to start with one.
+JAVA_OPTION_VARIABLES: tuple[str, str, str] = (
+    "_JAVA_OPTIONS",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+)
+# Builds the driver classes and writes the classpath file (the ``driver`` profile), from sdk-java/;
+# ``clean`` so the outputs are always rewritten (their times are what the freshness check reads).
+JAVA_BUILD_COMMAND = "docker compose run --rm dev ./mvnw -o -B -Pdriver clean test-compile"
+# Fills the sdk-java Maven cache (the ``sdk-java_m2`` volume; with network), from sdk-java/.
+JAVA_DEPS_COMMAND = "docker compose run --rm deps"
 
 Factory = Callable[[TradeSmart, Mapping[str, str]], SdkUnderTest]
 
@@ -99,18 +153,181 @@ def build_javascript(
     reason = dist_refusal(js_root)
     if reason is not None:
         raise Refusal(f"{reason}; refusing")
+    return _driver_sdk(list(JS_COMMAND), JS_NAME, client, environ, results_root)
+
+
+def _driver_sdk(
+    command: list[str],
+    name: str,
+    client: TradeSmart,
+    environ: Mapping[str, str],
+    results_root: Path | None,
+) -> SdkUnderTest:
+    """A ``DriverSdk`` on ``command``: a fresh random nonce, the reply timeout from the referee
+    client's ``ClientConfig``, the referee's account id and secrets, and a stderr log file under
+    the results folder (the module docstring)."""
     root = results_root if results_root is not None else RESULTS_ROOT
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    # The owner's mock-only rate switch is on (the gate checked it and that the referee client
+    # carries its rate): the driver's client uses the same rate, through its environment.
+    order_rate = (
+        client.config.order_rate_limit_per_minute if mock_session.RATE_ENV in environ else None
+    )
     return DriverSdk(
-        list(JS_COMMAND),
+        command,
         nonce=secrets.token_hex(16),
         environ=environ,
         reply_timeout=default_reply_timeout(client.config),
         referee_client_id=client.client_id,
-        name=JS_NAME,
+        name=name,
         secrets=referee_secrets(client),
-        stderr_log=root / "driver-stderr" / f"{JS_NAME}-{stamp}.jsonl",
+        stderr_log=root / "driver-stderr" / f"{name}-{stamp}.jsonl",
+        order_rate=order_rate,
     )
+
+
+def _classpath_entries(text: str) -> list[str]:
+    """The entries of a classpath file (``:``-separated, blanks dropped)."""
+    return [entry.strip() for entry in text.split(JAVA_PATH_SEP) if entry.strip()]
+
+
+def _java_folders(java_root: Path) -> list[Path]:
+    """The class folders on the driver's classpath: the SDK's classes, then the driver's own."""
+    return [java_root / JAVA_SDK_CLASSES, java_root / JAVA_DRIVER_CLASSES]
+
+
+def java_build_refusal(java_root: Path = JAVA_ROOT) -> str | None:
+    """Why the Java driver build cannot be used, or ``None``:
+
+    - the driver class (``target/driver-classes/...Driver.class``), the classpath file
+      (``target/driver.classpath``) or ``pom.xml`` missing;
+    - the classpath file without entries, or an entry that is not the absolute path of an
+      existing file (an empty Maven cache, a folder);
+    - a class folder or a jar of the driver's classpath holding the SDK tests' resolver service
+      file (``META-INF/services/java.net.spi.InetAddressResolverProvider``: the network guard of
+      the tests, which would block every request), or a jar that cannot be read as one;
+    - any file under ``src/``, or ``pom.xml``, newer than the older of the driver class and the
+      classpath file (the build is older than the sources: it would test other code);
+    - a file that cannot be examined (``OSError``, or a classpath file that is not UTF-8 text:
+      a refusal, never a traceback).
+
+    Every reason names the command to run (from ``sdk-java/``)."""
+    built = java_root / JAVA_DRIVER_CLASS_FILE
+    classpath = java_root / JAVA_CLASSPATH_FILE
+    pom = java_root / "pom.xml"
+    how = f"run `{JAVA_BUILD_COMMAND}` from sdk-java/, then start the matrix again"
+    deps = (
+        f"run `{JAVA_DEPS_COMMAND}` and then `{JAVA_BUILD_COMMAND}` from sdk-java/, then start "
+        "the matrix again"
+    )
+    try:
+        for needed in (built, classpath, pom):
+            if not needed.is_file():
+                return f"the Java driver is not built ({needed} is missing); {how}"
+        entries = _classpath_entries(classpath.read_text(encoding="utf-8"))
+        if not entries:
+            return f"the Java driver's classpath file ({classpath}) names no dependency; {deps}"
+        for entry in entries:
+            if not Path(entry).is_absolute() or not Path(entry).is_file():
+                return (
+                    f"the Java driver's classpath file ({classpath}) names {entry}, which is not "
+                    f"the absolute path of an existing file (is the Maven cache empty?); {deps}"
+                )
+        guard = (
+            f"{JAVA_RESOLVER_SERVICE.as_posix()} (the SDK tests' network guard, which would "
+            f"block every request of the driver); {how}"
+        )
+        for folder in _java_folders(java_root):
+            if (folder / JAVA_RESOLVER_SERVICE).exists():
+                return f"{folder} holds {guard}"
+        for entry in entries:
+            try:
+                with zipfile.ZipFile(entry) as jar:
+                    held = JAVA_RESOLVER_SERVICE.as_posix() in jar.namelist()
+            except zipfile.BadZipFile as exc:
+                return (
+                    f"the Java driver's classpath file names {entry}, which cannot be read as a "
+                    f"jar ({type(exc).__name__}); {deps}"
+                )
+            if held:
+                return f"the jar {entry} on the Java driver's classpath holds {guard}"
+        built_at = min(built.stat().st_mtime_ns, classpath.stat().st_mtime_ns)
+        newest: tuple[int, Path] | None = None
+        for source in [pom, *(java_root / "src").rglob("*")]:
+            if source.is_file():
+                changed = source.stat().st_mtime_ns
+                if changed > built_at and (newest is None or changed > newest[0]):
+                    newest = (changed, source)
+    except (OSError, ValueError) as exc:  # ValueError: a classpath file that is not UTF-8 text
+        return (
+            f"a file of the Java SDK cannot be examined ({type(exc).__name__}); the driver build "
+            f"under {java_root} cannot be checked against src/ and pom.xml; {how}"
+        )
+    if newest is None:
+        return None
+    changed = newest[1].relative_to(java_root).as_posix()
+    return (
+        f"the Java driver build ({built}, {classpath.name}) is older than its sources "
+        f"({changed} changed after it): {how}"
+    )
+
+
+def java_command(java_root: Path = JAVA_ROOT, results_root: Path | None = None) -> list[str]:
+    """``java -Xlog:disable -Xlog:all=warning:stderr -XX:+DisplayVMOutputToStderr
+    -XX:ErrorFile=<results>/driver-stderr/hs_err_%p.log -cp <target/classes:target/driver-classes:
+    the classpath file's entries> in.tradesmartonline.sdk.liveorders.Driver``. The classpath file
+    is Maven's ``dependency:build-classpath`` output (runtime scope), written in the Linux
+    ``sdk-java`` container (entries joined by ``:``, jars in the Maven cache at ``/root/.m2``,
+    which the live-testing image mounts read-only at the same path). The log flags keep every
+    JVM log line and the VM's console output off stdout, the protocol channel; a crash report
+    goes under ``results_root`` (``RESULTS_ROOT`` when ``None``)."""
+    entries = _classpath_entries((java_root / JAVA_CLASSPATH_FILE).read_text(encoding="utf-8"))
+    classpath = [*(str(folder) for folder in _java_folders(java_root)), *entries]
+    root = results_root if results_root is not None else RESULTS_ROOT
+    return [
+        "java",
+        *JAVA_LOG_FLAGS,
+        f"-XX:ErrorFile={root / JAVA_ERROR_FILE}",
+        "-cp",
+        JAVA_PATH_SEP.join(classpath),
+        JAVA_DRIVER_CLASS,
+    ]
+
+
+def build_java(
+    client: TradeSmart,
+    environ: Mapping[str, str],
+    *,
+    java_root: Path = JAVA_ROOT,
+    results_root: Path | None = None,
+) -> SdkUnderTest:
+    """The Java SDK under test: a ``DriverSdk`` on the driver class, built and started as for
+    JavaScript (see the module docstring). Refuses (``Refusal``) before any process starts when
+    the driver build is missing, stale or unsafe (``java_build_refusal``), or when the environment
+    it would pass to the driver holds a JVM options variable (``JAVA_OPTION_VARIABLES``: the JVM
+    reads them, and they can put output on stdout, the protocol channel)."""
+    for variable in JAVA_OPTION_VARIABLES:
+        if variable in environ:
+            raise Refusal(
+                f"{variable} is set; the Java driver never runs with a JVM options variable (it "
+                "could put JVM output on stdout, the protocol): unset it in the shell that starts "
+                "the matrix; refusing"
+            )
+    reason = java_build_refusal(java_root)
+    if reason is not None:
+        raise Refusal(f"{reason}; refusing")
+    try:
+        command = java_command(java_root, results_root)
+    except (OSError, ValueError) as exc:
+        raise Refusal(
+            f"the Java driver's classpath file cannot be read ({type(exc).__name__}); refusing"
+        ) from exc
+    # The crash report's folder exists before the JVM starts (else HotSpot writes the report into
+    # the working directory); best effort, as the stderr log's own folder.
+    root = results_root if results_root is not None else RESULTS_ROOT
+    with contextlib.suppress(OSError):
+        (root / JAVA_ERROR_FILE).parent.mkdir(parents=True, exist_ok=True)
+    return _driver_sdk(command, JAVA_NAME, client, environ, results_root)
 
 
 def _python(client: TradeSmart, environ: Mapping[str, str]) -> SdkUnderTest:
@@ -121,8 +338,12 @@ def _javascript(client: TradeSmart, environ: Mapping[str, str]) -> SdkUnderTest:
     return build_javascript(client, environ, js_root=JS_ROOT)
 
 
+def _java(client: TradeSmart, environ: Mapping[str, str]) -> SdkUnderTest:
+    return build_java(client, environ, java_root=JAVA_ROOT)
+
+
 # One ordered registry; the order is the order of ``all``.
-REGISTRY: dict[str, Factory] = {DEFAULT: _python, JS_NAME: _javascript}
+REGISTRY: dict[str, Factory] = {DEFAULT: _python, JS_NAME: _javascript, JAVA_NAME: _java}
 
 
 def selected_sdks(environ: Mapping[str, str]) -> list[str]:

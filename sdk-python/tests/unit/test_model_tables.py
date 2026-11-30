@@ -69,6 +69,15 @@ def test_greeks_and_analytics_result_types_have_tables() -> None:
     assert "| `state` | enum Buildup |" in text
 
 
+def test_optional_result_fields_show_their_null_default() -> None:
+    text = gen.render()
+    table = text.split("\n### ChainRow\n", 1)[1].split("\n### ", 1)[0]
+    for name in ("bid", "ask", "previous_open_interest", "updated_at"):
+        line = next(line for line in table.splitlines() if line.startswith(f"| `{name}` |"))
+        assert line.endswith("| yes (optional, default null) |"), line
+    assert "| `last_price` | Decimal | yes |" in table  # required, nullable: unchanged
+
+
 def test_stream_state_and_buildup_enums_are_listed() -> None:
     text = gen.render()
     assert "\n### StreamState\n" in text

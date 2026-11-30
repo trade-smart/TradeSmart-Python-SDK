@@ -248,10 +248,10 @@ any API call. On UAT it runs at any hour (like the other UAT order tests). On pr
 
 | Test | Calls | What it checks |
 |---|---|---|
-| `test_far_gtt_buy_is_placed_read_back_modified_once_and_cancelled` | 3 (place, modify, cancel) | One GTT on NSE `ITC-EQ`: alert `LTP_A_O` (LTP greater than the trigger) with the trigger at **3 × a fresh last price** (a `quote()` read just before sending; refused before sending when the quote has no last price or the condition would already be true), alert validity `DAY` (a GTT left behind ends with the day). Its order: a CNC DAY LIMIT BUY of 1 share 10 % below the market (never below `lc`; refused unless at least 1 % below). The GTT must be in `pending_gtts()` once by its tag with the trigger, alert type, alert validity, quantity and price sent; its trigger is then modified **once** to 3.1 × a fresh last price (the same checks first) and read back; then cancelled. Skips (after recording) when TradeSmart rejects the GTT. |
+| `test_far_gtt_buy_is_placed_read_back_modified_once_and_cancelled` | 3 (place, modify, cancel) | One GTT on NSE `RELIANCE-EQ`: alert `LTP_A_O` (LTP greater than the trigger) with the trigger at **3 × a fresh last price** (a `quote()` read just before sending; refused before sending when the quote has no last price or the condition would already be true), alert validity `DAY` (a GTT left behind ends with the day). Its order: a CNC DAY LIMIT BUY of 1 share 10 % below the market (never below `lc`; refused unless at least 1 % below). The GTT must be in `pending_gtts()` once by its tag with the trigger, alert type, alert validity, quantity and price sent; its trigger is then modified **once** to 3.1 × a fresh last price (the same checks first) and read back; then cancelled. Skips (after recording) when TradeSmart rejects the GTT. |
 | `test_gtt_alert_types_are_a_list_of_words` | 0 | Read-only: `gtt_alert_types()` is a list of non-blank words (recorded). |
 | `test_triggered_gtts_are_readable` | 0 | Read-only: `triggered_gtts()` answers a list (its length and any `sdkgtt-` tags recorded). |
-| `test_oco_lifecycle` | 4 on UAT, 3 on production | One BUY OCO of 1 `ITC-EQ` (CNC, LIMIT legs, `sdkgtt-` tag): stop-loss trigger 1.10 × and target trigger 0.90 × a fresh last price (refused before sending when a trigger would already be crossed), placed, read back by alert id (`is_oco`, `stop_loss`, `target`), its stop-loss modified once, cancelled and confirmed gone. On UAT one more `modify_oco` on the cancelled id must be `OrderRejectedError` (`Invalid Oi`); on production that probe is not sent. Skips (after recording) when TradeSmart rejects the OCO. |
+| `test_oco_lifecycle` | 4 on UAT, 3 on production | One BUY OCO of 1 `RELIANCE-EQ` (CNC, LIMIT legs, `sdkgtt-` tag): stop-loss trigger 1.10 × and target trigger 0.90 × a fresh last price (refused before sending when a trigger would already be crossed), placed, read back by alert id (`is_oco`, `stop_loss`, `target`), its stop-loss modified once, cancelled and confirmed gone. On UAT one more `modify_oco` on the cancelled id must be `OrderRejectedError` (`Invalid Oi`); on production that probe is not sent. Skips (after recording) when TradeSmart rejects the OCO. |
 
 The run is `gtt.run_gtt` (pinned by the "GTT" tests of `tests/unit/test_live_orders_safety.py`;
 a dry run of the test file on the offline broker, in a UAT and a production session, is
@@ -402,7 +402,9 @@ partly) is `record` with the note `uat_filled_far` (exchange, segment, side, pro
 limit price, last price, gap %), the fill goes once into the run's position ledger (a partly filled
 order is still cancelled), and an instrument whose position reached the ceiling (2 lots) takes no
 further order in the run ("position ceiling reached by UAT fills"; closing orders of the fill
-families exempt); a GTT's order that fills is recorded the same way. A stop-limit order seen `OPEN`
+families exempt); a GTT's order that fills is recorded the same way, and so is an order of the
+modify family (M2) seen filled after one of its steps: that step is recorded, the remaining
+modifies skip with the reason and nothing more is sent for it (live 27 Nov 2026). A stop-limit order seen `OPEN`
 where `TRIGGER_PENDING` was expected is `record` (note `uat_stop_open`; still cancelled once). The
 refusals `BEYOND CIRCUIT LIMITS` and `STOP PRICE IS NOT REASONABLE` (UAT's own band, which may not
 match its quote) are `record` (note `uat_band_refusal` with the band the message quotes) and never
@@ -500,7 +502,20 @@ refusal is an environment limit of that case only; prices use the contract's tic
   (`... out of the current LPP range.`, in the reply or the order book) or for TradeSmart's
   per-minute order count (`... in a current minute exceeds Limit ...`) finishes `environment limit
   (LPP band)` / `environment limit (order rate)` with the text kept; it neither adds to nor resets
-  the segment's unexpected-rejection count and does not skip the family's other cases.
+  the segment's unexpected-rejection count and does not skip the family's other cases. BSE's
+  wording (`... BEYOND LPP LIMIT ...`) is the same environment limit (since 28 Nov 2026).
+- **Far prices at least 2 % away** (since 28 Nov 2026). The matrix's `far_buy` / `far_sell`
+  refuse before sending ("price band too narrow") when the circuit leaves less than 2 % between
+  the far price and the last price, and a quote whose last price sits at the lower circuit is
+  refused ("no traded price"). The older suites keep their 1 % rule (above).
+- **CO / BO exit** (M5, since 28 Nov 2026). One `exit_order` and nothing more: a leg still open
+  after it is followed, never cancelled; the case is `record` (note `exit_leg_open`), the
+  breaker is not tripped and the run goes on. The teardown re-reads those legs and the terminal
+  summary lists them in a `CO/BO EXIT LEGS` line with their final status (a listing, never
+  CHECK THE ACCOUNT).
+- **Modifies at the circuit edge** (M2, since 28 Nov 2026) are sent; a step whose new price or
+  trigger sits at the lower or upper circuit, acknowledged `Ok` but not applied, is `record`
+  ("acknowledged Ok, not applied: ..."); away from the circuit an ignored modify fails.
 - **Quote reads** are not paced; one refused for rate (`exceeds Limit`) is read again after 0.5 s,
   1 s and 2 s (read-only). On UAT, whose quotes report `ls` 1 for F&O, the F&O / MCX lot comes
   from the script master (the mismatch is in the case record, `lot_size_mismatch`); a master row
@@ -524,7 +539,9 @@ refusal is an environment limit of that case only; prices use the contract's tic
 - **GTT family:** on UAT new GTT writes run at any hour, whatever
   `TRADESMART_LIVE_ORDER_OUTSIDE_HOURS` holds (a session that is not UAT refuses them outside
   market hours or with that variable set); the teardown cancels the run's pending GTTs whatever
-  the hours (a cancel only removes risk).
+  the hours (a cancel only removes risk). The fires cases (the GTT that fires at once and the
+  OCO `oco-fires-*` cases) skip on UAT outside NSE market hours (since 28 Nov 2026); the far
+  cases run at any hour.
 - **AMO family:** every AMO is cancelled before the session ends. Open AMOs after an interrupted
   session are listed as `CHECK THE ACCOUNT` in the terminal summary: cancel them before the next
   session's open (09:00 IST) or with the maintainers' cleanup tool (below). AMO LIMIT orders sit

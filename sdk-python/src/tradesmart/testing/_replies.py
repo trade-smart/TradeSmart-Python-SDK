@@ -248,6 +248,8 @@ def quote(
         "lut": _epoch(when),
         "uc": "",
         "lc": "",
+        "ulpp": "",
+        "llpp": "",
         "wk52_h": "",
         "wk52_l": "",
         "toi": "0",
@@ -744,7 +746,8 @@ def _snapshot(
         for key in _DEPTH_QTY:
             message.setdefault(key, "0")
         message.update({"cp": "0.00", "ltt": "", "ltq": "0", "tbq": "0", "tsq": "0"})
-        message.update({"lc": "0.00", "uc": "0.00", "52h": "0.00", "52l": "0.00"})
+        message.update({"lc": "0.00", "uc": "0.00", "ue": "0.00", "le": "0.00"})
+        message.update({"52h": "0.00", "52l": "0.00"})
     message.update({key: value for key, value in fields.items() if key not in ("tsym", "token")})
     message["t"] = kind
     return message

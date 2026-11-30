@@ -18,11 +18,14 @@ from typing import Any
 
 import pytest
 
+from tests.integration.test_mock_session_dry import SAT_11, SATURDAY, SWITCH
 from tests.integration.uat_family_rig import family_rig
+from tests.live_orders import mock_session, safety
 from tests.live_orders.uat_matrix import batch, cases_burst
 from tradesmart.testing import drills
 
 BURST, STRESS = cases_burst.BURST_CASES
+RATE_600 = {mock_session.RATE_ENV: "600 orders per minute in mock session 2026-11-14"}
 
 
 def test_the_burst_places_fifty_orders_paced_and_cancels_each_once(tmp_path: Path) -> None:
@@ -229,3 +232,124 @@ def test_the_stress_tier_runs_at_the_runs_cap_and_measures_fsync(
     record_property("ledger_fsync_ms_per_call", round(per_call_ms, 3))
     print(f"ledger fsync: {len(calls)} calls, {per_call_ms:.3f} ms per call")  # noqa: T201
     assert per_call_ms < 50.0
+
+
+# -- the mock-only order-rate switch (mock-session design §9 R1) ---------------------------------
+
+
+def test_a_600_run_that_meets_limit_200_records_it_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the switch's 600 the server may still hold 200 (14 Nov 2026: "Limit 200 for user"):
+    the refusal is an environment limit, neutral to the breaker, and the run goes on."""
+    with family_rig(tmp_path, order_rate=600, now=SAT_11) as rig:
+        _mock_600(rig, monkeypatch)
+        assert rig.session.order_rate == 600
+        assert rig.session.client.config.order_rate_limit_per_minute == 600
+        assert rig.run.pacer.per_minute == 540
+        count: list[int] = []
+
+        def tenth_over_the_minute(kwargs: dict[str, Any]) -> None:
+            count.append(1)
+            if len(count) == 10:
+                rig.broker.fail_next("PlaceOrder", drills.reject(RATE))
+
+        rig.market.on_place = tenth_over_the_minute
+        result = cases_burst.run_burst(rig.run, [BURST], clock=rig.session.clock)[BURST.id]
+        assert result.verdict == batch.ENV_LIMIT, result.reason
+        assert "environment limit (order rate)" in result.reason and RATE in result.reason
+        assert rig.session.guard.tripped("nse") is None  # neutral to the breaker
+        assert not rig.session.guard.stopped()
+        rig.market.on_place = None
+        later = cases_burst._case(20, cases_burst.FULL)  # the run goes on
+        after = cases_burst.run_burst(rig.run, [later], clock=rig.session.clock)[later.id]
+        assert after.verdict == batch.PASS, after.reason
+        assert "the SDK allows 600" in after.reason
+
+
+def test_the_stress_cap_follows_the_sessions_order_rate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with family_rig(tmp_path, order_rate=600, now=SAT_11) as rig:
+        _mock_600(rig, monkeypatch)
+        assert cases_burst.run_limits(rig.run) == ((10, 1.0), (600, 60.0))
+        assert cases_burst.run_pace(rig.run) == 540
+        # each order is a place and a cancel through the 9/s order pacer: 9 * 60 / 2 a minute
+        assert cases_burst.burst_pace(rig.run) == 270
+        note = cases_burst.matrix_pacer_note(cases_burst.run_pace(rig.run), 600)
+        assert "540/min" in note and "600/min" in note
+    with family_rig(tmp_path / "default") as rig:
+        assert cases_burst.run_limits(rig.run) == cases_burst.LIMITS == ((10, 1.0), (200, 60.0))
+        assert cases_burst.run_pace(rig.run) == cases_burst.RUN_PACE == 180
+        assert cases_burst.burst_pace(rig.run) == 180  # 6 * 60 / 2: today's pace, unchanged
+        assert cases_burst.matrix_pacer_note(180, 200) == cases_burst.MATRIX_PACER_NOTE
+
+
+ALGO_SECOND = "ALGO_CHK: More than 10 orders received in the previous second"
+
+
+def test_an_algo_chk_refusal_in_a_600_burst_is_an_environment_limit_with_the_pace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with family_rig(tmp_path, order_rate=600, now=SAT_11) as rig:
+        _mock_600(rig, monkeypatch)
+        count: list[int] = []
+
+        def tenth_over_the_second(kwargs: dict[str, Any]) -> None:
+            count.append(1)
+            if len(count) == 10:
+                rig.broker.fail_next("PlaceOrder", drills.reject(ALGO_SECOND))
+
+        rig.market.on_place = tenth_over_the_second
+        result = cases_burst.run_burst(rig.run, [BURST], clock=rig.session.clock)[BURST.id]
+        assert result.verdict == batch.ENV_LIMIT, result.reason
+        assert "environment limit (orders per second, paced at 9/s)" in result.reason
+        assert ALGO_SECOND in result.reason
+        assert len(rig.requests("PlaceOrder")) == 10  # no blind repetition
+        assert rig.session.guard.tripped("nse") is None  # neutral to the breaker
+
+
+def test_an_algo_chk_refusal_in_an_unswitched_burst_is_still_a_failure(tmp_path: Path) -> None:
+    with family_rig(tmp_path) as rig:
+        count: list[int] = []
+
+        def tenth_over_the_second(kwargs: dict[str, Any]) -> None:
+            count.append(1)
+            if len(count) == 10:
+                rig.broker.fail_next("PlaceOrder", drills.reject(ALGO_SECOND))
+
+        rig.market.on_place = tenth_over_the_second
+        result = cases_burst.run_burst(rig.run, [BURST], clock=rig.session.clock)[BURST.id]
+        assert result.verdict == batch.FAIL, result.reason  # the 6/s pacer should prevent it
+
+
+def test_the_stress_tier_at_600_runs_at_nine_a_second(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with family_rig(tmp_path, order_rate=600, now=SAT_11) as rig:
+        _mock_600(rig, monkeypatch)
+        assert rig.session.order_pacer.per_second == 9 and rig.run.pacer.per_second == 9
+        result = cases_burst.run_burst(rig.run, [STRESS], clock=rig.session.clock)[STRESS.id]
+        notes = result.record["notes"]
+        assert notes["placed"] == 650
+        starts = [s[0] for s in notes["stamps"]]
+        assert cases_burst.max_in_window(starts, 1.0) <= 9  # never above the order pacer
+        assert cases_burst.pacing_problems(notes["stamps"], cases_burst.run_limits(rig.run)) == []
+        assert notes["max_starts_per_minute"] >= 270  # the real pace: place + cancel at 9/s
+        assert notes["limiter_engaged"]["per_minute"] is True
+        assert result.verdict == batch.PASS, result.reason
+        assert "at the run's 270/min pace" in result.reason
+        assert "9/s" in notes["matrix_pacer"] and "600/min" in notes["matrix_pacer"]
+
+
+def _mock_600(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rig's session in mock mode on Saturday (the offline broker host plays production)
+    with the owner's rate switch at 600 (``test_mock_session_dry.make_mock`` plus the switch)."""
+    session = rig.session
+    monkeypatch.setattr(
+        mock_session, "PRODUCTION_HOST", safety._rest_host(session.client.config.base_url)
+    )
+    session.mock_date = SATURDAY
+    session.mock_environ = {**SWITCH, **RATE_600}
+    session.today = lambda: SATURDAY
+    assert session.mock is True and session.mock_refusal() is None

@@ -9,6 +9,10 @@ under test that failed during a write (``MatrixSession.sdk_stop``). After Ctrl-C
 that did not finish (``report`` ``None``), it lists every order, unknown tag and GTT of the run.
 ``None`` when the session ended clean. ``conftest.end_session`` shows it (with the open-AMO
 notice, ``cases_amo.open_amo_notice``) in the terminal summary.
+
+Two listings follow it, never a CHECK THE ACCOUNT: ``positions_notice`` (``POSITIONS LEFT``, the
+positions the run's fills left) and ``exit_legs_notice`` (``CO/BO EXIT LEGS``, the CO / BO legs
+still open after their ``exit_order``, with their status at the teardown).
 """
 
 from __future__ import annotations
@@ -103,6 +107,25 @@ def positions_notice(session: MatrixSession) -> str | None:
         f"{POSITIONS_NOTICE} (run {session.run_id}, positions of the group "
         f"{session.shared_dir.name}): {shown} - closed by hand or by the end-of-day square-off; "
         f"see {path}"
+    )
+
+
+EXIT_LEGS_NOTICE = "CO/BO EXIT LEGS"
+
+
+def exit_legs_notice(session: MatrixSession, report: CancelReport | None) -> str | None:
+    """The CO / BO legs of ours that were still open after their exit_order, each with its final
+    status at the teardown (``CancelReport.exit_legs``); ``None`` when there were none. A listing,
+    never a CHECK THE ACCOUNT (owner, 28 Nov 2026: record it and go on); a leg that filled after
+    its exit changed the position after the run counted it. Never a call."""
+    legs = report.exit_legs if report is not None else {}
+    if not legs:
+        return None
+    shown = ", ".join(f"{leg} {status}" for leg, status in sorted(legs.items()))
+    return (
+        f"{EXIT_LEGS_NOTICE} (run {session.run_id}): legs still open after their exit_order, "
+        f"status at the end: {shown} - a leg that filled after its exit changed the position "
+        "after the run counted it; check the positions"
     )
 
 

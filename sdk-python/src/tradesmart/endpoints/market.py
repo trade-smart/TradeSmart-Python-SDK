@@ -25,6 +25,7 @@ from tradesmart.models.base import (
     validate_request,
 )
 from tradesmart.models.market import (
+    MAX_OPTION_CHAIN_COUNT,
     TPS_INTERVALS,
     Candle,
     DailyCandle,
@@ -41,7 +42,7 @@ M = TypeVar("M", bound=TradeSmartModel)
 TimeInput = datetime | date | int
 """A timezone-aware ``datetime``, a ``date`` (00:00 IST that day) or epoch-seconds ``int``."""
 
-__all__ = ["TPS_INTERVALS", "TimeInput", "eod_symbol", "to_epoch"]
+__all__ = ["MAX_OPTION_CHAIN_COUNT", "TPS_INTERVALS", "TimeInput", "eod_symbol", "to_epoch"]
 
 
 def to_epoch(value: TimeInput) -> str:
@@ -125,6 +126,7 @@ GET_OPTION_CHAIN: EndpointSpec[list[OptionContract]] = EndpointSpec(
     parse=_parse_values(OptionContract, "GetOptionChain"),
     expect="object",
     allow_empty=True,
+    rate_group="option_chain",
 )
 
 

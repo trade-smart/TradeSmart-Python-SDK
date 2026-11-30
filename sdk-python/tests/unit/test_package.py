@@ -8,7 +8,7 @@ SDK_DIR = Path(__file__).resolve().parents[2]
 
 
 def test_version() -> None:
-    assert tradesmart.__version__ == "2.1.0"
+    assert tradesmart.__version__ == "2.2.0"
 
 
 def test_shipped_code_has_no_internal_references() -> None:

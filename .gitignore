@@ -19,6 +19,10 @@ coverage/
 *.tgz
 .npm/
 
+# Java (the Java SDK; sdk-java/.gitignore anchors the package's own entries, jars included)
+target/
+.m2/
+
 # Secrets / local config — never commit credentials
 .env
 .env.*

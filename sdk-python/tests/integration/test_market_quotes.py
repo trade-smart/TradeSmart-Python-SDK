@@ -25,6 +25,7 @@ def test_quote_symbol_token_and_decimal(client: TradeSmart) -> None:
     assert q.feed_time.tzinfo is not None
     assert q.wk52_h == Decimal("3538.00") and q.bp1 == Decimal("0.00") and q.sq1 == 7548
     assert q.uc == Decimal("2051.00") and q.lc == Decimal("1931.60")
+    assert q.ulpp == Decimal("20.65") and q.llpp == Decimal("0.05")
 
 
 @respx.mock
@@ -58,18 +59,20 @@ def test_search_empty_values(client: TradeSmart) -> None:
 @respx.mock
 def test_option_chain_follows_field_table(client: TradeSmart) -> None:
     route = respx.post(f"{BASE}/GetOptionChain").respond(200, json=fixture("option_chain_success"))
-    oc = client.option_chain(Exchange.NFO, "NIFTY", 24000, 200)
+    oc = client.option_chain(Exchange.NFO, "NIFTY", 24000, 50)
     assert json.loads(route.calls.last.request.content.decode()[6:]) == {
         "uid": "TEST123",
         "exch": "NFO",
         "tsym": "NIFTY",
         "strprc": "24000",
-        "cnt": "200",
+        "cnt": "50",
     }
     assert len(oc) == 4
     assert isinstance(oc[0].strike_price, Decimal) and oc[0].option_type == "CE"
-    with pytest.raises(RequestValidationError):
-        client.option_chain(Exchange.NFO, "NIFTY", 24000, 0)
+    for count in (0, 51):
+        with pytest.raises(RequestValidationError):
+            client.option_chain(Exchange.NFO, "NIFTY", 24000, count)
+    assert route.call_count == 1
 
 
 @respx.mock

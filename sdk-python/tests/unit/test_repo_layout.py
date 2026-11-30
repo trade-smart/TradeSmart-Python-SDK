@@ -10,12 +10,16 @@ import pytest
 
 from tests._public_tree import (
     OPEN_ITEM_TABLE,
+    PROFILE_REPO_URL,
+    PROFILE_ROOT_FOLDER,
     defined_open_items,
+    heading_anchors,
     internal_references,
     is_exempt,
     is_exported,
     is_internal_only_test,
     is_public,
+    markdown_links,
     names_internal_material,
     normalise,
     open_item_ids,
@@ -112,54 +116,13 @@ def test_shared_docs_are_language_neutral() -> None:
 
 # --- public markdown links ----------------------------------------------------------------------
 
-REPO_URL = "https://github.com/trade-smart/TradeSmart-Python-SDK"
-_FENCE = re.compile(r"^\s*(```|~~~)")
-_INLINE_LINK = re.compile(
-    r"!?\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'(][^)]*[\"')])?\s*\)"
-)
-_REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$")
-_HREF = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""")
-_CODE_SPAN = re.compile(r"(`+).+?\1")
-_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
-
-
-def _prose_lines(text: str) -> list[str]:
-    """Lines outside fenced code blocks, with inline code spans blanked out."""
-    out, fenced = [], False
-    for line in text.splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        if not fenced:
-            out.append(_CODE_SPAN.sub("", line))
-    return out
-
-
-def _links(text: str) -> list[str]:
-    found: list[str] = []
-    for line in _prose_lines(text):
-        found += _INLINE_LINK.findall(line) + _HREF.findall(line)
-        ref = _REF_DEF.match(line)
-        if ref:
-            found.append(ref.group(1))
-    return found
+REPO_URL = PROFILE_REPO_URL["python"]
+_links = markdown_links
 
 
 def _anchors(path: Path) -> set[str]:
     """GitHub heading slugs of a markdown file (duplicates get ``-1``, ``-2``)."""
-    seen: dict[str, int] = {}
-    slugs = set()
-    text = path.read_text(encoding="utf-8")
-    for line in text.splitlines():
-        match = _HEADING.match(line)
-        if not match:
-            continue
-        title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", match.group(1))
-        slug = re.sub(r"[^\w\- ]", "", title.lower().replace("`", "")).replace(" ", "-")
-        count = seen.get(slug, 0)
-        seen[slug] = count + 1
-        slugs.add(slug if count == 0 else f"{slug}-{count}")
-    return slugs
+    return heading_anchors(path.read_text(encoding="utf-8"))
 
 
 def _resolve(source: Path, link: str) -> str | None:
@@ -198,8 +161,13 @@ def _resolve(source: Path, link: str) -> str | None:
 
 
 def test_every_public_markdown_link_resolves() -> None:
+    # A profile's root folder holds pages written for the root of that language's repository: their
+    # links resolve only there, so the export checks them in each profile's own tree instead.
+    placed_elsewhere = tuple(f for f in PROFILE_ROOT_FOLDER.values() if f)
     problems = []
     for doc in (p for p in public_files() if p.suffix == ".md"):
+        if doc.relative_to(REPO_DIR).as_posix().startswith(placed_elsewhere):
+            continue
         for link in _links(doc.read_text(encoding="utf-8")):
             issue = _resolve(doc, link)
             if issue:
@@ -352,6 +320,9 @@ def test_is_public_rules() -> None:
         ".tox/py/x",
         ".idea/a.xml",
         "sdk-python/htmlcov/index.html",
+        "sdk-java/target/classes/a.class",  # Maven build output
+        "sdk-java/Target/surefire-reports/a.txt",
+        "target/x.txt",
     ]
     assert [p for p in public if not is_public(p)] == []
     assert [p for p in private if is_public(p)] == []
@@ -418,7 +389,7 @@ def test_public_open_item_ids_are_defined_in_the_behaviour_contract() -> None:
 def test_open_item_scan_catches_undefined_ids() -> None:
     """Negative control, including the file types beyond markdown and Python."""
     defined = {"F1"}
-    for rel in ("a.md", "a.sh", "a.json", "Dockerfile", "scripts/run.ps1"):
+    for rel in ("a.md", "a.sh", "a.json", "Dockerfile", "scripts/run.ps1", "A.java", "pom.xml"):
         assert undefined_open_items(rel, "see F99 and F1", defined) == [f"{rel}: F99"]
     assert undefined_open_items("a.md", "see F100", defined) == ["a.md: F100"]
     assert undefined_open_items("a.md", "see F1 and AF2", defined) == []
@@ -459,6 +430,19 @@ def test_javascript_sdk_and_workflow_are_left_out_of_the_python_export() -> None
     assert is_exported("specifications/sdk-behaviour.md")
     for rel in ("python-ci.yml", "release.yml", "install-check.yml"):
         assert is_exported(f".github/workflows/{rel}", "python"), rel
+
+
+def test_java_sdk_and_workflow_are_left_out_of_the_python_export() -> None:
+    for rel in (
+        "sdk-java/pom.xml",
+        "sdk-java/src/main/java/module-info.java",
+        "SDK-Java/README.md",
+        "sdk-java\\docs\\orders.md",
+        "sdk-java/repo-root/SECURITY.md",
+        ".github/workflows/java-ci.yml",
+        ".github/workflows/java-release.yml",
+    ):
+        assert not is_exported(rel, "python"), rel
 
 
 def test_normalise_rules() -> None:
@@ -631,9 +615,10 @@ def test_public_commits_carry_only_the_tradesmart_author() -> None:
         assert "Co-Authored-By: Claude" in rules and "every GitHub repository" in rules
 
 
-def test_the_root_contributing_names_no_repository_that_does_not_exist_yet() -> None:
-    """The JavaScript repository is not created yet: the root guide (exported to the Python
-    repository) points to it without naming one, until the owner creates it."""
+def test_the_root_contributing_links_the_other_language_repositories() -> None:
+    """The root guide (exported to the Python repository) links only the language repositories
+    that exist: JavaScript (public since 2026-11-18) and Java (public since 2026-11-29)."""
     text = (REPO_DIR / "CONTRIBUTING.md").read_text(encoding="utf-8")
-    assert "TradeSmart-JavaScript-SDK" not in text
-    assert "JavaScript SDK lives in its own repository (to be announced)" in text
+    assert "https://github.com/trade-smart/TradeSmart-JavaScript-SDK" in text
+    assert "https://github.com/trade-smart/TradeSmart-Java-SDK" in text
+    assert "to be announced" not in text

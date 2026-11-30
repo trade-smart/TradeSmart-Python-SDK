@@ -396,19 +396,20 @@ def test_a_resume_resolves_again_the_roles_without_a_last_price(tmp_path: Path) 
     saved.contracts["nse-t"] = _contract(role="nse-t", tradingsymbol="YESBANK-EQ", token="11915")
     del saved.unavailable["nse-t"]
     saved.unavailable["mcx-gold-f"] = Unavailable(contracts.NOT_IN_MASTER, "not listed")
-    rows = {"NSE": [{"Exchange": "NSE", "Token": "1660", "LotSize": "1", "TradingSymbol": "ITC-EQ",
-                     "TickSize": "0.05", "Instrument": "EQ", "Symbol": "ITC"}]}  # fmt: skip
-    quotes = {"1660": Quote.model_validate({"stat": "Ok", "lp": "401.00", "ti": "0.05", "ls": "1"})}
+    rows = {"NSE": [{"Exchange": "NSE", "Token": "2885", "LotSize": "1",
+                     "TradingSymbol": "RELIANCE-EQ",
+                     "TickSize": "0.05", "Instrument": "EQ", "Symbol": "RELIANCE"}]}  # fmt: skip
+    quotes = {"2885": Quote.model_validate({"stat": "Ok", "lp": "401.00", "ti": "0.05", "ls": "1"})}
     market = Market(rows, quotes)
     fresh = batch.refresh_unavailable(market, saved, TODAY, run_dir=tmp_path)
     itc = fresh.get("nse-b")
-    assert itc is not None and itc.tradingsymbol == "ITC-EQ"
+    assert itc is not None and itc.tradingsymbol == "RELIANCE-EQ"
     assert "nse-b" not in fresh.unavailable
     assert fresh.get("nse-t") == saved.get("nse-t")  # a resolved role is kept as it was
     assert fresh.unavailable["mcx-gold-f"].kind == contracts.NOT_IN_MASTER  # not price-related
     assert ("quote", "11915") not in market.calls  # never re-quoted
     written = json.loads((tmp_path / contracts.CONTRACTS_FILE).read_text(encoding="utf-8"))
-    assert written["contracts"]["nse-b"]["tradingsymbol"] == "ITC-EQ"
+    assert written["contracts"]["nse-b"]["tradingsymbol"] == "RELIANCE-EQ"
 
 
 def test_a_resume_with_nothing_price_related_makes_no_call(tmp_path: Path) -> None:
@@ -420,8 +421,9 @@ def test_a_resume_with_nothing_price_related_makes_no_call(tmp_path: Path) -> No
 
 def test_a_role_still_without_a_last_price_stays_unavailable(tmp_path: Path) -> None:
     saved = _all_unavailable()
-    rows = {"NSE": [{"Exchange": "NSE", "Token": "1660", "LotSize": "1", "TradingSymbol": "ITC-EQ",
-                     "TickSize": "0.05", "Instrument": "EQ", "Symbol": "ITC"}]}  # fmt: skip
+    rows = {"NSE": [{"Exchange": "NSE", "Token": "2885", "LotSize": "1",
+                     "TradingSymbol": "RELIANCE-EQ",
+                     "TickSize": "0.05", "Instrument": "EQ", "Symbol": "RELIANCE"}]}  # fmt: skip
     fresh = batch.refresh_unavailable(Market(rows, {}), saved, TODAY, run_dir=tmp_path)
     assert fresh.unavailable["nse-b"].kind == contracts.NO_LAST_PRICE
     assert fresh.get("nse-b") is None

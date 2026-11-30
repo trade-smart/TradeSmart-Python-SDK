@@ -81,6 +81,7 @@ EXAMPLES = [
     "sliced_order.py",
     "gtt_alert.py",
     "oco_exit.py",
+    "live_option_chain.py",
 ]
 SAFETY_FLAG = "--i-understand-this-places-a-real-order"
 _SECRET_ATTRS = {"access_token", "susertoken", "refresh_token", "get_secret_value"}

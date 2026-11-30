@@ -1,0 +1,260 @@
+{
+  "description": "Live option chain window selection and the auto-recentre distance rule (sdk-behaviour.md 9.9). strikes and prices are decimal strings, compared as decimal numbers; strikes may be unsorted and repeated (a CE and a PE per strike): the listed strikes are their distinct values, ascending. cases: the pivot is the listed strike nearest to centre (equally near: the lower one); expect is the count listed strikes at or below the pivot (pivot included) and the count listed strikes above it, fewer at the edges, ascending. recenter_cases: centre is the current pivot (a listed strike); the target is the listed strike nearest to underlying (equally near: the lower one); expect_recenter is true when the target is at least 2 listed strikes from centre, and expect_centre is then the target, else null. Listed strikes are counted in listed steps, not price steps. The one-automatic-recentre-per-5-seconds rule is time-based and not in this file.",
+  "cases": [
+    {
+      "name": "centre_on_strike",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "count": 2,
+      "expect": ["140", "150", "160", "170"]
+    },
+    {
+      "name": "centre_between_tie_low",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "155",
+      "count": 2,
+      "expect": ["140", "150", "160", "170"]
+    },
+    {
+      "name": "centre_between_nearest_above",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "155.01",
+      "count": 2,
+      "expect": ["150", "160", "170", "180"]
+    },
+    {
+      "name": "centre_between_nearest_below",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "154.99",
+      "count": 2,
+      "expect": ["140", "150", "160", "170"]
+    },
+    {
+      "name": "count_one",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "count": 1,
+      "expect": ["150", "160"]
+    },
+    {
+      "name": "edge_low",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "100",
+      "count": 3,
+      "expect": ["100", "110", "120", "130"]
+    },
+    {
+      "name": "edge_high",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "200",
+      "count": 3,
+      "expect": ["180", "190", "200"]
+    },
+    {
+      "name": "near_edge_high_one_above",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "190",
+      "count": 3,
+      "expect": ["170", "180", "190", "200"]
+    },
+    {
+      "name": "centre_below_listed_range",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "40",
+      "count": 2,
+      "expect": ["100", "110", "120"]
+    },
+    {
+      "name": "centre_above_listed_range",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "1000",
+      "count": 2,
+      "expect": ["190", "200"]
+    },
+    {
+      "name": "gaps",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "130",
+      "count": 1,
+      "expect": ["130", "160"]
+    },
+    {
+      "name": "gaps_count_two_counts_listed_steps",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "130",
+      "count": 2,
+      "expect": ["110", "130", "160", "200"]
+    },
+    {
+      "name": "gaps_tie_takes_lower",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "145",
+      "count": 1,
+      "expect": ["130", "160"]
+    },
+    {
+      "name": "gaps_nearest_across_wide_gap",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "181",
+      "count": 1,
+      "expect": ["200"]
+    },
+    {
+      "name": "count_exceeds_list",
+      "strikes": ["100", "110", "120", "130", "140"],
+      "centre": "120",
+      "count": 50,
+      "expect": ["100", "110", "120", "130", "140"]
+    },
+    {
+      "name": "single_listed_strike",
+      "strikes": ["24000"],
+      "centre": "23000",
+      "count": 25,
+      "expect": ["24000"]
+    },
+    {
+      "name": "unsorted_with_duplicates",
+      "strikes": ["120", "100", "110", "120", "100", "130", "110", "130"],
+      "centre": "110",
+      "count": 1,
+      "expect": ["110", "120"]
+    },
+    {
+      "name": "decimal_strikes",
+      "strikes": ["82.25", "82.5", "82.75", "83", "83.25"],
+      "centre": "82.6",
+      "count": 1,
+      "expect": ["82.5", "82.75"]
+    },
+    {
+      "name": "trailing_zeros_are_the_same_strike",
+      "strikes": ["24000.00", "24050", "24100.0", "24150"],
+      "centre": "24100",
+      "count": 1,
+      "expect": ["24100", "24150"]
+    }
+  ],
+  "recenter_cases": [
+    {
+      "name": "no_drift",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "151",
+      "expect_recenter": false,
+      "expect_centre": null
+    },
+    {
+      "name": "drift_one_listed_strike_up",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "162",
+      "expect_recenter": false,
+      "expect_centre": null
+    },
+    {
+      "name": "drift_one_listed_strike_down",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "138",
+      "expect_recenter": false,
+      "expect_centre": null
+    },
+    {
+      "name": "tie_between_one_and_two_up_takes_lower",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "165",
+      "expect_recenter": false,
+      "expect_centre": null
+    },
+    {
+      "name": "drift_two_listed_strikes_up",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "165.01",
+      "expect_recenter": true,
+      "expect_centre": "170"
+    },
+    {
+      "name": "drift_two_listed_strikes_down",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "131",
+      "expect_recenter": true,
+      "expect_centre": "130"
+    },
+    {
+      "name": "tie_between_two_and_one_down_takes_lower",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "135",
+      "expect_recenter": true,
+      "expect_centre": "130"
+    },
+    {
+      "name": "drift_many_strikes_up",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "187",
+      "expect_recenter": true,
+      "expect_centre": "190"
+    },
+    {
+      "name": "underlying_beyond_listed_range",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "150",
+      "underlying": "1000",
+      "expect_recenter": true,
+      "expect_centre": "200"
+    },
+    {
+      "name": "already_at_top_edge",
+      "strikes": ["100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200"],
+      "centre": "200",
+      "underlying": "1000",
+      "expect_recenter": false,
+      "expect_centre": null
+    },
+    {
+      "name": "gap_large_price_move_is_one_listed_strike",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "130",
+      "underlying": "175",
+      "expect_recenter": false,
+      "expect_centre": null
+    },
+    {
+      "name": "gap_two_listed_strikes_up",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "130",
+      "underlying": "190",
+      "expect_recenter": true,
+      "expect_centre": "200"
+    },
+    {
+      "name": "gap_small_price_move_is_two_listed_strikes_down",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "130",
+      "underlying": "104",
+      "expect_recenter": true,
+      "expect_centre": "100"
+    },
+    {
+      "name": "gap_tie_takes_lower_two_listed_strikes_down",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "130",
+      "underlying": "105",
+      "expect_recenter": true,
+      "expect_centre": "100"
+    },
+    {
+      "name": "gap_one_listed_strike_down",
+      "strikes": ["100", "110", "130", "160", "200"],
+      "centre": "130",
+      "underlying": "112",
+      "expect_recenter": false,
+      "expect_centre": null
+    }
+  ]
+}

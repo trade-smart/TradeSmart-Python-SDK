@@ -4471,6 +4471,28 @@
           "default": null
         },
         {
+          "name": "ulpp",
+          "wire": "ulpp",
+          "type": "Price",
+          "required": false,
+          "lenient": false,
+          "protected": false,
+          "secret": false,
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "llpp",
+          "wire": "llpp",
+          "type": "Price",
+          "required": false,
+          "lenient": false,
+          "protected": false,
+          "secret": false,
+          "nullable": true,
+          "default": null
+        },
+        {
           "name": "wk52_h",
           "wire": "wk52_h",
           "type": "Price",
@@ -7363,6 +7385,28 @@
           "default": null
         },
         {
+          "name": "ue",
+          "wire": "ue",
+          "type": "StreamPrice",
+          "required": false,
+          "lenient": false,
+          "protected": false,
+          "secret": false,
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "le",
+          "wire": "le",
+          "type": "StreamPrice",
+          "required": false,
+          "lenient": false,
+          "protected": false,
+          "secret": false,
+          "nullable": true,
+          "default": null
+        },
+        {
           "name": "high_52w",
           "wire": "52h",
           "type": "StreamPrice",
@@ -8015,6 +8059,28 @@
         {
           "name": "uc",
           "wire": "uc",
+          "type": "StreamPrice",
+          "required": false,
+          "lenient": false,
+          "protected": false,
+          "secret": false,
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "ue",
+          "wire": "ue",
+          "type": "StreamPrice",
+          "required": false,
+          "lenient": false,
+          "protected": false,
+          "secret": false,
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "le",
+          "wire": "le",
           "type": "StreamPrice",
           "required": false,
           "lenient": false,
@@ -9100,6 +9166,30 @@
           "name": "close",
           "type": "Decimal",
           "nullable": true
+        },
+        {
+          "name": "bid",
+          "type": "Decimal",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "ask",
+          "type": "Decimal",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "previous_open_interest",
+          "type": "Decimal",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "updated_at",
+          "type": "datetime",
+          "nullable": true,
+          "default": null
         }
       ],
       "methods": []

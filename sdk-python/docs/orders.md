@@ -93,6 +93,16 @@ types for a modification; a `MARKET` / `SL-M` modification (with `price=None`) i
 server, which decides. Optional: `trigger_price`, `validity`, `tag`, `book_loss_price`,
 `book_profit_price`, `trail_price` and `algo_id` (see [Algo ID](#algo-id)).
 
+**A modify that returns is not a changed order.** `modify_order()` returns once TradeSmart
+acknowledges the request (`stat: Ok`); the reply does not say whether the order changed. On the
+production server a modify can be acknowledged and leave the order exactly as it was, with no
+refusal in its order history (seen twice on 28 Nov 2026, a futures and an options order; one new
+price was at the circuit limit); a modify can also be applied only in part (on UAT a change from
+`LIMIT` to `SL-LMT` kept the type and stored the trigger). Confirm the change before relying on it:
+compare each field you changed with the order's row in `orders()` (one row per order) or with the
+order's update on the stream (`stream.subscribe_orders()`); `order_history(order_id)` may show no
+new entry, even when part of the change was applied.
+
 ### Cancel and exit
 
 *Illustrative — cancels a real order:*

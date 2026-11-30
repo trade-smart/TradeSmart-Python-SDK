@@ -15,7 +15,7 @@ typed phrase, the host) is re-checked before each place and modify by the wrappe
 cases ``mock_cleanup`` cancels only the run's own OCOs and the orders they placed and confirms
 them gone / final, else CHECK THE ACCOUNT; GTT and AMO never run in a mock session.
 
-- ``FAR_BUY`` (smoke): NSE ``ITC-EQ`` (role ``nse-b``), a CNC BUY OCO of 1 share, stop-loss
+- ``FAR_BUY`` (smoke): NSE ``RELIANCE-EQ`` (role ``nse-b``), a CNC BUY OCO of 1 share, stop-loss
   trigger 1.10 x and target trigger 0.90 x a fresh last price (tick-rounded), LIMIT legs priced
   far below the market with distinct prices. Read back from ``pending_gtts()`` (``is_oco``,
   stop-loss / target triggers and sides, legs), the stop-loss modified once to 1.15 x, read back,
@@ -24,7 +24,7 @@ them gone / final, else CHECK THE ACCOUNT; GTT and AMO never run in a mock sessi
   ACCOUNT. Then one ``modify_oco`` on the cancelled id, which must be ``OrderRejectedError``
   (``Invalid Oi``); recorded.
 - ``FAR_SELL`` (full): the mirror (stop-loss 0.90 x, target 1.10 x, modified to 0.85 x, SELL
-  legs priced far above). The account normally holds no ITC: an RMS refusal at placement is
+  legs priced far above). The account normally holds no RELIANCE: an RMS refusal at placement is
   RECORD (neutral to the breaker), as every CNC SELL without holdings.
 - ``FAR_SL_LMT`` (full): as ``FAR_BUY`` with the stop-loss leg ``SL-LMT`` and its own ``trgprc``.
 - ``FIRES_BUY`` (full): a CNC BUY OCO whose target trigger is already crossed (target 1.02 x,
@@ -83,6 +83,7 @@ from tests.live_orders.uat_matrix.calls import ACKNOWLEDGED, RESOLVED, OcoOutcom
 from tests.live_orders.uat_matrix.cases import FULL, REST, SMOKE, Case
 from tests.live_orders.uat_matrix.cases_gtt import (
     TRIGGER_WAIT_SECONDS,
+    AlertCleanup,
     _cancel_fired_order,
     _confirm_final,
     _finish,
@@ -91,6 +92,7 @@ from tests.live_orders.uat_matrix.cases_gtt import (
     _order_row,
     _snapshot,
     _Work,
+    alert_mock_cleanup,
 )
 from tests.live_orders.uat_matrix.guard import MaxOpenReached, StopRun
 from tests.live_orders.uat_matrix.ledger import NOT_SENT, REJECTED, check_open_orders, read_book
@@ -101,7 +103,7 @@ from tradesmart.models.gtt import Gtt
 from tradesmart.models.orders import Order
 
 FAMILY = "oco"
-ROLE = "nse-b"  # NSE ITC-EQ
+ROLE = "nse-b"  # NSE RELIANCE-EQ
 STOP_FACTOR = Decimal("1.10")  # BUY: the stop-loss trigger; a SELL mirrors it (2 - factor)
 TARGET_FACTOR = Decimal("0.90")
 FIRES_TARGET_FACTOR = Decimal("1.02")  # BUY: the fires target, already crossed (SELL: 0.98)
@@ -198,7 +200,7 @@ def _refusal(work: _Work) -> str | None:
         return f"circuit breaker tripped for {case.segment}: {tripped}"
     contract = work.run.contracts.get(ROLE)
     if contract is None:
-        return f"role {ROLE} (NSE ITC-EQ) is not available in this run"
+        return f"role {ROLE} (NSE RELIANCE-EQ) is not available in this run"
     return batch.ceiling_refusal(work.run, contract)  # a fired order may fill on UAT
 
 
@@ -704,6 +706,9 @@ def _run_fired(run: MatrixRun, case: Case, *, slots: bool) -> CaseResult:
     work = _Work(run, case)
     if run.session.mock:  # E5: whatever the OCO switch, before any read, spend or send
         return _finish(work, SKIP, MOCK_NO_FIRE)
+    closed = family.fires_hours_refusal(run.now(), uat=run.session.uat)
+    if closed is not None:
+        return _finish(work, SKIP, closed)
     refusal = _refusal(work)
     if refusal is not None:
         return _finish(work, SKIP, refusal)
@@ -996,77 +1001,25 @@ def _did_not_fire(work: _Work, placed: OcoOutcome, plan: _Plan, alert_id: str) -
 # -- the mock-session clean-up (owner decision E4) ------------------------------------------------
 
 
+OCO_CLEANUP = AlertCleanup(
+    case=MOCK_CLEANUP,
+    label="OCO",
+    one="an OCO",
+    cancelled_key="ocos_cancelled",
+    placed_tags=lambda ledger: ledger.oco_tags(),
+    order_alerts=lambda ledger: {a for a in ledger.alerts() if ledger.alert_is_oco(a)},
+)
+
+
 def mock_cleanup(run: MatrixRun) -> CaseResult:
-    """E4, in a mock session only, after the OCO cases: cancel the OCOs this run placed
-    (``calls.cancel_our_gtts``: ours by the ledger's alert ids and the run's tags, once each;
-    never a GTT call, never another alert) and the orders those OCOs placed (ours by
-    ``add_ord_id`` and the ledger, once each), then read the pending list and the order book
-    again and confirm each OCO gone and each order final. Anything unconfirmed is CHECK THE
-    ACCOUNT (the segment's breaker trips); nothing else in the account is ever touched. The
-    session teardown repeats it for the whole run. After Ctrl-C nothing is sent (CHECK THE
-    ACCOUNT: the cleanup tool); outside a mock session, or when the run placed no OCO, nothing
-    is read or sent (a skip). One record, ``MOCK_CLEANUP``."""
-    work = _Work(run, MOCK_CLEANUP)
-    session = run.session
-    if not session.mock:
-        return _finish(work, SKIP, "not a mock session: the session teardown cleans up")
-    if not session.ledger.oco_tags():
-        return _finish(work, SKIP, "the run placed no OCO: nothing to clean up")
-    if session.interrupted:
-        what = "interrupted (Ctrl-C): nothing cancelled; run the cleanup tool for the run's OCOs"
-        return _cleanup_check(work, [what])
-    gtts = calls.cancel_our_gtts(session)
-    work.notes["ocos_cancelled"] = gtts.cancelled
-    work.notes["alerts_untouched"] = len(gtts.untouched)  # not the run's: never touched
-    problems: list[str] = []
-    if gtts.unreadable:
-        problems.append("pending_gtts() could not be read: the run's OCOs are not confirmed gone")
-    unconfirmed = sorted(set(gtts.left) | set(gtts.flagged))
-    if unconfirmed:
-        problems.append(f"OCO(s) {', '.join(unconfirmed)} of the run not confirmed gone")
-    problems += _clean_oco_orders(work)
-    if problems:
-        return _cleanup_check(work, problems)
-    return _finish(
-        work,
-        PASS,
-        f"cancelled {len(gtts.cancelled)} OCO(s) and {len(work.order_ids)} order(s) of the run "
-        "and confirmed them gone / final; nothing else touched",
-    )
-
-
-def _clean_oco_orders(work: _Work) -> list[str]:
-    """Cancel once each open order an OCO of the run placed and confirm it final; the problems
-    (CHECK THE ACCOUNT) as text."""
-    session = work.run.session
-    ledger = session.ledger
-    alert_ids = {a for a in ledger.alerts() if ledger.alert_is_oco(a)}
-    if not alert_ids:
-        return []
-    book = read_book(session.client, sleep=session.sleep)
-    if book is None:
-        return ["orders() could not be read: the orders of the run's OCOs are not confirmed"]
-    problems: list[str] = []
-    for row in book:
-        if not _of_our_gtt(work, row, alert_ids):
-            continue  # not placed by an OCO of the run: never touched
-        _cancel_fired_order(work, row)
-        order_id = (row.order_id or "").strip()
-        if order_id not in work.order_ids:
-            problems.append(f"order {order_id} of an OCO of the run could not be adopted")
-    refused = work.notes.get("order_cancel_refused")
-    if refused:
-        problems.append(f"a cancel was refused: {refused}")
-    for order_id in work.order_ids:
-        if _confirm_final(work, order_id) is None:
-            problems.append(f"order {order_id} of an OCO of the run is not final")
-    return problems
-
-
-def _cleanup_check(work: _Work, problems: list[str]) -> CaseResult:
-    what = "; ".join(problems)
-    work.run.session.guard.note_check_the_account(work.case.segment, what)
-    return _finish(work, CHECK, f"{CHECK_THE_ACCOUNT}: {what}")
+    """E4, in a mock session only, after the OCO cases: ``cases_gtt.alert_mock_cleanup`` of the
+    run's OCOs (``OCO_CLEANUP``): cancel the OCOs this run placed (``calls.cancel_our_gtts``:
+    ours only, once each; never a GTT call, never another alert) and the orders those OCOs
+    placed, then confirm each OCO gone and each order final. Anything unconfirmed (an OCO still
+    listed, one of the run with an unknown outcome, an unreadable list, an order not final) is
+    CHECK THE ACCOUNT; nothing else in the account is ever touched. After Ctrl-C nothing is sent;
+    outside a mock session, or when the run placed no OCO, nothing is read or sent (a skip)."""
+    return alert_mock_cleanup(run, OCO_CLEANUP)
 
 
 def run_case(run: MatrixRun, case: Case) -> CaseResult:

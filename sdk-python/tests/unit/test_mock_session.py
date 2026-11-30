@@ -703,3 +703,551 @@ def test_mock_oco_outside_mock_mode_is_refused(tmp_path: Path) -> None:
             uat=True,
             mock_oco=True,
         )
+
+
+# -- the owner's order-rate switch (design §9 R1, 2026-11-28) -----------------------------------
+
+RATE = "TRADESMART_LIVE_MOCK_ORDER_RATE"
+RATE_600 = {RATE: "600 orders per minute in mock session 2026-11-14"}
+
+
+def test_the_rate_switch_reads_the_exact_phrase_of_today() -> None:
+    assert mock_session.RATE_ENV == RATE
+    assert mock_session.rate_switch(RATE_600, SATURDAY) == 600
+    assert mock_session.rate_switch({RATE: "10 orders per minute in mock session 2026-11-14"},
+                                    SATURDAY) == 10  # fmt: skip
+    assert mock_session.rate_switch({}, SATURDAY) is None  # unset: no switch
+    assert mock_session.DEFAULT_ORDER_RATE == ClientConfig().order_rate_limit_per_minute == 200
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("0 orders per minute in mock session 2026-11-14", id="zero"),
+        pytest.param("1 orders per minute in mock session 2026-11-14", id="one"),
+        pytest.param("9 orders per minute in mock session 2026-11-14", id="nine"),
+        pytest.param("601 orders per minute in mock session 2026-11-14", id="601"),
+        pytest.param("1000 orders per minute in mock session 2026-11-14", id="1000"),
+        pytest.param("600.0 orders per minute in mock session 2026-11-14", id="decimal"),
+        pytest.param("0600 orders per minute in mock session 2026-11-14", id="leading-zero"),
+        pytest.param("+600 orders per minute in mock session 2026-11-14", id="sign"),
+        pytest.param("-5 orders per minute in mock session 2026-11-14", id="negative"),
+        pytest.param("600 orders per minute in mock session 2026-11-13", id="yesterday"),
+        pytest.param("600 orders per minute in mock session 2026-11-15", id="tomorrow"),
+        pytest.param(" 600 orders per minute in mock session 2026-11-14", id="leading-space"),
+        pytest.param("600 orders per minute in mock session 2026-11-14 ", id="trailing-space"),
+        pytest.param("600 orders per minute in mock session 2026-11-14\n", id="newline"),
+        pytest.param("600  orders per minute in mock session 2026-11-14", id="double-space"),
+        pytest.param("600 Orders per minute in mock session 2026-11-14", id="letter-case"),
+        pytest.param(
+            "٦٠٠ orders per minute in mock session 2026-11-14", id="non-ascii-digits"
+        ),  # fmt: skip
+        pytest.param("600", id="number-alone"),
+        pytest.param("", id="blank"),
+    ],
+)
+def test_rate_switch_bounds(value: str) -> None:
+    """0, 601, ``600.0``, another day's date or any other text: no rate, and a refusal that
+    names the variable (in mock mode too) before any API call."""
+    environ = {**MOCK_ENV, RATE: value}
+    assert mock_session.rate_switch(environ, SATURDAY) is None
+    reason = mock_session.rate_refusal(environ, SATURDAY, mock=True)
+    assert reason is not None and RATE in reason and "10 to 600" in reason
+    reason = gate.gate_refusal(environ, PRODUCTION_URL, gate.SMOKE, today=SATURDAY)
+    assert reason is not None and RATE in reason
+
+
+@pytest.mark.parametrize(
+    ("env", "url"),
+    [
+        pytest.param({**UAT_ENV, **RATE_600}, UAT_URL, id="uat"),
+        pytest.param({**MATRIX_ENV, **RATE_600}, UAT_URL, id="uat-matrix"),
+        pytest.param(
+            {k: v for k, v in {**MOCK_ENV, **RATE_600}.items() if k not in SWITCH},
+            PRODUCTION_URL,
+            id="production-without-the-mock-switch",
+        ),
+    ],
+)
+def test_rate_switch_refused_outside_mock(tmp_path: Path, env: dict[str, str], url: str) -> None:
+    assert mock_session.rate_refusal(env, SATURDAY, mock=False) is not None
+    reason = gate.gate_refusal(env, url, gate.SMOKE, today=SATURDAY)
+    assert reason is not None and RATE in reason and "mock session" in reason
+    client = MatrixClient(base_url=url)
+    with pytest.raises(Refusal, match=RATE):
+        _session(client, tmp_path, env, now=datetime(2026, 11, 14, 10, 0, tzinfo=IST))
+    assert client.calls == [] and list(tmp_path.iterdir()) == []  # before any API call
+
+
+GTT_ENV = "TRADESMART_LIVE_MOCK_GTT"
+AMO_ENV = "TRADESMART_LIVE_MOCK_AMO"
+GTT_ON = {GTT_ENV: "gtt in mock session 2026-11-14"}
+AMO_ON = {AMO_ENV: "amo in mock session 2026-11-14"}
+
+
+def _refused_rate_with(tmp_path: Path, extra: dict[str, str], name: str) -> None:
+    environ = {**MOCK_ENV, **RATE_600, **extra}
+    reason = gate.gate_refusal(environ, PRODUCTION_URL, gate.SMOKE, today=SATURDAY)
+    assert reason is not None
+    assert RATE in reason and name in reason and "separate mock runs" in reason
+    client = MatrixClient(base_url=PRODUCTION_URL)
+    client.config = ClientConfig(base_url=PRODUCTION_URL, order_rate_limit_per_minute=600)
+    with pytest.raises(Refusal, match=name):
+        _session(client, tmp_path, environ)
+    assert client.calls == [] and list(tmp_path.iterdir()) == []  # before any API call
+
+
+@pytest.mark.parametrize("value", [GTT_ON[GTT_ENV], "", "anything"])
+def test_rate_switch_never_with_gtt_switch(tmp_path: Path, value: str) -> None:
+    """Design §9 R2: any value of the GTT variable counts as set."""
+    _refused_rate_with(tmp_path, {GTT_ENV: value}, GTT_ENV)
+
+
+@pytest.mark.parametrize("value", [AMO_ON[AMO_ENV], "", "anything"])
+def test_rate_switch_never_with_amo_switch(tmp_path: Path, value: str) -> None:
+    _refused_rate_with(tmp_path, {AMO_ENV: value}, AMO_ENV)
+
+
+def test_rate_switch_with_the_oco_switch_is_still_allowed() -> None:
+    environ = {**MOCK_ENV, **RATE_600, **OCO_ON}
+    assert gate.gate_refusal(environ, PRODUCTION_URL, gate.SMOKE, today=SATURDAY) is None
+
+
+def test_gtt_and_amo_switches_alone_are_still_allowed() -> None:
+    for extra in (GTT_ON, AMO_ON, {**GTT_ON, **AMO_ON}):
+        environ = {**MOCK_ENV, **extra}
+        assert gate.gate_refusal(environ, PRODUCTION_URL, gate.SMOKE, today=SATURDAY) is None
+
+
+def test_rate_switch_sets_sdk_and_pacing(tmp_path: Path) -> None:
+    from tests._environment import environment_config
+    from tests.live_orders.uat_matrix import batch
+
+    environ = {**MOCK_ENV, **RATE_600}
+    assert gate.collection_refusal(environ, gate.SMOKE, today=SATURDAY) is None
+    assert gate.order_rate(environ, today=SATURDAY) == 600
+    # the harness client is built with the switch's rate (the SDK default stays 200)
+    config = environment_config(environ, order_rate_limit_per_minute=600)
+    assert config.order_rate_limit_per_minute == 600
+    assert environment_config(environ).order_rate_limit_per_minute == 200
+    client = MatrixClient(base_url=PRODUCTION_URL)
+    client.config = ClientConfig(base_url=PRODUCTION_URL, order_rate_limit_per_minute=600)
+    session = _session(client, tmp_path, environ)
+    assert session.mock is True and session.order_rate == 600
+    run = json.loads((session.run_dir / "run.json").read_text(encoding="utf-8"))
+    assert run["order_rate_per_minute"] == 600
+    assert batch.pace_per_minute(600) == 540
+    assert batch.run_pacer(session).per_minute == 540
+    assert batch.run_pacer(session).per_second == batch.PACE_PER_SECOND == 9  # unchanged
+    session.today = lambda: SATURDAY
+    assert session.mock_refusal() is None  # re-checked before every place and modify
+    session.mock_environ = {**session.mock_environ, RATE: "600 orders per minute in mock "
+                            "session 2026-11-13"}  # fmt: skip
+    reason = session.mock_refusal()
+    assert reason is not None and RATE in reason
+    assert RATE in mock_session.snapshot(environ)
+
+
+def test_the_harness_client_must_carry_the_switch_rate(tmp_path: Path) -> None:
+    client = _prod()  # built with the SDK default 200
+    with pytest.raises(Refusal, match="order_rate_limit_per_minute"):
+        _session(client, tmp_path, {**MOCK_ENV, **RATE_600})
+    assert client.calls == [] and list(tmp_path.iterdir()) == []
+
+
+def test_rate_unset_keeps_200_and_180(tmp_path: Path) -> None:
+    from tests.live_orders.uat_matrix import batch
+
+    assert gate.order_rate(MOCK_ENV, today=SATURDAY) == 200
+    for session in (
+        _session(_prod(), tmp_path / "mock"),
+        gate.matrix_session(
+            MATRIX_ENV,
+            MatrixClient(),  # type: ignore[arg-type]
+            root=tmp_path / "uat",
+            now=datetime(2026, 11, 13, 10, 0, tzinfo=IST),
+            sleep=FakeTime().sleep,
+            clock=FakeTime().clock,
+        ),
+    ):
+        assert session.order_rate == 200
+        assert batch.run_pacer(session).per_minute == batch.ORDER_PLACES_PER_MINUTE == 180
+        run = json.loads((session.run_dir / "run.json").read_text(encoding="utf-8"))
+        assert "order_rate_per_minute" not in run  # today's run file, unchanged
+        assert RATE not in session.mock_environ
+
+
+def test_a_session_rate_outside_mock_mode_is_refused(tmp_path: Path) -> None:
+    session = _session(_prod(), tmp_path)
+    with pytest.raises(Refusal, match="mock"):
+        gate.MatrixSession(
+            client=session.client,
+            run_id=session.run_id,
+            trading_day=session.trading_day,
+            run_dir=session.run_dir,
+            ledger=session.ledger,
+            guard=session.guard,
+            uat=True,
+            order_rate=600,
+        )
+
+
+# -- R1 addendum (owner, 2026-11-28): per-second pace, 10-600, resume ---------------------------
+
+
+@pytest.mark.parametrize(
+    ("rate", "orders", "places"),
+    [
+        pytest.param(200, 6, 9, id="200-as-today"),
+        pytest.param(10, 6, 6, id="10"),
+        pytest.param(360, 6, 6, id="360"),
+        pytest.param(361, 7, 7, id="361"),
+        pytest.param(420, 7, 7, id="420"),
+        pytest.param(421, 8, 8, id="421"),
+        pytest.param(480, 8, 8, id="480"),
+        pytest.param(481, 9, 9, id="481"),
+        pytest.param(540, 9, 9, id="540"),
+        pytest.param(600, 9, 9, id="600"),
+    ],
+)
+def test_the_per_second_pace_follows_the_rate(rate: int, orders: int, places: int) -> None:
+    """``max(6, ceil(N / 60))``, at most 9, for every order call, and the place pacer at the
+    same pace (never above it); unset (200) both stay as today: 6 and 9."""
+    from tests.live_orders.uat_matrix import batch, order_pacer
+
+    assert order_pacer.order_calls_per_second(rate) == orders
+    assert batch.place_calls_per_second(rate) == places
+    assert min(places, orders) == orders  # places go out at the order pacer's pace
+
+
+def test_a_600_session_paces_order_calls_at_nine_a_second(tmp_path: Path) -> None:
+    from tests.live_orders.uat_matrix import batch
+    from tests.live_orders.uat_matrix.run_group import RunGroup
+
+    client = MatrixClient(base_url=PRODUCTION_URL)
+    client.config = ClientConfig(base_url=PRODUCTION_URL, order_rate_limit_per_minute=600)
+    session = _session(client, tmp_path, {**MOCK_ENV, **RATE_600})
+    assert session.order_pacer.per_second == 9
+    assert batch.run_pacer(session).per_second == 9
+    assert session.client.config.order_rate_limit_per_second == 10  # the SDK default: no algo id
+    group = RunGroup(("python",))
+    order, _ = group.pacers(session.clock, session.sleep, per_second=9)
+    assert order.per_second == 9
+    plain = _session(_prod(), tmp_path / "plain")
+    assert plain.order_pacer.per_second == 6 and batch.run_pacer(plain).per_second == 9
+
+
+ALGO_SECOND = "ALGO_CHK: More than 10 orders received in the previous second"
+
+
+def test_an_algo_chk_per_second_refusal_is_an_environment_limit_in_a_switched_run(
+    tmp_path: Path,
+) -> None:
+    from tests.live_orders.uat_matrix import expect
+
+    assert expect.environment_refusal(ALGO_SECOND) is None  # unswitched: as today
+    kind = expect.environment_refusal(ALGO_SECOND, per_second=9)
+    assert kind == "orders per second, paced at 9/s"
+    market = "Rejected : ALGO_CHK: MKT Order type not allowed for API order"
+    assert expect.environment_refusal(market, per_second=9) is None  # F27 stays the oracle's
+    client = MatrixClient(base_url=PRODUCTION_URL)
+    client.config = ClientConfig(base_url=PRODUCTION_URL, order_rate_limit_per_minute=600)
+    session = _session(client, tmp_path, {**MOCK_ENV, **RATE_600})
+    assert session.environment_refusal(ALGO_SECOND) == "orders per second, paced at 9/s"
+    assert _session(_prod(), tmp_path / "plain").environment_refusal(ALGO_SECOND) is None
+
+
+def _rate_client(rate: int) -> MatrixClient:
+    client = MatrixClient(base_url=PRODUCTION_URL)
+    client.config = ClientConfig(base_url=PRODUCTION_URL, order_rate_limit_per_minute=rate)
+    return client
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "allowed"),
+    [
+        pytest.param({}, RATE_600, False, id="200-then-600"),
+        pytest.param(RATE_600, {}, False, id="600-then-unset"),
+        pytest.param(
+            RATE_600,
+            {RATE: "590 orders per minute in mock session 2026-11-14"},
+            False,
+            id="600-then-590",
+        ),  # fmt: skip
+        pytest.param(RATE_600, RATE_600, True, id="600-then-600"),
+        pytest.param({}, {}, True, id="unset-then-unset"),
+        pytest.param(
+            {},
+            {RATE: "200 orders per minute in mock session 2026-11-14"},
+            True,
+            id="missing-key-is-200",
+        ),  # fmt: skip
+    ],
+)
+def test_a_resume_must_carry_the_run_files_rate(
+    tmp_path: Path, first: dict[str, str], then: dict[str, str], allowed: bool
+) -> None:
+    rate_of = {**first}.get(RATE)
+    one = _session(_rate_client(600 if rate_of else 200), tmp_path, {**MOCK_ENV, **first})
+    gate.release_run_lock(one)
+    env = {**MOCK_ENV, **then, "TRADESMART_UAT_RUN_ID": one.run_id}
+    again = mock_session.order_rate(env, SATURDAY)
+    client = _rate_client(again)
+    later = datetime(2026, 11, 14, 14, 0, tzinfo=IST)
+    if allowed:
+        second = _session(client, tmp_path, env, now=later)
+        assert second.resumed is True and second.order_rate == again
+        return
+    with pytest.raises(Refusal, match="order rate"):
+        _session(client, tmp_path, env, now=later)
+    assert client.calls == []  # before any API call
+
+
+# -- the owner's GTT and AMO switches (design §9 G1-G4, 2026-11-28) -----------------------------
+
+GTT = "TRADESMART_LIVE_MOCK_GTT"
+AMO = "TRADESMART_LIVE_MOCK_AMO"
+GTT_ON = {GTT: "gtt in mock session 2026-11-14"}
+AMO_ON = {AMO: "amo in mock session 2026-11-14"}
+
+
+def test_the_gtt_and_amo_switches_are_on_for_the_exact_phrase_of_today() -> None:
+    assert mock_session.GTT_ENV == GTT and mock_session.AMO_ENV == AMO
+    assert mock_session.gtt_switch_on({**SWITCH, **GTT_ON}, SATURDAY) is True
+    assert mock_session.amo_switch_on({**SWITCH, **AMO_ON}, SATURDAY) is True
+    assert mock_session.gtt_switch_on(GTT_ON, SATURDAY) is True  # the phrase alone decides
+    assert mock_session.amo_switch_on(AMO_ON, SATURDAY) is True
+
+
+def _fuzzy(word: str) -> list[Any]:
+    return [
+        pytest.param(None, id="missing"),
+        pytest.param("", id="blank"),
+        pytest.param(f"{word} in mock session 2026-11-13", id="yesterday"),
+        pytest.param(f"{word} in mock session 2026-11-15", id="tomorrow"),
+        pytest.param(f" {word} in mock session 2026-11-14", id="leading-space"),
+        pytest.param(f"{word} in mock session 2026-11-14 ", id="trailing-space"),
+        pytest.param(f"{word} in mock session 2026-11-14\n", id="trailing-newline"),
+        pytest.param(f"{word} in  mock session 2026-11-14", id="inner-double-space"),
+        pytest.param(f"{word.upper()} in mock session 2026-11-14", id="upper-case"),
+        pytest.param(f"{word.title()} In Mock Session 2026-11-14", id="title-case"),
+        pytest.param(f"{word} in mock session 14-11-2026", id="other-date-format"),
+        pytest.param("mock session 2026-11-14", id="the-mock-phrase"),
+        pytest.param("oco in mock session 2026-11-14", id="the-oco-phrase"),
+        pytest.param("1", id="one"),
+    ]
+
+
+@pytest.mark.parametrize("value", _fuzzy("gtt"))
+def test_the_gtt_switch_is_never_fuzzy_matched(value: str | None) -> None:
+    environ = dict(SWITCH)
+    if value is not None:
+        environ[GTT] = value
+    assert mock_session.gtt_switch_on(environ, SATURDAY) is False
+
+
+@pytest.mark.parametrize("value", _fuzzy("amo"))
+def test_the_amo_switch_is_never_fuzzy_matched(value: str | None) -> None:
+    environ = dict(SWITCH)
+    if value is not None:
+        environ[AMO] = value
+    assert mock_session.amo_switch_on(environ, SATURDAY) is False
+
+
+def test_each_switch_opens_only_its_own_family() -> None:
+    gtt_phrase_as_amo = {AMO: "gtt in mock session 2026-11-14"}
+    amo_phrase_as_gtt = {GTT: "amo in mock session 2026-11-14"}
+    assert mock_session.amo_switch_on({**SWITCH, **GTT_ON, **gtt_phrase_as_amo}, SATURDAY) is False
+    assert mock_session.gtt_switch_on({**SWITCH, **AMO_ON, **amo_phrase_as_gtt}, SATURDAY) is False
+    assert mock_session.oco_switch_on({**SWITCH, **GTT_ON, **AMO_ON}, SATURDAY) is False
+    every = {**SWITCH, **OCO_ON}
+    assert not mock_session.gtt_switch_on(every, SATURDAY)
+    assert not mock_session.amo_switch_on(every, SATURDAY)
+
+
+def test_the_snapshot_keeps_both_switches_for_the_recheck() -> None:
+    snap = mock_session.snapshot({**SWITCH, **GTT_ON, **AMO_ON, "OTHER": "x"})
+    assert snap[GTT] == GTT_ON[GTT] and snap[AMO] == AMO_ON[AMO]
+    assert "OTHER" not in snap
+
+
+@pytest.mark.parametrize(
+    ("extra", "gtt_on", "amo_on"),
+    [
+        pytest.param({**GTT_ON}, True, False, id="gtt"),
+        pytest.param({**AMO_ON}, False, True, id="amo"),
+        pytest.param({**GTT_ON, **AMO_ON}, True, True, id="both"),
+        pytest.param({**OCO_ON}, False, False, id="oco-only"),
+        pytest.param({GTT: "gtt in mock session 2026-11-13"}, False, False, id="gtt-yesterday"),
+        pytest.param({AMO: "AMO in mock session 2026-11-14"}, False, False, id="amo-case"),
+    ],
+)
+def test_a_mock_session_carries_the_gtt_and_amo_switches(
+    tmp_path: Path, extra: dict[str, str], gtt_on: bool, amo_on: bool
+) -> None:
+    session = _session(_prod(), tmp_path, {**MOCK_ENV, **extra})
+    assert session.mock is True
+    assert session.mock_gtt is gtt_on and session.mock_amo is amo_on
+    assert session.mock_oco is (OCO in extra)
+
+
+def test_a_uat_session_never_has_mock_gtt_or_amo(tmp_path: Path) -> None:
+    t = FakeTime()
+    env = {**MATRIX_ENV, GTT: "gtt in mock session 2026-11-13",
+           AMO: "amo in mock session 2026-11-13"}  # fmt: skip
+    session = gate.matrix_session(
+        env, MatrixClient(), root=tmp_path,  # type: ignore[arg-type]
+        now=datetime(2026, 11, 13, 10, 0, tzinfo=IST), sleep=t.sleep, clock=t.clock,
+    )  # fmt: skip
+    assert session.uat is True and session.mock_gtt is False and session.mock_amo is False
+
+
+@pytest.mark.parametrize("flag", ["mock_gtt", "mock_amo"])
+def test_mock_gtt_or_amo_outside_mock_mode_is_refused(tmp_path: Path, flag: str) -> None:
+    session = _session(_prod(), tmp_path, {**MOCK_ENV, **GTT_ON, **AMO_ON})
+    with pytest.raises(Refusal, match="mock"):
+        gate.MatrixSession(
+            client=session.client,
+            run_id=session.run_id,
+            trading_day=session.trading_day,
+            run_dir=session.run_dir,
+            ledger=session.ledger,
+            guard=session.guard,
+            uat=True,
+            **{flag: True},  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("name", [GTT, AMO])
+def test_the_switches_are_rechecked_before_every_place_and_modify(
+    tmp_path: Path, name: str
+) -> None:
+    session = _session(_prod(), tmp_path, {**MOCK_ENV, **GTT_ON, **AMO_ON})
+    session.today = lambda: SATURDAY
+    assert session.mock_refusal() is None
+    stale = dict(session.mock_environ)
+    stale[name] = stale[name].replace("2026-11-14", "2026-11-13")
+    session.mock_environ = stale
+    reason = session.mock_refusal()
+    assert reason is not None and name in reason
+
+
+# -- collection: far cases only, each family behind its own switch ------------------------------
+
+GTT_FAR = "gtt-nse-b-cnc-lmt-day-buy"
+GTT_FIRES = "gtt-nse-b-cnc-lmt-day-buy-fires"
+
+
+def test_the_mock_gtt_cases_are_the_far_gtt_only() -> None:
+    from tests.live_orders.uat_matrix import cases_gtt
+
+    assert frozenset({GTT_FAR}) == mock_session.MOCK_GTT_CASES
+    assert cases_gtt.FAR.id == GTT_FAR and cases_gtt.FIRES.id == GTT_FIRES
+    assert set(cases_gtt.FAR_CASES) == set(mock_session.MOCK_GTT_CASES)
+
+
+def test_the_mock_amo_cases_are_far_limit_day_cases_judged_record() -> None:
+    from tests.live_orders.uat_matrix import cases, cases_amo
+
+    by_id = {c.id: c for c in cases_amo.AMO_CASES}
+    assert set(by_id) >= mock_session.MOCK_AMO_CASES
+    assert {
+        "amo-nse-b-mis-lmt-day-buy", "amo-nse-b-mis-lmt-day-sell",
+        "amo-nfo-nifty-f-nrml-lmt-day-buy", "amo-nfo-nifty-f-nrml-lmt-day-sell",
+        "amo-mcx-crudeoil-f-nrml-lmt-day-buy", "amo-mcx-crudeoil-f-nrml-lmt-day-sell",
+        "amo-nse-b-cnc-lmt-day-buy",
+    } == mock_session.MOCK_AMO_CASES  # fmt: skip
+    for case_id in mock_session.MOCK_AMO_CASES:
+        case = by_id[case_id]
+        assert (case.prctyp, case.ret, case.outcome) == ("LMT", "DAY", cases.RECORD), case_id
+        assert not case.canary and case.segment != "bfo" and case is not cases_amo.INSIDE_PROBE
+
+
+MOCK_GTT_ENV = {**MOCK_ENV, **GTT_ON}
+MOCK_AMO_ENV = {**MOCK_ENV, **AMO_ON}
+
+
+@pytest.mark.parametrize("value", _fuzzy("gtt"))
+@pytest.mark.parametrize("case_id", [GTT_FAR, GTT_FIRES, None])
+def test_without_the_exact_gtt_switch_the_gtt_family_skips_at_collection(
+    value: str | None, case_id: str | None
+) -> None:
+    env = dict(MOCK_ENV)
+    if value is not None:
+        env[GTT] = value
+    reason = gate.mock_family_refusal(env, ["m_gtt", "smoke"], case_id=case_id, today=SATURDAY)
+    assert reason == mock_session.NO_AMO_GTT
+
+
+def test_with_the_gtt_switch_the_far_gtt_and_the_reads_are_collected() -> None:
+    far = gate.mock_family_refusal(MOCK_GTT_ENV, ["m_gtt"], case_id=GTT_FAR, today=SATURDAY)
+    assert far is None
+    # gtt_alert_types() / triggered_gtts(): read-only items, no case
+    assert gate.mock_family_refusal(MOCK_GTT_ENV, ["m_gtt", "smoke"], today=SATURDAY) is None
+
+
+@pytest.mark.parametrize("case_id", [GTT_FIRES, "gtt-something-new"])
+def test_with_the_gtt_switch_a_gtt_that_could_fire_still_skips_naming_the_rule(
+    case_id: str,
+) -> None:
+    reason = gate.mock_family_refusal(MOCK_GTT_ENV, ["m_gtt"], case_id=case_id, today=SATURDAY)
+    assert reason == mock_session.MOCK_GTT_FAR_ONLY
+    assert "G2" in reason and "fire" in reason
+
+
+@pytest.mark.parametrize("value", _fuzzy("amo"))
+def test_without_the_exact_amo_switch_the_amo_family_skips_at_collection(
+    value: str | None,
+) -> None:
+    env = dict(MOCK_ENV)
+    if value is not None:
+        env[AMO] = value
+    reason = gate.mock_family_refusal(
+        env, ["m_amo"], case_id="amo-nse-b-mis-lmt-day-buy", today=SATURDAY
+    )
+    assert reason == mock_session.NO_AMO_GTT
+
+
+def test_with_the_amo_switch_only_the_far_limit_amo_cases_are_collected() -> None:
+    from tests.live_orders.uat_matrix import cases_amo
+
+    for case in cases_amo.AMO_CASES:
+        reason = gate.mock_family_refusal(MOCK_AMO_ENV, ["m_amo"], case_id=case.id, today=SATURDAY)
+        if case.id in mock_session.MOCK_AMO_CASES:
+            assert reason is None, case.id
+        else:
+            assert reason == mock_session.MOCK_AMO_FAR_ONLY, case.id
+    no_case = gate.mock_family_refusal(MOCK_AMO_ENV, ["m_amo"], today=SATURDAY)
+    assert no_case == mock_session.MOCK_AMO_FAR_ONLY  # an item without a case fails closed
+    assert "G2" in mock_session.MOCK_AMO_FAR_ONLY
+
+
+def test_the_switches_never_open_each_other_or_oco_at_collection() -> None:
+    amo_id = "amo-nse-b-mis-lmt-day-buy"
+    gtt_only = gate.mock_family_refusal(MOCK_GTT_ENV, ["m_amo"], case_id=amo_id, today=SATURDAY)
+    amo_only = gate.mock_family_refusal(MOCK_AMO_ENV, ["m_gtt"], case_id=GTT_FAR, today=SATURDAY)
+    assert gtt_only == amo_only == mock_session.NO_AMO_GTT
+    both = {**MOCK_ENV, **GTT_ON, **AMO_ON}
+    oco = gate.mock_family_refusal(both, ["m_oco"], case_id="oco-far-buy", today=SATURDAY)
+    assert oco == mock_session.NO_OCO
+
+
+def test_the_gtt_and_amo_switches_are_compared_with_today_at_collection() -> None:
+    both = {**MOCK_ENV, **GTT_ON, **AMO_ON}
+    gtt = gate.mock_family_refusal(both, ["m_gtt"], case_id=GTT_FAR, today=SUNDAY)
+    amo_id = "amo-nse-b-mis-lmt-day-buy"
+    amo = gate.mock_family_refusal(both, ["m_amo"], case_id=amo_id, today=SUNDAY)
+    assert gtt == amo == mock_session.NO_AMO_GTT
+
+
+def test_compose_passes_the_gtt_and_amo_switches_through() -> None:
+    """Bare ``- NAME`` (passed only when set on the host), next to the OCO switch; without them a
+    mock run skips the GTT and AMO families (fails closed)."""
+    compose = Path(__file__).resolve().parents[2] / "compose.yaml"
+    lines = [line.strip() for line in compose.read_text(encoding="utf-8").splitlines()]
+    for name in (GTT, AMO):
+        assert f"- {name}" in lines, name
+        assert not any(line.startswith(f"- {name}=") for line in lines)
+    oco = lines.index(f"- {OCO}")
+    near = set(range(oco - 3, oco + 4))
+    assert {lines.index(f"- {GTT}"), lines.index(f"- {AMO}")} <= near

@@ -217,12 +217,17 @@ class ContractIndex:
     ``future_rows`` returns the rows for every symbol of ``future_symbols`` (own symbol
     first), so ``select_future`` can apply its fallback. ``instruments``: the first row of
     every instrument (equity, future, option, ...) by upper-cased, trimmed ``TradingSymbol``
-    (``instrument_row``, used by ``place_sliced_order``).
+    (``instrument_row``, used by ``place_sliced_order``). ``option_series``: option rows by
+    upper-cased, trimmed (``Symbol``, ``Exchange``), in script-master order (the live option
+    chain's series lookup, ``_chain_window.series_contracts``).
     """
 
     options: Mapping[str, tuple[Mapping[str, str], ...]]
     futures: Mapping[tuple[str, str], tuple[Mapping[str, str], ...]]
     instruments: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    option_series: Mapping[tuple[str, str], tuple[Mapping[str, str], ...]] = field(
+        default_factory=dict
+    )
 
     def option_rows(self, tradingsymbol: str) -> tuple[Mapping[str, str], ...]:
         return self.options.get(tradingsymbol.strip().upper(), ())
@@ -244,23 +249,25 @@ def build_contract_index(rows: Sequence[Mapping[str, str]]) -> ContractIndex:
     """Index a parsed script master: option and future rows, and every row by trading symbol."""
     options: dict[str, list[Mapping[str, str]]] = {}
     futures: dict[tuple[str, str], list[Mapping[str, str]]] = {}
+    series: dict[tuple[str, str], list[Mapping[str, str]]] = {}
     by_symbol: dict[str, Mapping[str, str]] = {}
     for row in rows:
         tradingsymbol = row.get("TradingSymbol", "").strip().upper()
         if tradingsymbol:
             by_symbol.setdefault(tradingsymbol, row)
         instrument = row.get("Instrument", "").upper()
+        key = (row.get("Symbol", "").strip().upper(), row.get("Exchange", "").strip().upper())
         if instrument.startswith("OPT"):
-            name = row.get("TradingSymbol", "").strip().upper()
-            if name:
-                options.setdefault(name, []).append(row)
+            if tradingsymbol:
+                options.setdefault(tradingsymbol, []).append(row)
+            series.setdefault(key, []).append(row)
         elif instrument.startswith("FUT"):
-            key = (row.get("Symbol", "").strip().upper(), row.get("Exchange", "").strip().upper())
             futures.setdefault(key, []).append(row)
     return ContractIndex(
         options={k: tuple(v) for k, v in options.items()},
         futures={k: tuple(v) for k, v in futures.items()},
         instruments=by_symbol,
+        option_series={k: tuple(v) for k, v in series.items()},
     )
 
 

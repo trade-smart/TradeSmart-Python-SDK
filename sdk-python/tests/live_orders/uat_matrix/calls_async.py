@@ -175,7 +175,7 @@ async def place(
 ) -> OrderOutcome:
     """One ``place_order`` call of the async client for ``plan`` (never resent)."""
     kwargs = calls._plan_kwargs(plan)
-    calls.refuse_amo(session, kwargs)  # mock session: never an AMO
+    calls.refuse_amo(session, kwargs, case)  # mock session: an AMO only behind its switch
     calls.check_mock(session)  # mock session: the switch again (date rollover)
     if tag is not None:
         calls._check_issued(session, tag)

@@ -1,6 +1,6 @@
 """UAT matrix family M9: views and stream cross-checks, sync and async (cases and runs).
 
-One order per status path, on NSE ``ITC`` and the NIFTY ATM call (MIS, BUY):
+One order per status path, on NSE ``RELIANCE`` and the NIFTY ATM call (MIS, BUY):
 
 - ``open``: a far LIMIT rests ``OPEN``, is modified (price -1 tick: the book, the newest history
   entry and a stream update must show it) and cancelled (``CANCELED``);
@@ -600,7 +600,7 @@ def _rejection(a: _Async, w: _Work, message: str) -> tuple[str, str, str | None]
     """The verdict of a refusal (``batch._judge_rejection``'s rules)."""
     case, exp, guard = w.case, w.expectation, a.session.guard
     assert exp is not None
-    kind = expect.environment_refusal(message)
+    kind = a.session.environment_refusal(message)
     if kind is not None:  # neutral to the breaker: no note_rejection, the family goes on
         return batch.ENV_LIMIT, f"environment limit ({kind}): {message}", None
     if expect.is_rms_limit(message):
@@ -679,7 +679,7 @@ async def _modify_down(a: _Async, w: _Work, order_id: str) -> None:
         raise _Stop
     if outcome.verdict not in (calls.ACKNOWLEDGED, calls.RESOLVED):
         rms = expect.is_rms_limit(entry["words"]) or (
-            expect.environment_refusal(entry["words"]) is not None
+            a.session.environment_refusal(entry["words"]) is not None
         )
         w.notes.setdefault("modify_refusals", []).append(dict(entry))  # never for the breaker
         entry["result"] = cases_modify.ENV_LIMIT if rms else cases_modify.FAIL
@@ -818,7 +818,7 @@ async def _fill_case(a: _Async, w: _Work) -> CaseResult:
                                  sent=True)  # fmt: skip
         if close.verdict == calls.REJECTED or status_of(close_row) == "REJECTED":
             message = _message(close) or (close_row.reject_reason if close_row else None) or ""
-            kind = expect.environment_refusal(message)
+            kind = a.session.environment_refusal(message)
             if kind is not None:  # neutral to the breaker (no note_rejection)
                 return await _finish(a, w, batch.ENV_LIMIT, f"environment limit ({kind}) on the "
                                      f"closing SELL: {message}; {kept}", sent=True)  # fmt: skip

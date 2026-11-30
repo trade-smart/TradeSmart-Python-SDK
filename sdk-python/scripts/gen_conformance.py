@@ -3423,6 +3423,7 @@ def _request_name_cases() -> list[Any]:
         case("get_quotes_any_case_has_the_quotes_group", "getquotes", ("exch", "NSE")),
         case("get_quotes_multiple_has_the_quotes_group", "GETQUOTESMULTIPLE"),
         case("tpseries_any_case_has_the_tpseries_group", "tpseries"),
+        case("get_option_chain_any_case_has_the_option_chain_group", "getoptionchain"),
         case("unknown_name_is_sent_as_given", "limits"),
         case("unknown_name_keeps_its_case", "OrderBook", expect="list"),
         case("read_marked_state_changing", "OrderBook", state_changing=True, expect="list"),
@@ -3923,6 +3924,22 @@ def _read_payload_cases() -> list[Any]:
             strike_price="24000",
             count=0,
         ),
+        case(
+            "option_chain_count_50_is_the_cap",
+            "option_chain",
+            exchange="NFO",
+            tradingsymbol="NIFTY24NOV26C24000",
+            strike_price="24000",
+            count=50,
+        ),
+        case(
+            "error_option_chain_count_51",
+            "option_chain",
+            exchange="NFO",
+            tradingsymbol="NIFTY24NOV26C24000",
+            strike_price="24000",
+            count=51,
+        ),
         case("historical_data_without_times", "historical_data", exchange="NSE", token="22"),
         case(
             "historical_data_aware_datetimes_and_interval",
@@ -4315,6 +4332,11 @@ def _stream_backlog_cases() -> list[Any]:
 
 _GREEKS_TOL = {"abs": 1e-9, "rel": 1e-9}
 
+# Vector files written by hand from sdk-behaviour.md 9.9 (their own shapes): this script never
+# writes them, and they are not in FILES. The conformance tests read this list, so it is the one
+# place that names them.
+HAND_WRITTEN = frozenset({"chain_window.json", "chain_holders.json"})
+
 FILES: dict[str, dict[str, Any]] = {
     "checksum.json": {
         "description": (
@@ -4694,7 +4716,8 @@ FILES: dict[str, dict[str, Any]] = {
             "and tokens must be strings (an integer is rejected, never converted). OrderBook "
             "sends uid only; EODChartData sends sym = EXCH:TSYM, from, to and no uid; optional "
             "TPSeries keys (st, et, intrv) are omitted when not given. GetPendingGTTOrder and "
-            "GetEnabledGTTs send uid only; GetTrgOi sends uid and actid."
+            "GetEnabledGTTs send uid only; GetTrgOi sends uid and actid. The option_chain count "
+            "(cnt) is 1 to 50."
         ),
         "source": "tradesmart.TradeSmart read methods (request captured by an in-memory transport)",
         "tolerance": {},
@@ -4710,10 +4733,12 @@ FILES: dict[str, dict[str, Any]] = {
             "ModifyOrder, CancelOrder, ExitSNOOrder, GenAcsTok, PlaceGTTOrder, ModifyGTTOrder, "
             "CancelGTTOrder, PlaceOCOOrder, ModifyOCOOrder, CancelOCOOrder, PlaceIceBergOrder, "
             "ModifyIceBergOrder, CancelIceBergOrder, "
-            "GetQuotes, GetQuotesMultiple and TPSeries match case-insensitively and are "
+            "GetQuotes, GetQuotesMultiple, TPSeries and GetOptionChain match "
+            "case-insensitively and are "
             "rewritten to that spelling, every other name is sent as given. "
             "expected.state_changing is the caller's flag or a state-changing name; "
-            "expected.rate_group is place_order (the orders group), quotes, tpseries or null; "
+            "expected.rate_group is place_order (the orders group), quotes, tpseries, option_chain "
+            "or null; "
             "allow_empty is always false; expected.success_stats is the sorted list of "
             "success words (['Ok'] except the GTT, OCO and iceberg writes; the GTT and OCO "
             "words compare ignoring letter case, see success_words.json) and "

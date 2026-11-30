@@ -7,7 +7,8 @@ held here, one ``RunGroup`` per process (``conftest``):
 
 - the group's run id (``base_id``: the first session's, or ``TRADESMART_UAT_RUN_ID`` on a
   resume), so every SDK's run id derives from it;
-- the order pacer (every state-changing call of every SDK, 6 in any rolling second: ALGO_CHK
+- the order pacer (every state-changing call of every SDK, 6 in any rolling second, or the rate
+  switch's pace, ``order_pacer.order_calls_per_second``: ALGO_CHK
   counts the user's calls, whatever SDK sends them) and the UAT quote pacer;
 - the money limits that live in files: the per-instrument position ceiling (one
   ``positions.jsonl`` in the group's directory) and the run's single market path (every SDK
@@ -26,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from tests.live_orders.safety import CHECK_THE_ACCOUNT
-from tests.live_orders.uat_matrix.order_pacer import OrderPacer
+from tests.live_orders.uat_matrix.order_pacer import ORDER_CALLS_PER_SECOND, OrderPacer
 from tests.live_orders.uat_matrix.quote_pacer import QuotePacer
 
 
@@ -77,11 +78,16 @@ class RunGroup:
             self.check_the_account = reason
 
     def pacers(
-        self, clock: Callable[[], float], sleep: Callable[[float], None]
+        self,
+        clock: Callable[[], float],
+        sleep: Callable[[float], None],
+        *,
+        per_second: int = ORDER_CALLS_PER_SECOND,
     ) -> tuple[OrderPacer, QuotePacer]:
-        """The shared pacers, made on the first session's clock and sleep."""
+        """The shared pacers, made on the first session's clock, sleep and order-call pace (every
+        SDK of a group runs under the same environment, so the same rate)."""
         if self.order_pacer is None:
-            self.order_pacer = OrderPacer(clock=clock, sleep=sleep)
+            self.order_pacer = OrderPacer(per_second=per_second, clock=clock, sleep=sleep)
         if self.quote_pacer is None:
             self.quote_pacer = QuotePacer(clock=clock, sleep=sleep)
         return self.order_pacer, self.quote_pacer

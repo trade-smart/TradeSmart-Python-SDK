@@ -9,6 +9,10 @@
   production server (``MatrixSession.mock``, never ``uat``); any part of the switch present makes
   the run a mock-session run or refuses it (never a UAT run); without it, production is refused;
 - refused whenever ``TRADESMART_LIVE_ORDER_FUNDED`` is set, to any value (``"0"`` and ``""`` too);
+- the owner's order-rate switch (``mock_session.RATE_ENV``, mock-session design §9 R1) only in
+  mock-session mode and only as its exact phrase for today: the run's ``order_rate``
+  (``order_rate``; the harness client must carry it, a driver gets it, ``run.json`` records it);
+  set in any other mode or to any other text, the run is refused before any API call;
 - the matrix runs only when selected explicitly (``explicitly_selected``): ``-m`` names
   ``uat_matrix`` positively (``-m "live_orders and uat_matrix"``, not under ``not``), or a path
   argument points inside ``tests/live_orders/uat_matrix``; otherwise its items are deselected,
@@ -57,10 +61,10 @@ from pathlib import Path
 from tests._environment import environment_config, environment_name
 from tests.live_orders import mock_session, safety
 from tests.live_orders.safety import CHECK_THE_ACCOUNT, Refusal, ResponseLog
-from tests.live_orders.uat_matrix import calls
+from tests.live_orders.uat_matrix import calls, expect
 from tests.live_orders.uat_matrix.guard import Guard, StopRun
 from tests.live_orders.uat_matrix.ledger import LEDGER_NAME, Ledger, check_open_orders
-from tests.live_orders.uat_matrix.order_pacer import OrderPacer
+from tests.live_orders.uat_matrix.order_pacer import OrderPacer, order_calls_per_second
 from tests.live_orders.uat_matrix.positions import POSITIONS_NAME
 from tests.live_orders.uat_matrix.quote_pacer import QuotePacer
 from tests.live_orders.uat_matrix.run_group import RunGroup
@@ -78,6 +82,7 @@ TIERS = (SMOKE, FULL, STRESS)
 RESULTS_ROOT = safety.RESULTS_FILE.parent / "uat-matrix"
 STOP_FILE_NAME = "STOP"
 RUN_FILE_NAME = "run.json"
+RATE_FIELD = "order_rate_per_minute"  # run.json: the rate switch's N (absent: 200)
 _RUN_ID = re.compile(r"[a-z0-9]{4,12}")
 
 
@@ -251,7 +256,10 @@ def gate_refusal(
 
     With any part of the mock-session switch present (``mock_session.requested``) the run is a
     mock-session run on the production host (``mock_session.refusal`` against ``today``, the IST
-    date; default: now) or refused; never a UAT run. Without it, UAT only (as before)."""
+    date; default: now) or refused; never a UAT run. Without it, UAT only (as before).
+
+    The owner's order-rate switch (``mock_session.RATE_ENV``) is for a mock session only: set
+    outside mock mode, or to anything but its exact phrase for today, it refuses the run."""
     reason = safety.gate_skip_reason(environ)
     if reason is not None:
         return reason
@@ -260,12 +268,17 @@ def gate_refusal(
             f"{safety.FUNDED_ENV} is set (to any value): the UAT matrix never runs next to "
             "funded mode; refusing to place orders"
         )
+    day = today if today is not None else today_ist()
     if mock_session.requested(environ):
-        day = today if today is not None else today_ist()
         reason = mock_session.refusal(environ, day, base_url)
+        if reason is None:
+            reason = mock_session.rate_refusal(environ, day, mock=True)
         if reason is not None:
             return reason
         return _tier_refusal(environ.get(MATRIX_ENV) == "1", tier, markexpr)
+    reason = mock_session.rate_refusal(environ, day, mock=False)
+    if reason is not None:
+        return reason
     if safety.is_production_host(base_url) or safety.PRODUCTION_HOST in base_url.lower():
         return "the REST host is the production host: the UAT matrix runs on UAT only; refusing"
     try:
@@ -294,6 +307,16 @@ def configured_base_url(environ: Mapping[str, str]) -> str:
     return environ.get(BASE_URL_ENV, "")
 
 
+def order_rate(environ: Mapping[str, str], *, today: date | None = None) -> int:
+    """The ``order_rate_limit_per_minute`` the run's clients are built with: the owner's
+    mock-only switch (``mock_session.rate_switch`` for ``today``, the IST date; default now),
+    else the SDK default 200. The gate refuses a switch outside mock mode or with any other
+    text (``gate_refusal``); a client with another rate is refused (``matrix_session``)."""
+    if not mock_session.requested(environ):
+        return mock_session.DEFAULT_ORDER_RATE
+    return mock_session.order_rate(environ, today if today is not None else today_ist())
+
+
 def collection_refusal(
     environ: Mapping[str, str], tier: str, *, markexpr: str = "", today: date | None = None
 ) -> str | None:
@@ -302,9 +325,13 @@ def collection_refusal(
     return gate_refusal(environ, configured_base_url(environ), tier, markexpr=markexpr, today=today)
 
 
-# The families that never run in a mock session, whatever switch (AMO M6, GTT M13: stored past
-# the session). The OCO family (``OCO_MARKER``, M16) runs there only behind the owner's switch.
-MOCK_SKIPPED_MARKERS = frozenset({"m_amo", "m_gtt"})
+# The families a mock session skips unless the owner's own switch for that family is on (AMO M6,
+# GTT M13: stored past the session; design §9 G1, ``mock_session.gtt_switch_on`` /
+# ``amo_switch_on``), and then their far cases only. The OCO family (``OCO_MARKER``, M16) runs
+# there only behind the owner's OCO switch.
+GTT_MARKER = "m_gtt"
+AMO_MARKER = "m_amo"
+MOCK_SKIPPED_MARKERS = frozenset({AMO_MARKER, GTT_MARKER})
 OCO_MARKER = "m_oco"
 
 
@@ -316,19 +343,32 @@ def mock_family_refusal(
     today: date | None = None,
 ) -> str | None:
     """At collection, while any part of the mock-session switch is present (the run is then a
-    mock run or refused): ``mock_session.NO_AMO_GTT`` for an AMO or GTT item, whatever other
-    switch; for an OCO item ``mock_session.NO_OCO`` unless the owner's OCO switch is exactly on
-    for ``today`` (IST; default now: ``mock_session.oco_switch_on``), and then
-    ``calls.MOCK_NO_FIRE`` for any case (``case_id``, the item's) other than the far cases
-    (``mock_session.MOCK_OCO_CASES``; owner decisions E3, E5). ``None`` otherwise."""
+    mock run or refused): for a GTT item ``mock_session.NO_AMO_GTT`` unless the owner's GTT
+    switch is exactly on for ``today`` (IST; default now: ``mock_session.gtt_switch_on``), and
+    then ``mock_session.MOCK_GTT_FAR_ONLY`` for a case (``case_id``, the item's) other than the
+    far GTT (``mock_session.MOCK_GTT_CASES``; an item without a case is a read and runs); for an
+    AMO item the same with the AMO switch (``amo_switch_on``, ``MOCK_AMO_CASES``,
+    ``MOCK_AMO_FAR_ONLY``; an item without a case fails closed); for an OCO item
+    ``mock_session.NO_OCO`` unless the owner's OCO switch is exactly on (``oco_switch_on``), and
+    then ``calls.MOCK_NO_FIRE`` for any case other than the far cases
+    (``mock_session.MOCK_OCO_CASES``; owner decisions E3, E5). No switch opens another family.
+    ``None`` otherwise."""
     if not mock_session.requested(environ):
         return None
     names = set(marker_names)
-    if not MOCK_SKIPPED_MARKERS.isdisjoint(names):
-        return mock_session.NO_AMO_GTT
+    day = today if today is not None else today_ist()
+    if GTT_MARKER in names:
+        if not mock_session.gtt_switch_on(environ, day):
+            return mock_session.NO_AMO_GTT
+        if case_id is not None and case_id not in mock_session.MOCK_GTT_CASES:
+            return mock_session.MOCK_GTT_FAR_ONLY
+    if AMO_MARKER in names:
+        if not mock_session.amo_switch_on(environ, day):
+            return mock_session.NO_AMO_GTT
+        if case_id not in mock_session.MOCK_AMO_CASES:
+            return mock_session.MOCK_AMO_FAR_ONLY
     if OCO_MARKER not in names:
         return None
-    day = today if today is not None else today_ist()
     if not mock_session.oco_switch_on(environ, day):
         return mock_session.NO_OCO
     if case_id not in mock_session.MOCK_OCO_CASES:
@@ -373,7 +413,13 @@ def run_mock_date(data: Mapping[str, object]) -> str | None:
     return str(data.get("mock_session") or "")
 
 
-def _resume(root: Path, run_id: str, day: date, mock_date: date | None = None) -> None:
+def _resume(
+    root: Path,
+    run_id: str,
+    day: date,
+    mock_date: date | None = None,
+    order_rate: int = mock_session.DEFAULT_ORDER_RATE,
+) -> None:
     if not _RUN_ID.fullmatch(run_id):
         raise Refusal(
             f"{RUN_ID_ENV} must be 4-12 lower-case letters or digits (a run id of this tool); "
@@ -402,6 +448,14 @@ def _resume(root: Path, run_id: str, day: date, mock_date: date | None = None) -
         raise Refusal(
             f"{RUN_ID_ENV}={run_id}: that run was {was} and this one is {now}; a mock-session "
             "run resumes only with the same mock switch date; refusing"
+        )
+    # The R1 addendum: a resume carries the run file's order rate (a run file without it: 200).
+    recorded_rate = data.get(RATE_FIELD, mock_session.DEFAULT_ORDER_RATE)
+    if recorded_rate != order_rate:
+        raise Refusal(
+            f"{RUN_ID_ENV}={run_id}: that run's order rate was {recorded_rate} a minute and this "
+            f"one's is {order_rate} ({mock_session.RATE_ENV}); a run resumes only with the same "
+            "order rate; refusing"
         )
 
 
@@ -526,14 +580,19 @@ def _check_group_id(root: Path, base: str) -> None:
 
 
 def _resume_for(
-    root: Path, base: str, name: str, day: date, mock_date: date | None
+    root: Path,
+    base: str,
+    name: str,
+    day: date,
+    mock_date: date | None,
+    order_rate: int = mock_session.DEFAULT_ORDER_RATE,
 ) -> tuple[str, bool]:
     """(run id, resumed) of SDK ``name`` under ``TRADESMART_UAT_RUN_ID=base``: its own run
     (``sdk_run_id``) resumes when it exists (same trading day, same mode, same SDK); an SDK
     the earlier process never reached starts its own run fresh, once another SDK's run of the
     group passes the same resume checks; with neither, refused as before."""
     if not _RUN_ID.fullmatch(base):
-        _resume(root, base, day, mock_date)  # refuses with the run-id rule
+        _resume(root, base, day, mock_date, order_rate)  # refuses with the run-id rule
     own = sdk_run_id(base, name)
     if not _RUN_ID.fullmatch(own):
         raise Refusal(
@@ -542,16 +601,16 @@ def _resume_for(
         )
     _check_group_id(root, base)
     if (root / own / RUN_FILE_NAME).exists():
-        _resume(root, own, day, mock_date)
+        _resume(root, own, day, mock_date, order_rate)
         _check_run_sdk(root / own, name, base)
         return own, True
     for other in SDK_CODES:
         sibling = sdk_run_id(base, other)
         if sibling != own and (root / sibling / RUN_FILE_NAME).exists():
-            _resume(root, sibling, day, mock_date)
+            _resume(root, sibling, day, mock_date, order_rate)
             _check_run_sdk(root / sibling, other, base)  # the SDK its id is for, this group
             return own, False
-    _resume(root, own, day, mock_date)  # no run of the group: refused (no readable run)
+    _resume(root, own, day, mock_date, order_rate)  # no run of the group: refused
     raise Refusal(f"{RUN_ID_ENV}={base}: no run to resume; refusing")  # pragma: no cover
 
 
@@ -654,6 +713,17 @@ class MatrixSession:
     # (``mock_session.oco_switch_on``; mock mode only): the far OCO cases may send. Cancels of
     # the run's OCOs need it too (``calls._refuse_oco``), so it is kept for the teardown.
     mock_oco: bool = False
+    # The owner's GTT / AMO switch was exactly on for the run's switch date when the run opened
+    # (``mock_session.gtt_switch_on`` / ``amo_switch_on``; mock mode only, design §9 G1): the far
+    # GTT / far LIMIT AMO cases may send; re-checked before every place and modify
+    # (``mock_refusal``). Kept for the teardown: the cancels of the run's GTTs need ``mock_gtt``.
+    mock_gtt: bool = False
+    mock_amo: bool = False
+    # The run's ``order_rate_limit_per_minute`` (design §9 R1): the owner's mock-only switch
+    # (``mock_session.rate_switch``), else the SDK default 200. The harness client carries it
+    # (``matrix_session`` refuses another), a driver gets it in its environment, and the run's
+    # place pacer runs at ``batch.pace_per_minute`` of it (200 -> 180, 600 -> 540).
+    order_rate: int = mock_session.DEFAULT_ORDER_RATE
     today: Callable[[], date] = today_ist
     # The SDK whose eight state-changing calls the run exercises (``sdk_under_test``); reads stay
     # on ``client``. ``None`` is the Python SDK on ``client`` (what every run did before the seam).
@@ -675,6 +745,21 @@ class MatrixSession:
             raise Refusal("mock-session mode and UAT mode are never both on; refusing")
         if self.mock_oco and not self.mock:
             raise Refusal("the mock-session OCO switch is for mock-session mode only; refusing")
+        if (self.mock_gtt or self.mock_amo) and not self.mock:
+            raise Refusal(
+                "the mock-session GTT and AMO switches are for mock-session mode only; refusing"
+            )
+        rate = self.order_rate
+        if not mock_session.is_order_rate(rate):
+            raise Refusal(
+                f"the run's order rate {rate!r} is not an integer from "
+                f"{mock_session.MIN_ORDER_RATE} to {mock_session.MAX_ORDER_RATE}; refusing"
+            )
+        if rate != mock_session.DEFAULT_ORDER_RATE and not self.mock:
+            raise Refusal(
+                f"an order rate other than {mock_session.DEFAULT_ORDER_RATE} "
+                f"({mock_session.RATE_ENV}) is for mock-session mode only; refusing"
+            )
         if self.sdk is None:
             self.sdk = PythonSdk(self.client)
         if self.ledger.sdk_code != self.sdk.code:
@@ -682,8 +767,23 @@ class MatrixSession:
                 f"the ledger's sdk_code {self.ledger.sdk_code!r} is not the code of the SDK under "
                 f"test ({self.sdk.name}: {self.sdk.code!r})"
             )
-        self.order_pacer = OrderPacer(clock=self.clock, sleep=self.sleep)
+        self.order_pacer = OrderPacer(
+            per_second=order_calls_per_second(rate), clock=self.clock, sleep=self.sleep
+        )
         self.quote_pacer = QuotePacer(clock=self.clock, sleep=self.sleep)
+
+    @property
+    def rate_switched(self) -> bool:
+        """The owner's mock-only rate switch is on for this run (mock mode, the variable kept
+        in ``mock_environ``; the gate passed its exact phrase)."""
+        return self.mock and mock_session.RATE_ENV in self.mock_environ
+
+    def environment_refusal(self, message: str | None) -> str | None:
+        """``expect.environment_refusal`` for this run: in a rate-switched run an ``ALGO_CHK``
+        per-second refusal is an environment limit too, named with the order pacer's pace
+        (mock-session design §9 R1 addendum); elsewhere exactly as before."""
+        per_second = self.order_pacer.per_second if self.rate_switched else None
+        return expect.environment_refusal(message, per_second=per_second)
 
     @property
     def shared_dir(self) -> Path:
@@ -724,6 +824,20 @@ class MatrixSession:
             return (
                 f"mock session: the run's switch date is {self.mock_date}, today (IST) is "
                 f"{day.isoformat()}; refusing to place orders"
+            )
+        reason = mock_session.rate_refusal(self.mock_environ, day, mock=True)
+        if reason is not None:
+            return reason
+        reason = mock_session.family_switch_refusal(
+            self.mock_environ, day, gtt=self.mock_gtt, amo=self.mock_amo
+        )
+        if reason is not None:
+            return reason
+        rate = mock_session.order_rate(self.mock_environ, day)
+        if rate != self.order_rate:
+            return (
+                f"mock session: {mock_session.RATE_ENV} gives {rate} orders a minute, the run's "
+                f"clients use {self.order_rate}; refusing to place orders"
             )
         return None
 
@@ -803,12 +917,19 @@ def matrix_session(
         if reason is not None:
             raise Refusal(reason)
     mock_date = _mock_date(environ, day, base_url)
+    rate = order_rate(environ, today=day)
+    built_with = client.config.order_rate_limit_per_minute
+    if built_with != rate:  # the harness client must carry the run's rate (design §9 R1)
+        raise Refusal(
+            f"the harness client's order_rate_limit_per_minute is {built_with}, the run's order "
+            f"rate is {rate} ({mock_session.RATE_ENV}); refusing"
+        )
     ignored = safety.ignored_open_orders(environ, base_url, mock=mock_date is not None)
     resumed = False
     lock: Path | None = None
     if RUN_ID_ENV in environ:
         base = environ[RUN_ID_ENV].strip()
-        run_id, resumed = _resume_for(root, base, name, day, mock_date)
+        run_id, resumed = _resume_for(root, base, name, day, mock_date, rate)
         if resumed:
             lock = acquire_run_lock(root / run_id, environ)  # before any API call
     elif group is not None and group.base_id is not None:
@@ -821,7 +942,7 @@ def matrix_session(
         session = _open_session(
             environ, client, root, run_id, day, resumed, ignored, lock, base_id=base,
             sdk_name=name, sdk=sdk, sdk_factory=sdk_factory, group=group,
-            mock_date=mock_date, sleep=sleep, clock=clock,
+            mock_date=mock_date, order_rate=rate, sleep=sleep, clock=clock,
         )  # fmt: skip
     except BaseException:
         if lock is not None:
@@ -856,6 +977,7 @@ def _open_session(
     base_id: str,
     sdk_name: str,
     mock_date: date | None,
+    order_rate: int = mock_session.DEFAULT_ORDER_RATE,
     sdk: SdkUnderTest | None = None,
     sdk_factory: SdkFactory | None = None,
     group: RunGroup | None = None,
@@ -894,7 +1016,8 @@ def _open_session(
         return _start_run(
             environ, client, root, run_id, day, resumed, ignored, lock, sdk,
             base_id=base_id, sdk_name=sdk_name, mock_date=mock_date, group=group,
-            preflight=preflight, preflight_key=preflight_key, uat=uat, sleep=sleep, clock=clock,
+            preflight=preflight, preflight_key=preflight_key, uat=uat, order_rate=order_rate,
+            sleep=sleep, clock=clock,
         )  # fmt: skip
     except BaseException:
         if built:
@@ -920,6 +1043,7 @@ def _start_run(
     preflight: safety.LimitsPreflight,
     preflight_key: str,
     uat: bool,
+    order_rate: int = mock_session.DEFAULT_ORDER_RATE,
     sleep: Callable[[float], None],
     clock: Callable[[], float],
 ) -> MatrixSession:
@@ -928,6 +1052,11 @@ def _start_run(
     fields: dict[str, str] = {}
     if mock_date is not None:
         fields = {"environment": mock_session.ENVIRONMENT, "mock_session": mock_date.isoformat()}
+    # The owner's rate switch is on (the gate passed it: mock mode, exact phrase): recorded.
+    # Unset, the run file is what it always was.
+    rate_field: dict[str, int] = {}
+    if mock and mock_session.RATE_ENV in environ:
+        rate_field = {RATE_FIELD: order_rate}
     run_dir = root / run_id
     if not resumed:
         _create_run_dir(run_dir)
@@ -939,6 +1068,7 @@ def _start_run(
             "sdk": sdk_name,
             "group": base_id,
             **fields,
+            **rate_field,
         }
         run[preflight_key] = preflight.record()
         (run_dir / RUN_FILE_NAME).write_text(json.dumps(run, sort_keys=True), encoding="utf-8")
@@ -962,12 +1092,17 @@ def _start_run(
         mock_date=mock_date,
         mock_environ=mock_session.snapshot(environ) if mock else {},
         mock_oco=mock and mock_session.oco_switch_on(environ, day),
+        mock_gtt=mock and mock_session.gtt_switch_on(environ, day),
+        mock_amo=mock and mock_session.amo_switch_on(environ, day),
+        order_rate=order_rate,
         sleep=sleep,
         clock=clock,
         lock=lock,
     )
     if group is not None:  # one pacing budget for every SDK of the run
-        session.order_pacer, session.quote_pacer = group.pacers(clock, sleep)
+        session.order_pacer, session.quote_pacer = group.pacers(
+            clock, sleep, per_second=order_calls_per_second(order_rate)
+        )
     bind = getattr(sdk, "bind", None)
     if callable(bind):  # a driver process reports its notes, stops and raw bodies here
         bind(

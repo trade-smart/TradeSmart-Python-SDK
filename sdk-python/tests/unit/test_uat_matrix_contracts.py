@@ -130,12 +130,13 @@ FAR = "30-DEC-2026"
 def _market() -> FakeMarket:
     """Every role of the plan resolvable; NIFTY at 24,010, strikes 23,800-24,200 step 50."""
     nse = [
-        _row("NSE", "1660", "ITC-EQ"),
+        _row("NSE", "2885", "RELIANCE-EQ"),
         _row("NSE", "11915", "YESBANK-EQ", TickSize="0.01"),
         _row("NSE", "14366", "IDEA-EQ", TickSize="0.01"),
         _row("NSE", "2031", "M&M-EQ"),
+        _row("NSE", "3045", "SBIN-EQ"),
     ]
-    bse = [_row("BSE", "500875", "ITC")]
+    bse = [_row("BSE", "500325", "RELIANCE")]
     nfo = [
         _future("NFO", "100", "NIFTY", NEAR, "75"),
         _future("NFO", "101", "NIFTY", FAR, "75"),
@@ -173,11 +174,12 @@ def _market() -> FakeMarket:
         _future("MCX", "903", "GOLDPETAL", "30-NOV-2026", "1", instrument="FUTCOM"),
     ]
     quotes: dict[tuple[str, str], dict[str, str]] = {
-        ("NSE", "1660"): _quote("410.15", lc="369.15", uc="451.15"),
+        ("NSE", "2885"): _quote("410.15", lc="369.15", uc="451.15"),
         ("NSE", "11915"): _quote("19.87", ti="0.01"),
         ("NSE", "14366"): _quote("7.12", ti="0.01"),
         ("NSE", "2031"): _quote("2950.40"),
-        ("BSE", "500875"): _quote("410.20"),
+        ("NSE", "3045"): _quote("1156.30"),
+        ("BSE", "500325"): _quote("410.20"),
         ("NFO", "100"): _quote("24010", ls="75"),
         ("NFO", "101"): _quote("24100", ls="75"),
         ("NFO", "102"): _quote("52010", ls="35"),
@@ -297,24 +299,24 @@ def test_a_lot_size_the_quote_disagrees_with_leaves_the_role_unavailable() -> No
 
 def test_tick_comes_from_the_quote_else_from_the_master_and_circuits_from_the_quote() -> None:
     market = _market()
-    market.quotes[("NSE", "1660")]["ti"] = "0.10"
+    market.quotes[("NSE", "2885")]["ti"] = "0.10"
     market.quotes[("NSE", "2031")].pop("ti")
     resolved = contracts.resolve_contracts(market, TODAY)
-    itc = resolved.contracts["nse-b"]
-    assert itc.tick_size == Decimal("0.10")
-    assert (itc.resolved_lower_circuit, itc.resolved_upper_circuit) == (
+    stock = resolved.contracts["nse-b"]
+    assert stock.tick_size == Decimal("0.10")
+    assert (stock.resolved_lower_circuit, stock.resolved_upper_circuit) == (
         Decimal("369.15"),
         Decimal("451.15"),
     )
-    assert itc.resolved_last_price == Decimal("410.15")
+    assert stock.resolved_last_price == Decimal("410.15")
     assert resolved.contracts["nse-e"].tick_size == Decimal("0.05")  # master
     assert resolved.contracts["nse-e"].resolved_lower_circuit is None
 
 
 def test_a_contract_has_no_field_a_price_could_be_taken_from_by_mistake() -> None:
-    itc = contracts.resolve_contracts(_market(), TODAY).contracts["nse-b"]
+    stock = contracts.resolve_contracts(_market(), TODAY).contracts["nse-b"]
     for name in ("last_price", "lower_circuit", "upper_circuit", "lc", "uc"):
-        assert not hasattr(itc, name), name
+        assert not hasattr(stock, name), name
 
 
 def test_no_tick_anywhere_leaves_the_role_unavailable() -> None:
@@ -333,9 +335,9 @@ def test_no_tick_anywhere_leaves_the_role_unavailable() -> None:
 
 def test_cash_roles_take_the_exact_trading_symbols() -> None:
     resolved = contracts.resolve_contracts(_market(), TODAY)
-    assert resolved.contracts["nse-b"].tradingsymbol == "ITC-EQ"
+    assert resolved.contracts["nse-b"].tradingsymbol == "RELIANCE-EQ"
     assert resolved.contracts["nse-e"].tradingsymbol == "M&M-EQ"  # sent as is; encoding is M11
-    assert resolved.contracts["bse-b"].tradingsymbol == "ITC"
+    assert resolved.contracts["bse-b"].tradingsymbol == "RELIANCE"
     assert resolved.contracts["nse-b"].quantity() == 1
 
 
@@ -360,7 +362,7 @@ def test_a_role_without_any_priced_candidate_is_skipped_with_the_reason() -> Non
 
 def test_a_quote_error_counts_as_no_last_price() -> None:
     market = _market()
-    del market.quotes[("NSE", "1660")]
+    del market.quotes[("NSE", "2885")]
     resolved = contracts.resolve_contracts(market, TODAY)
     assert "no last price" in _reason(resolved, "nse-b")
     assert _kind(resolved, "nse-b") == contracts.NO_LAST_PRICE
@@ -371,8 +373,8 @@ def test_a_contract_never_exists_without_a_positive_last_price() -> None:
         Contract(
             role="nse-b",
             exchange="NSE",
-            tradingsymbol="ITC-EQ",
-            token="1660",
+            tradingsymbol="RELIANCE-EQ",
+            token="2885",
             symbol="",
             kind="eq",
             lot_size=1,
@@ -646,7 +648,13 @@ D = Decimal
 
 
 def _snap(
-    last: str, tick: str = "0.05", lc: str | None = None, uc: str | None = None
+    last: str,
+    tick: str = "0.05",
+    lc: str | None = None,
+    uc: str | None = None,
+    *,
+    llpp: str | None = None,
+    ulpp: str | None = None,
 ) -> pricing.PriceSnapshot:
     return pricing.PriceSnapshot(
         tradingsymbol="X",
@@ -654,6 +662,8 @@ def _snap(
         tick_size=D(tick),
         lower_circuit=None if lc is None else D(lc),
         upper_circuit=None if uc is None else D(uc),
+        lower_lpp=None if llpp is None else D(llpp),
+        upper_lpp=None if ulpp is None else D(ulpp),
     )
 
 
@@ -670,6 +680,21 @@ def test_far_buy_refuses_a_price_less_than_one_percent_below_the_last() -> None:
         pricing.far_buy(_snap("100", lc="99.5"))
 
 
+def test_far_buy_refuses_a_price_less_than_two_percent_below_the_last() -> None:
+    # Owner, 28 Nov 2026: a far price capped at a circuit must stay at least 2 % away.
+    assert pricing.far_buy(_snap("100", lc="98.00")) == D("98.00")
+    with pytest.raises(safety.Refusal, match="price band too narrow"):
+        pricing.far_buy(_snap("100", lc="98.05"))
+
+
+def test_far_sell_refuses_a_price_less_than_two_percent_above_the_last() -> None:
+    # Production mock session, 28 Nov 2026: RELIANCE29DEC26F at 1510.00 with uc 1525.20 (1.0 %
+    # above): the "far" SELL capped at uc filled. Owner: at least 2 % away.
+    assert pricing.far_sell(_snap("100", uc="102.00")) == D("102.00")
+    with pytest.raises(safety.Refusal, match="price band too narrow"):
+        pricing.far_sell(_snap("1510.00", tick="0.10", uc="1525.20"))
+
+
 def test_far_sell_is_ten_percent_above_ceiled_to_the_tick() -> None:
     assert pricing.far_sell(_snap("101.23")) == D("111.40")
 
@@ -681,6 +706,76 @@ def test_far_sell_is_clamped_to_the_upper_circuit_rounded_down() -> None:
 def test_far_sell_refuses_a_price_less_than_one_percent_above_the_last() -> None:
     with pytest.raises(safety.Refusal, match="well above"):
         pricing.far_sell(_snap("100", uc="100.5"))
+
+
+# -- the LPP band (spec 2026-11-14 §9: F&O quotes carry ulpp / llpp) ---------------------------
+
+
+def test_far_buy_clamped_up_to_lower_lpp() -> None:
+    # lp 100, llpp 99: the far BUY (90) is raised to 99, which is not 2 % below: not sent.
+    with pytest.raises(safety.Refusal, match=f"^{pricing.LppTooNarrow}"):
+        pricing.far_buy(_snap("100", llpp="99"))
+    # Inside the band and well away: raised to the band, rounded up to the tick.
+    assert pricing.far_buy(_snap("100", llpp="97.01")) == D("97.05")
+    assert pricing.far_buy(_snap("100", lc="5", llpp="97.01"), option=True) == D("97.05")
+    assert pricing.LppTooNarrow == "LPP band too narrow"
+
+
+def test_far_sell_clamped_down_to_upper_lpp() -> None:
+    # Production 28 Nov 2026: NIFTY01DEC26C27000 band 0.05 - 20.65; lp 0.25 → far SELL 0.30.
+    price = pricing.far_sell(_snap("0.25", llpp="0.05", ulpp="20.65"), option=True)
+    assert price == D("0.30") and price <= D("20.65") and price >= D("0.25") * pricing.WELL_ABOVE
+    # The band bites: 22.00 lowered to 20.65 (on the tick), still 2 % above 20.00: sent.
+    assert pricing.far_sell(_snap("20.00", ulpp="20.65")) == D("20.65")
+    # Rounded down to the tick: 20.67 → 20.65.
+    assert pricing.far_sell(_snap("20.00", ulpp="20.67")) == D("20.65")
+    # Lowered below 2 % above (20.37 → 20.35 < 20.40): not sent.
+    with pytest.raises(safety.Refusal, match=f"^{pricing.LppTooNarrow}"):
+        pricing.far_sell(_snap("20.00", ulpp="20.37"))
+
+
+def test_zero_lower_lpp_is_no_band() -> None:
+    # BFO option, 28 Nov 2026: le 0.00 (no lower band). A band value at or below zero is none.
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    market.quotes[("NFO", option.token)] = _quote(
+        "40", ls="75", lc="0.05", uc="400", llpp="0.00", ulpp="-1"
+    )
+    snapshot = pricing.fresh_quote(market, option)
+    assert (snapshot.lower_lpp, snapshot.upper_lpp) == (None, None)
+    assert pricing.far_buy(snapshot) == D("36.00")
+    assert pricing.far_sell(snapshot) == D("44.00")
+
+
+def test_a_fresh_quote_carries_the_lpp_band() -> None:
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    market.quotes[("NFO", option.token)] = _quote(
+        "40", ls="75", lc="0.05", uc="400", llpp="39.25", ulpp="40.75"
+    )
+    snapshot = pricing.fresh_quote(market, option)
+    assert (snapshot.lower_lpp, snapshot.upper_lpp) == (D("39.25"), D("40.75"))
+    with pytest.raises(safety.Refusal, match=f"^{pricing.LppTooNarrow}"):
+        pricing.far_buy(snapshot, option=True)
+    with pytest.raises(safety.Refusal, match=f"^{pricing.LppTooNarrow}"):
+        pricing.far_sell(snapshot, option=True)
+
+
+def test_no_band_prices_as_before() -> None:
+    # An equity quote has no ulpp / llpp: the prices are exactly the circuit-only ones.
+    market = _market()
+    stock = contracts.resolve_contracts(market, TODAY).contracts["nse-b"]
+    market.quotes[("NSE", "2885")] = _quote("100", lc="94.97", uc="105.03")
+    snapshot = pricing.fresh_quote(market, stock)
+    assert (snapshot.lower_lpp, snapshot.upper_lpp) == (None, None)
+    assert pricing.far_buy(snapshot) == D("95.00")
+    assert pricing.far_sell(snapshot) == D("105.00")
+    # A band wider than the far prices changes nothing either.
+    wide = _snap("100", llpp="50", ulpp="150")
+    assert (pricing.far_buy(wide), pricing.far_sell(wide)) == (D("90.00"), D("110.00"))
+    # A circuit narrower than the band keeps the circuit's own refusal words.
+    with pytest.raises(safety.Refusal, match="^price band too narrow"):
+        pricing.far_buy(_snap("100", lc="98.05", llpp="90"))
 
 
 @pytest.mark.parametrize(("last", "tick"), [("0", "0.05"), ("-1", "0.05"), ("100", "0")])
@@ -726,9 +821,9 @@ def test_at_last_rounds_toward_a_fill() -> None:
     ],
 )
 def test_pricing_cannot_be_called_with_a_contract(price: Any) -> None:
-    itc = contracts.resolve_contracts(_market(), TODAY).contracts["nse-b"]
+    stock = contracts.resolve_contracts(_market(), TODAY).contracts["nse-b"]
     with pytest.raises(TypeError, match="fresh_quote"):
-        price(itc)
+        price(stock)
 
 
 def test_a_fresh_quote_prices_the_order_not_the_resolution_snapshot() -> None:
@@ -748,23 +843,36 @@ def test_a_fresh_quote_prices_the_order_not_the_resolution_snapshot() -> None:
 
 def test_a_fresh_quote_takes_the_tick_from_the_quote_else_from_the_contract() -> None:
     market = _market()
-    itc = contracts.resolve_contracts(market, TODAY).contracts["nse-b"]
-    market.quotes[("NSE", "1660")] = _quote("400", ti="0.10")
-    assert pricing.fresh_quote(market, itc).tick_size == D("0.10")
-    market.quotes[("NSE", "1660")].pop("ti")
-    assert pricing.fresh_quote(market, itc).tick_size == itc.tick_size
+    stock = contracts.resolve_contracts(market, TODAY).contracts["nse-b"]
+    market.quotes[("NSE", "2885")] = _quote("400", ti="0.10")
+    assert pricing.fresh_quote(market, stock).tick_size == D("0.10")
+    market.quotes[("NSE", "2885")].pop("ti")
+    assert pricing.fresh_quote(market, stock).tick_size == stock.tick_size
 
 
 @pytest.mark.parametrize("quote", [None, {"lp": "0"}, {"lp": "-1"}, {"ti": "0.05"}])
 def test_a_fresh_quote_without_a_last_price_refuses(quote: dict[str, str] | None) -> None:
     market = _market()
-    itc = contracts.resolve_contracts(market, TODAY).contracts["nse-b"]
+    stock = contracts.resolve_contracts(market, TODAY).contracts["nse-b"]
     if quote is None:
-        del market.quotes[("NSE", "1660")]
+        del market.quotes[("NSE", "2885")]
     else:
-        market.quotes[("NSE", "1660")] = quote
-    with pytest.raises(safety.Refusal, match="ITC-EQ"):
-        pricing.fresh_quote(market, itc)
+        market.quotes[("NSE", "2885")] = quote
+    with pytest.raises(safety.Refusal, match="RELIANCE-EQ"):
+        pricing.fresh_quote(market, stock)
+
+
+@pytest.mark.parametrize("lp", ["0.05", "0.04"])
+def test_a_fresh_quote_at_the_lower_circuit_refuses(lp: str) -> None:
+    # Production mock session, 28 Nov 2026: SENSEX26D0391300CE quoted lp 0.05 with lc 0.05 (no
+    # trade printed yet) while BSE's LPP band wanted a SELL of at least 36; the "far" SELL went
+    # out at 0.10 and was refused. A last price at or below the lower circuit is no price to
+    # price from.
+    market = _market()
+    stock = contracts.resolve_contracts(market, TODAY).contracts["nse-b"]
+    market.quotes[("NSE", "2885")] = _quote(lp, lc="0.05", uc="2189.95")
+    with pytest.raises(safety.Refusal, match="lower circuit"):
+        pricing.fresh_quote(market, stock)
 
 
 def test_a_fresh_quote_with_another_lot_size_refuses() -> None:
@@ -776,13 +884,13 @@ def test_a_fresh_quote_with_another_lot_size_refuses() -> None:
 
 
 def test_a_fresh_quote_lets_an_expired_session_through() -> None:
-    itc = contracts.resolve_contracts(_market(), TODAY).contracts["nse-b"]
+    stock = contracts.resolve_contracts(_market(), TODAY).contracts["nse-b"]
     expired = ExpiredSession(
         AuthenticationError("Session Expired", endpoint="GetQuotes", http_status=401),
         on="quote",
     )
     with pytest.raises(AuthenticationError):
-        pricing.fresh_quote(expired, itc)
+        pricing.fresh_quote(expired, stock)
 
 
 # -- the case table ---------------------------------------------------------------------------
@@ -1123,8 +1231,8 @@ def test_the_expectations_file_starts_as_an_empty_versioned_skeleton() -> None:
     [
         "fills-nfo-banknifty-f-mis-lmt-day-buy-partial",
         "fills-nfo-banknifty-f-mis-lmt-day-sell-partial-close",
-        "cobo-nse-t-co-lmt-day-buy-fill",
-        "cobo-nse-t-bo-lmt-day-buy-fill",
+        "cobo-nse-l-co-lmt-day-buy-fill",
+        "cobo-nse-l-bo-lmt-day-buy-fill",
         "hold-nse-hold-cnc-lmt-day-sell-fill",
     ],
 )
@@ -1194,6 +1302,12 @@ def test_far_option_prices_keep_the_circuit_clamp_and_the_one_percent_refusal() 
 
 def test_is_lpp_refusal() -> None:
     assert expect.is_lpp_refusal("17070: The Price is out of the current LPP range.")
+    # BSE's wording (production mock session, 28 Nov 2026, BFO SENSEX option SELLs)
+    for bse in (
+        "SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]",
+        "BUY ORDER PRICE [120.00000000] IS BEYOND LPP LIMIT: [98.00000000]",
+    ):
+        assert expect.is_lpp_refusal(bse)
     assert not expect.is_lpp_refusal("RED:RULE:{Check circuit limit ...}")
     assert not expect.is_lpp_refusal(None)
 
@@ -1204,3 +1318,34 @@ def test_is_order_rate_refusal() -> None:
     assert not expect.is_order_rate_refusal("exceeds Limit 10 per second")
     assert not expect.is_order_rate_refusal("RED:RULE:{Turnover limit}")
     assert not expect.is_order_rate_refusal(None)
+
+
+# -- the liquid cash role for the CO/BO fill cases (owner, 2026-11-28) ------------------------
+
+
+def test_the_liquid_cash_role_is_sbin_and_the_low_tick_role_stays_first_on_yesbank() -> None:
+    resolved = contracts.resolve_contracts(_market(), TODAY)
+    assert resolved.contracts["nse-l"].tradingsymbol == "SBIN-EQ"
+    assert resolved.contracts["nse-l"].quantity() == 1
+    assert resolved.contracts["nse-t"].tradingsymbol == "YESBANK-EQ"
+
+
+def test_the_cobo_fill_cases_use_the_liquid_cash_role() -> None:
+    from tests.live_orders.uat_matrix import cases_cobo
+
+    fills = [c for c in cases_cobo.family_cases() if c.id.endswith("-fill")]
+    assert sorted(c.id for c in fills) == [
+        "cobo-nse-l-bo-lmt-day-buy-fill",
+        "cobo-nse-l-co-lmt-day-buy-fill",
+    ]
+    assert {c.role for c in fills} == {"nse-l"}
+
+
+def test_a_contracts_file_saved_before_the_liquid_role_is_refused(tmp_path: Path) -> None:
+    contracts.resolve_contracts(_market(), TODAY, run_dir=tmp_path)
+    path = tmp_path / "contracts.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["contracts"]["nse-l"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(safety.Refusal, match="nse-l"):
+        contracts.resolve_contracts(NoCalls(), TODAY, run_dir=tmp_path)

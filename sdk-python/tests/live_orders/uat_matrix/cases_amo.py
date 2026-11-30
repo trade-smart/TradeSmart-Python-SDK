@@ -36,9 +36,15 @@ its tests; it also runs when the batch raised) fails with CHECK THE ACCOUNT, and
 ``open_amo_notice`` (the end of the session, read-only: after Ctrl-C or a teardown that did not
 confirm every order final) lists the run's AMO orders for a human.
 
-**Never in a mock session** (``session.mock``): every case skips with nothing sent
-(``mock_session.NO_AMO_GTT``: an AMO is stored past the session), and ``calls`` refuses any
-place with ``amo`` set.
+**In a mock session** (``session.mock``) only behind the owner's AMO switch
+``TRADESMART_LIVE_MOCK_AMO`` (exactly ``amo in mock session <today's IST date>``;
+``session.mock_amo``; design §9 G1-G4): without it every case skips with nothing sent
+(``mock_session.NO_AMO_GTT``: an AMO is stored past the session) and ``calls`` refuses any place
+with ``amo`` set. With it only the far LIMIT DAY cases run (``mock_session.MOCK_AMO_CASES``; the
+rest skip, ``MOCK_AMO_FAR_ONLY``; ``calls`` refuses any other AMO and any AMO that is not a
+LIMIT order), judged ``record`` with the status seen and the AMO window (``notes["mock_amo"]``:
+how a mock session treats an AMO is learnt, not assumed), and ``mock_cleanup`` after the module
+cancels the run's own AMOs and confirms them final (else CHECK THE ACCOUNT).
 """
 
 from __future__ import annotations
@@ -62,7 +68,7 @@ from tests.live_orders.safety import (
     is_final,
     status_of,
 )
-from tests.live_orders.uat_matrix import batch, family
+from tests.live_orders.uat_matrix import batch, calls, family
 from tests.live_orders.uat_matrix.batch import BatchItem, CaseResult, MatrixRun, Placed
 from tests.live_orders.uat_matrix.cases import FULL, RECORD, REJECT, REST, SMOKE, Case
 from tests.live_orders.uat_matrix.contracts import Contract
@@ -158,6 +164,10 @@ AMO_CASES: list[Case] = [
     _case("nse-b", "CNC", "LMT", "DAY", "BUY", RECORD),
     INSIDE_PROBE,
 ]
+# The mock-session clean-up's record (``mock_cleanup``; not a case of the matrix table).
+MOCK_CLEANUP = _case(
+    "nse-b", "MIS", "LMT", "DAY", "BUY", RECORD, tier=SMOKE, suffix="-mock-cleanup"
+)
 
 
 # -- windows ----------------------------------------------------------------------------------
@@ -311,10 +321,47 @@ def _modified(case: Case) -> bool:
     )  # fmt: skip
 
 
-def items(cases: Iterable[Case], clock: Callable[[], datetime]) -> list[BatchItem]:
+def window_seen(case: Case, now: datetime) -> dict[str, Any]:
+    """The AMO window as this run saw it at ``now`` (G4: recorded with every AMO of a mock
+    session): the segment, the IST time and whether ``refusal`` let an AMO go."""
+    reason = refusal(case, now)
+    return {
+        "segment": case.segment,
+        "seen_at": f"{now.astimezone(IST):%a %Y-%m-%d %H:%M} IST",
+        "open": reason is None,
+        "reason": reason,
+    }
+
+
+def _mock_record(clock: Callable[[], datetime], modify: bool) -> batch.Hook:
+    """The mock-session hook (design §9 G4: how a mock session treats an AMO is learnt, not
+    assumed): the AMO's observed status while it rests and the AMO window seen go to the case
+    record (``notes["mock_amo"]``); then the usual one modify (``nudge``) of a LMT DAY AMO."""
+
+    def hook(placed: Placed) -> None:
+        placed.notes["mock_amo"] = {
+            "status": status_of(placed.row),
+            "amo_flag": None if placed.row is None else placed.row.raw.get("amo"),
+            "amo_window": window_seen(placed.case, clock()),
+        }
+        if modify:
+            nudge(placed)
+
+    return hook
+
+
+def items(
+    cases: Iterable[Case], clock: Callable[[], datetime], *, mock: bool = False
+) -> list[BatchItem]:
     """The batch items: every order an AMO (the window checked again at ``clock()`` right
-    before its place); the LMT DAY ones modified once while resting."""
+    before its place); the LMT DAY ones modified once while resting. In a mock session
+    (``mock``) every AMO's status and window are recorded first (``_mock_record``)."""
     plan = checked_plan(clock)
+    if mock:
+        return [
+            BatchItem(case, plan=plan, after_settle=_mock_record(clock, _modified(case)))
+            for case in cases
+        ]
     return [
         BatchItem(case, plan=plan, after_settle=nudge if _modified(case) else None)
         for case in cases
@@ -350,7 +397,7 @@ def _run_ready(run: MatrixRun, ready: list[Case]) -> dict[str, CaseResult]:
         if unlock:
             issues.canary_passed.add("bfo")
         if ready:
-            results.update(family.run_cases(run, items(ready, run.now)))
+            results.update(family.run_cases(run, items(ready, run.now, mock=run.session.mock)))
     finally:
         if not had:
             issues.canary_passed.discard("bfo")
@@ -396,18 +443,34 @@ def confirmed_final(ledger: Ledger) -> set[str]:
     return found
 
 
-def _mock_skips(cases: Sequence[Case]) -> dict[str, CaseResult]:
-    reason = mock_session.NO_AMO_GTT
+def _mock_skips(
+    cases: Iterable[Case], reason: str = mock_session.NO_AMO_GTT
+) -> dict[str, CaseResult]:
     return {c.id: CaseResult(c.id, batch.SKIP, reason, canary=c.canary) for c in cases}
+
+
+def _mock_split(
+    session: MatrixSession, cases: Sequence[Case]
+) -> tuple[dict[str, CaseResult], list[Case]]:
+    """In a mock session: (the skips, the cases that may run). Without the owner's AMO switch
+    every case skips (``NO_AMO_GTT``); with it only the far LIMIT AMO cases may run
+    (``mock_session.MOCK_AMO_CASES``; the rest ``MOCK_AMO_FAR_ONLY``). Elsewhere all may run."""
+    if not session.mock:
+        return {}, list(cases)
+    if not session.mock_amo:
+        return _mock_skips(cases), []
+    far = [c for c in cases if c.id in mock_session.MOCK_AMO_CASES]
+    rest = [c for c in cases if c.id not in mock_session.MOCK_AMO_CASES]
+    return _mock_skips(rest, mock_session.MOCK_AMO_FAR_ONLY), far
 
 
 def run_amo(run: MatrixRun, cases: Sequence[Case], now: datetime) -> dict[str, CaseResult]:
     """Every case's result: refused by its window at ``now`` (skip, nothing sent), else from
-    one batch (each place checks its window again at ``run.now()``). In a mock session every
-    case skips with nothing sent (``mock_session.NO_AMO_GTT``: an AMO outlives the session)."""
-    if run.session.mock:
-        return _mock_skips(cases)
-    results: dict[str, CaseResult] = {}
+    one batch (each place checks its window again at ``run.now()``). In a mock session nothing
+    is sent without the owner's AMO switch (``mock_session.NO_AMO_GTT``: an AMO outlives the
+    session); with it only the far LIMIT AMO cases run (``_mock_split``), each judged
+    ``record`` with its status and the AMO window seen (design §9 G2, G4)."""
+    results, cases = _mock_split(run.session, cases)
     ready: list[Case] = []
     for case in cases:
         reason = refusal(case, now)
@@ -424,15 +487,17 @@ def module_results(
     request: Any, session: MatrixSession, now: datetime | None = None
 ) -> Mapping[str, CaseResult]:
     """The module's batch: its selected cases at ``now`` (the run opens only when one may
-    run now; never in a mock session)."""
+    run now; in a mock session only behind the owner's AMO switch, far LIMIT cases only)."""
     moment = now if now is not None else datetime.now(IST)
     selected = family.selected_cases(request)
-    if session.mock:
-        return _mock_skips(selected)
-    if not any(refusal(c, moment) is None for c in selected):
+    skipped, may_run = _mock_split(session, selected)
+    if not any(refusal(c, moment) is None for c in may_run):
         return {
-            c.id: CaseResult(c.id, batch.SKIP, refusal(c, moment) or "", canary=c.canary)
-            for c in selected
+            **skipped,
+            **{
+                c.id: CaseResult(c.id, batch.SKIP, refusal(c, moment) or "", canary=c.canary)
+                for c in may_run
+            },
         }
     return run_amo(family.run_for(session), selected, moment)
 
@@ -510,6 +575,163 @@ def _guard_check(session: MatrixSession) -> str | None:
     if session.interrupted or amo_orders(session.ledger) == ([], []):
         return None
     return left_open_failure(session)
+
+
+# -- the mock-session clean-up (design §9 G3) -----------------------------------------------------
+
+
+def _is_amo_case(ledger: Ledger, tag: str) -> bool:
+    return (ledger.case_of(tag) or "").startswith(f"{FAMILY}-")
+
+
+def mock_cleanup(run: MatrixRun) -> CaseResult:
+    """G3, in a mock session only, after the AMO cases: every AMO this run placed (the ledger's
+    order ids of its AMO cases; never another order) that the book does not show final is
+    cancelled once (``calls.cancel``; one CancelOrder per order per run: one the batch already
+    cancelled is not sent again), then the book is read again and each AMO confirmed final. An
+    AMO still open, one missing from the book, a cancel whose outcome is unknown, an AMO place
+    whose outcome is unknown or a book that cannot be read is CHECK THE ACCOUNT (the segment's
+    breaker trips): it would reach the exchange at the next open. The session teardown cancels
+    the run's orders again (``calls.teardown``). After Ctrl-C nothing is sent (CHECK THE
+    ACCOUNT: the cleanup tool); outside a mock session, or when the run placed no AMO, nothing
+    is read or sent (a skip). One record, ``MOCK_CLEANUP``."""
+    session = run.session
+    ledger = session.ledger
+    if not session.mock:
+        return _cleanup_finish(
+            run, batch.SKIP, "not a mock session: the session teardown cleans up"
+        )
+    ids = sorted(o for o in ledger.ours() if _is_amo_case(ledger, ledger.tag_of(o) or ""))
+    unknown = sorted(
+        t
+        for t in ledger.tags()
+        if _is_amo_case(ledger, t) and (t in ledger.flagged_tags() or ledger.pending_tag(t))
+    )
+    if not ids and not unknown:
+        return _cleanup_finish(run, batch.SKIP, "the run placed no AMO: nothing to clean up")
+    if session.interrupted:
+        what = "interrupted (Ctrl-C): nothing cancelled; run the cleanup tool for the run's AMOs"
+        return _cleanup_check(run, [what])
+    problems: list[str] = []
+    if unknown:
+        problems.append(f"AMO place(s) with an unknown outcome: tag(s) {', '.join(unknown)}")
+    notes: dict[str, Any] = {}
+    cancelled, waiting = _cancel_open_amos(run, ids, problems, notes)
+    notes["amos_cancelled"] = cancelled
+    left, unreadable = _still_open(session, waiting)
+    if left and unreadable:
+        problems.append(
+            f"orders() could not be read to confirm AMO order(s) {', '.join(left)} of the run "
+            "final after the cancel"
+        )
+    elif left:
+        problems.append(f"AMO order(s) {', '.join(left)} of the run still open after the cancel")
+    if problems:
+        return _cleanup_check(run, problems, notes)
+    _note_final(session, ids)
+    return _cleanup_finish(
+        run,
+        batch.PASS,
+        f"cancelled {len(cancelled)} AMO(s) of the run and confirmed all {len(ids)} final; "
+        "nothing else touched",
+        notes,
+        order_ids=cancelled,
+    )
+
+
+def _cancel_open_amos(
+    run: MatrixRun, ids: list[str], problems: list[str], notes: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """One book read, then one cancel per open AMO of the run not cancelled before: (cancelled,
+    the ids to confirm final); problems are appended."""
+    session = run.session
+    ledger = session.ledger
+    book = read_book(session.client, attempts=session.lookup_attempts,
+                     interval=session.lookup_interval, sleep=session.sleep)  # fmt: skip
+    if book is None:
+        problems.append("orders() could not be read: the run's AMOs are not confirmed final")
+        return [], []
+    rows = {(o.order_id or "").strip(): o for o in book}
+    done = confirmed_final(ledger)
+    cancelled: list[str] = []
+    waiting: list[str] = []
+    for order_id in ids:
+        row = rows.get(order_id)
+        if row is None:
+            if order_id not in done:
+                problems.append(f"AMO {order_id} of the run is not in orders()")
+            continue
+        if is_final(status_of(row)):
+            continue
+        waiting.append(order_id)
+        if ledger.cancel_sent(order_id) or order_id in ledger.flagged():
+            continue  # one CancelOrder per order per run: confirmed (or not) below
+        tag = ledger.tag_of(order_id) or ""
+        ref = calls.CaseRef(ledger.case_of(tag) or MOCK_CLEANUP.id, ledger.segment_of(tag) or "nse")
+        try:
+            outcome = calls.cancel(session, order_id, ref)
+        except Refusal as exc:
+            notes.setdefault("cancel_refused", []).append(exc.reason)
+            continue
+        if outcome.check_the_account:
+            problems.append(f"AMO {order_id}: cancel outcome unknown")
+        elif outcome.verdict in (calls.ACKNOWLEDGED, calls.RESOLVED):
+            cancelled.append(order_id)
+    return cancelled, waiting
+
+
+def _still_open(session: MatrixSession, waiting: list[str]) -> tuple[list[str], bool]:
+    """(the ids of ``waiting`` the book does not show final within ``confirm_seconds``, whether
+    the last read of the book failed: then they are unconfirmed, not known to be open)."""
+    left = list(waiting)
+    unreadable = False
+    deadline = session.clock() + session.confirm_seconds
+    while left:
+        book = read_book(session.client, attempts=1)
+        unreadable = book is None
+        if book is not None:
+            final = {(o.order_id or "").strip() for o in book if is_final(status_of(o))}
+            left = [i for i in left if i not in final]
+        if not left or session.clock() >= deadline:
+            break
+        session.sleep(session.poll_interval)
+    if left:
+        session.ledger.note("amo_left_open", order_ids=left)
+    return left, unreadable and bool(left)
+
+
+def _cleanup_finish(
+    run: MatrixRun,
+    verdict: str,
+    reason: str,
+    notes: Mapping[str, Any] | None = None,
+    *,
+    order_ids: Sequence[str] = (),
+) -> CaseResult:
+    case = MOCK_CLEANUP
+    written = run.recorder.write(
+        {
+            "case_id": case.id,
+            "family": case.family,
+            "role": case.role,
+            "segment": case.segment,
+            "tier": case.tier,
+            "canary": False,
+            "notes": dict(notes or {}),
+            "verdict": verdict,
+            "reason": reason,
+            "issue": None,
+        }
+    )
+    return CaseResult(case.id, verdict, reason, order_ids=list(order_ids), record=written)
+
+
+def _cleanup_check(
+    run: MatrixRun, problems: list[str], notes: Mapping[str, Any] | None = None
+) -> CaseResult:
+    what = "; ".join(problems)
+    run.session.guard.note_check_the_account(MOCK_CLEANUP.segment, what)
+    return _cleanup_finish(run, batch.CHECK, f"{CHECK_THE_ACCOUNT}: {what}", notes)
 
 
 # -- the end of the session (read-only) ---------------------------------------------------------

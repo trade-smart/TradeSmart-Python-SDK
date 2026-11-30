@@ -1,6 +1,8 @@
 """The UAT matrix's contracts: one per role, chosen once per run from the day's data (read-only).
 
-Roles (owner answer U6): NSE ``ITC-EQ``, a low-priced small-tick stock and ``M&M-EQ``; BSE ``ITC``
+Roles (owner answer U6; ITC replaced by RELIANCE, owner 2026-11-27): NSE ``RELIANCE-EQ``, a
+low-priced
+small-tick stock and ``M&M-EQ``; BSE ``RELIANCE``
 (the F26 canary); NFO NIFTY and BANKNIFTY index futures with a CE and PE ladder (ATM, ITM 1-2,
 OTM 1-2 strikes), one stock future and one stock option; BFO SENSEX future (``BSXFUT``) and ATM
 options (``BSXOPT``, strike column ``Strike``); MCX CRUDEOIL, GOLD, GOLDM and GOLDPETAL futures.
@@ -177,10 +179,14 @@ class OptionRoles:
 
 
 CASH: tuple[CashRole, ...] = (
-    CashRole("nse-b", "NSE", ("ITC-EQ",)),
+    CashRole("nse-b", "NSE", ("RELIANCE-EQ",)),
     CashRole("nse-t", "NSE", LOW_TICK_CANDIDATES),
+    # nse-l: only the CO/BO fills (cobo-nse-l-...); no other fixed role uses SBIN-EQ (the hold
+    # family's nse-hold contract comes from the account's holdings: it may be SBIN-EQ, and then
+    # shares its position-ceiling entry)
+    CashRole("nse-l", "NSE", ("SBIN-EQ",)),
     CashRole("nse-e", "NSE", ("M&M-EQ",)),
-    CashRole("bse-b", "BSE", ("ITC",)),  # BSE cash symbols carry no "-EQ"
+    CashRole("bse-b", "BSE", ("RELIANCE",)),  # BSE cash symbols carry no "-EQ"
 )
 FUTURES: tuple[FutureRole, ...] = (
     FutureRole("nfo-nifty-f", "NFO", "FUTIDX", ("NIFTY",)),

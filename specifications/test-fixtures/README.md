@@ -13,7 +13,7 @@ exactly one of the tables below.
 | `limits_success.json` | `Limits` success example: same structure and values as the docs example (no ids in it). |
 | `gen_acs_tok_success.json` | `GenAcsTok` success example: same structure as the docs; ids, tokens and name replaced with synthetic values. |
 | `search_scrip_success.json` | `SearchScrip` success example (3 of the docs' results: BSE, NSE, NFO future); values as in the official example (public instrument data, no ids). |
-| `get_quotes_success.json` | `GetQuotes` success example (includes `lut`); same values as the docs example (public market data). |
+| `get_quotes_success.json` | `GetQuotes` success example (includes `lut`); same values as the docs example (public market data), except `ulpp` / `llpp`, which are synthetic (an equity sends neither; for parsing tests only). In `ws_messages.json` the depth frame `ue` / `le` are likewise synthetic (`0.00` as sent for a BFO option). |
 | `security_info_success.json` | `GetSecurityInfo` success example (key `symname`); same values as the docs example. |
 | `option_chain_success.json` | `GetOptionChain` success example trimmed to 4 contracts (CE/PE at 2280 and 2300); tokens for the two PE rows are synthetic. |
 | `tpseries_success.json` | `TPSeries` success example: first 5 candles (newest first) of the official Postman example; public market data. |

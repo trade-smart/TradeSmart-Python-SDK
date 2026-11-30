@@ -1,0 +1,90 @@
+{
+  "description": "Touchline key holders (sdk-behaviour.md 9.4, 9.9). Each case starts from a CONNECTED stream with no subscriptions and runs its steps in order. op: client_sub (the client's subscribe_touchline), client_unsub (the client's unsubscribe_touchline), chain_acquire / chain_release (live chain holder, named by holder, takes or gives up keys; a recentre is an acquire of the new window then a release of the dropped keys, a close releases every key the chain holds). holder is null for the client ops. expect_sent.t / expect_sent.u are the keys sent in a t / u request by that step (empty: no request), compared as sets. expect_client_delivered lists, among the keys named anywhere in that case, those whose ticks (tk, tf) reach the client's handlers (on_message, on_touchline, iteration) after the step, sorted: a tick is withheld only when its key is held by at least one chain and not by the client, so keys the client holds and keys no one holds (late ticks after a u) are delivered.",
+  "cases": [
+    {
+      "name": "client_then_chain_same_key",
+      "steps": [
+        {"op": "client_sub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": ["NFO|1001"], "u": []}, "expect_client_delivered": ["NFO|1001", "NFO|1002"]},
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1001", "NFO|1002"], "expect_sent": {"t": ["NFO|1002"], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1001", "NFO|1002"], "expect_sent": {"t": [], "u": ["NFO|1002"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002"]},
+        {"op": "client_unsub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": [], "u": ["NFO|1001"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002"]}
+      ]
+    },
+    {
+      "name": "chain_then_client_same_key",
+      "steps": [
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1001", "NFO|1002"], "expect_sent": {"t": ["NFO|1001", "NFO|1002"], "u": []}, "expect_client_delivered": []},
+        {"op": "client_sub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": ["NFO|1001"], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1001", "NFO|1002"], "expect_sent": {"t": [], "u": ["NFO|1002"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002"]},
+        {"op": "client_unsub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": [], "u": ["NFO|1001"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002"]}
+      ]
+    },
+    {
+      "name": "two_chains_overlapping_released_in_order",
+      "steps": [
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1001", "NFO|1002", "NFO|1003"], "expect_sent": {"t": ["NFO|1001", "NFO|1002", "NFO|1003"], "u": []}, "expect_client_delivered": ["NFO|1004"]},
+        {"op": "chain_acquire", "holder": "B", "keys": ["NFO|1002", "NFO|1003", "NFO|1004"], "expect_sent": {"t": ["NFO|1004"], "u": []}, "expect_client_delivered": []},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1001", "NFO|1002", "NFO|1003"], "expect_sent": {"t": [], "u": ["NFO|1001"]}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "chain_release", "holder": "B", "keys": ["NFO|1002", "NFO|1003", "NFO|1004"], "expect_sent": {"t": [], "u": ["NFO|1002", "NFO|1003", "NFO|1004"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002", "NFO|1003", "NFO|1004"]}
+      ]
+    },
+    {
+      "name": "two_chains_overlapping_released_in_reverse_order",
+      "steps": [
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1001", "NFO|1002", "NFO|1003"], "expect_sent": {"t": ["NFO|1001", "NFO|1002", "NFO|1003"], "u": []}, "expect_client_delivered": ["NFO|1004"]},
+        {"op": "chain_acquire", "holder": "B", "keys": ["NFO|1002", "NFO|1003", "NFO|1004"], "expect_sent": {"t": ["NFO|1004"], "u": []}, "expect_client_delivered": []},
+        {"op": "chain_release", "holder": "B", "keys": ["NFO|1002", "NFO|1003", "NFO|1004"], "expect_sent": {"t": [], "u": ["NFO|1004"]}, "expect_client_delivered": ["NFO|1004"]},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1001", "NFO|1002", "NFO|1003"], "expect_sent": {"t": [], "u": ["NFO|1001", "NFO|1002", "NFO|1003"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002", "NFO|1003", "NFO|1004"]}
+      ]
+    },
+    {
+      "name": "client_unsubscribe_of_chain_held_key",
+      "steps": [
+        {"op": "client_sub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": ["NFO|1001"], "u": []}, "expect_client_delivered": ["NFO|1001", "NFO|1002"]},
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1001", "NFO|1002"], "expect_sent": {"t": ["NFO|1002"], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "client_unsub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": [], "u": []}, "expect_client_delivered": []},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1001", "NFO|1002"], "expect_sent": {"t": [], "u": ["NFO|1001", "NFO|1002"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002"]}
+      ]
+    },
+    {
+      "name": "client_unsubscribe_mixed_keys_skips_chain_held",
+      "steps": [
+        {"op": "client_sub", "holder": null, "keys": ["NFO|1001", "NFO|1002", "NFO|1003"], "expect_sent": {"t": ["NFO|1001", "NFO|1002", "NFO|1003"], "u": []}, "expect_client_delivered": ["NFO|1001", "NFO|1002", "NFO|1003"]},
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1002"], "expect_sent": {"t": [], "u": []}, "expect_client_delivered": ["NFO|1001", "NFO|1002", "NFO|1003"]},
+        {"op": "client_unsub", "holder": null, "keys": ["NFO|1001", "NFO|1002", "NFO|1003"], "expect_sent": {"t": [], "u": ["NFO|1001", "NFO|1003"]}, "expect_client_delivered": ["NFO|1001", "NFO|1003"]},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1002"], "expect_sent": {"t": [], "u": ["NFO|1002"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002", "NFO|1003"]}
+      ]
+    },
+    {
+      "name": "client_resubscribe_sends_t_again",
+      "steps": [
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1001"], "expect_sent": {"t": ["NFO|1001"], "u": []}, "expect_client_delivered": []},
+        {"op": "client_sub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": ["NFO|1001"], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "client_unsub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": [], "u": []}, "expect_client_delivered": []},
+        {"op": "client_sub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": ["NFO|1001"], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "client_sub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": ["NFO|1001"], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1001"], "expect_sent": {"t": [], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "client_unsub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": [], "u": ["NFO|1001"]}, "expect_client_delivered": ["NFO|1001"]}
+      ]
+    },
+    {
+      "name": "recenter_acquires_new_then_releases_dropped",
+      "steps": [
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1001", "NFO|1002", "NFO|1003"], "expect_sent": {"t": ["NFO|1001", "NFO|1002", "NFO|1003"], "u": []}, "expect_client_delivered": ["NFO|1004"]},
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1002", "NFO|1003", "NFO|1004"], "expect_sent": {"t": ["NFO|1004"], "u": []}, "expect_client_delivered": []},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1001"], "expect_sent": {"t": [], "u": ["NFO|1001"]}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1002", "NFO|1003", "NFO|1004"], "expect_sent": {"t": [], "u": ["NFO|1002", "NFO|1003", "NFO|1004"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002", "NFO|1003", "NFO|1004"]}
+      ]
+    },
+    {
+      "name": "recenter_keeps_client_held_dropped_key",
+      "steps": [
+        {"op": "client_sub", "holder": null, "keys": ["NFO|1001"], "expect_sent": {"t": ["NFO|1001"], "u": []}, "expect_client_delivered": ["NFO|1001", "NFO|1002", "NFO|1003"]},
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1001", "NFO|1002"], "expect_sent": {"t": ["NFO|1002"], "u": []}, "expect_client_delivered": ["NFO|1001", "NFO|1003"]},
+        {"op": "chain_acquire", "holder": "A", "keys": ["NFO|1002", "NFO|1003"], "expect_sent": {"t": ["NFO|1003"], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1001"], "expect_sent": {"t": [], "u": []}, "expect_client_delivered": ["NFO|1001"]},
+        {"op": "chain_release", "holder": "A", "keys": ["NFO|1002", "NFO|1003"], "expect_sent": {"t": [], "u": ["NFO|1002", "NFO|1003"]}, "expect_client_delivered": ["NFO|1001", "NFO|1002", "NFO|1003"]}
+      ]
+    }
+  ]
+}

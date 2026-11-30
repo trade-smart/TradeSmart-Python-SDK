@@ -76,6 +76,11 @@ def _load_generator() -> ModuleType:
 
 gen = _load_generator()
 
+# Written by hand from ../sdk-behaviour.md 9.9 (own shapes, not generated): listed in the README
+# and allowed in the folder, but neither regenerated nor read by the generic checks here. The one
+# list lives in the generator, next to FILES.
+HAND_WRITTEN_FILES: frozenset[str] = gen.HAND_WRITTEN
+
 
 def _no_constant(name: str) -> Any:
     raise AssertionError(f"NaN/Infinity ({name}) is not allowed in a vector file")
@@ -157,17 +162,30 @@ def test_listed_file_exists(name: str) -> None:
     assert (CONFORMANCE / name).is_file(), f"{name} is missing: run scripts/gen_conformance.py"
 
 
+def test_hand_written_files_are_not_generated() -> None:
+    assert frozenset({"chain_window.json", "chain_holders.json"}) == HAND_WRITTEN_FILES
+    assert not HAND_WRITTEN_FILES & EXPECTED_FILES
+    assert not HAND_WRITTEN_FILES & set(gen.FILES)
+
+
+@pytest.mark.parametrize("name", sorted(HAND_WRITTEN_FILES))
+def test_hand_written_file_exists_and_is_json(name: str) -> None:
+    document = _read(name)
+    assert isinstance(document, dict) and document.get("description")
+
+
 def test_no_unlisted_json_file_exists() -> None:
     present = {p.name for p in CONFORMANCE.glob("*.json")}
-    assert present == EXPECTED_FILES, f"unexpected: {sorted(present - EXPECTED_FILES)}"
+    allowed = EXPECTED_FILES | HAND_WRITTEN_FILES
+    assert present == allowed, f"unexpected: {sorted(present - allowed)}"
 
 
 def test_readme_lists_exactly_the_files() -> None:
     text = README.read_text(encoding="utf-8")
     listed = set(re.findall(r"`([A-Za-z0-9_]+\.json)`", text))
-    assert listed == EXPECTED_FILES, (
-        f"README lists {sorted(listed - EXPECTED_FILES)} extra, "
-        f"misses {sorted(EXPECTED_FILES - listed)}"
+    allowed = EXPECTED_FILES | HAND_WRITTEN_FILES
+    assert listed == allowed, (
+        f"README lists {sorted(listed - allowed)} extra, misses {sorted(allowed - listed)}"
     )
 
 

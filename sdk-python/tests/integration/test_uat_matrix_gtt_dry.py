@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from tests.live_orders.uat_matrix import batch, calls, cases_gtt
 from tests.live_orders.uat_matrix.guard import STOP_REASON
 from tradesmart import TradeSmart
 from tradesmart.enums import GttAlertType
+from tradesmart.models.base import IST
 from tradesmart.models.gtt import TriggeredGtt
 from tradesmart.models.orders import Order
 from tradesmart.testing import drills
@@ -484,3 +486,23 @@ def test_any_other_triggered_row_of_the_far_gtt_is_check_the_account(
         result = cases_gtt.run_case(rig.run, cases_gtt.FAR)
         assert result.verdict == batch.CHECK and "fired" in result.reason
         assert len(rig.requests("CancelGTTOrder")) == 1
+
+
+NIGHT = datetime(2026, 11, 27, 21, 0, tzinfo=IST)  # UAT, after NSE hours (no price ticks)
+
+
+def test_on_uat_the_fires_gtt_skips_outside_nse_hours_and_sends_nothing(tmp_path: Path) -> None:
+    # UAT, 27 Nov 2026 after the close: a GTT whose trigger was already crossed never fired (the
+    # engine checks a trigger only on a new tick) and the case ended CHECK THE ACCOUNT. Owner,
+    # 28 Nov 2026: outside NSE hours the fires case skips before any call.
+    with family_rig(tmp_path, market_type=GttMarket, uat=True, now=NIGHT) as rig:
+        result = cases_gtt.run_case(rig.run, cases_gtt.FIRES)
+        assert result.verdict == batch.SKIP, result.reason
+        assert "tick" in result.reason
+        assert rig.requests("PlaceGTTOrder") == []
+
+
+def test_on_uat_the_far_gtt_still_runs_outside_nse_hours(tmp_path: Path) -> None:
+    with family_rig(tmp_path, market_type=GttMarket, uat=True, now=NIGHT) as rig:
+        cases_gtt.run_case(rig.run, cases_gtt.FAR)
+        assert len(rig.requests("PlaceGTTOrder")) == 1

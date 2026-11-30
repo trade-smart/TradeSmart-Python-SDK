@@ -25,6 +25,7 @@ RATE_GROUPS = {
     "GetQuotes": "quotes",
     "GetQuotesMultiple": "quotes",
     "TPSeries": "tpseries",
+    "GetOptionChain": "option_chain",
 }
 
 

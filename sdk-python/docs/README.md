@@ -35,7 +35,7 @@ Step by step, with copy-paste code: **[Your first order in 10 minutes](getting-s
 | [Account and portfolio](account.md) | Profile, funds and margins, positions (one flat `Position` per instrument and product), holdings and today's trades |
 | [Streaming](streaming.md) | `TradeSmartStream` (callbacks) and `AsyncTradeSmartStream` (`async for`), reconnects, catching up after a reconnect, message types |
 | [Market data](market-data.md) | Instrument search, the script master and when it is refreshed, quotes, candles, option chains |
-| [Option Greeks and analytics](option-analytics.md) | `option_greeks()` (IV and Greeks, rate and dividend defaults and how to override them, expiry-day statuses), `option_chain_snapshot()`, put-call ratio, max pain, `buildup()` |
+| [Option Greeks and analytics](option-analytics.md) | live option chains on the stream (`stream.option_chain()`, no REST calls), `option_greeks()` (IV and Greeks, rate and dividend defaults and how to override them, expiry-day statuses), `option_chain_snapshot()`, put-call ratio, max pain, `buildup()` |
 | [Testing your strategy offline](testing.md) | `OfflineBroker`: test your code with the real client and no account or network; fills, rejections, lost replies and dropped streams on demand |
 | [Configuration](configuration.md) | Every `ClientConfig` setting, rate limits and retries, logging, low-latency set-up |
 | [Troubleshooting](troubleshooting.md) | Error messages and what to do about them |

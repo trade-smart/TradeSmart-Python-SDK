@@ -20,9 +20,11 @@ repeated, whatever happens:
   the segment's breaker tripped; cancel and exit always go out (they only reduce what is open);
 - each place call claims its ``MAX_OPEN`` slots atomically before sending and releases them after;
 - in a mock session (``session.mock``): a place with ``amo`` set and every GTT write are refused
-  before any call (``refuse_amo``; ``mock_session.NO_AMO_GTT``), and before each place, sliced
-  place and modify the switch is checked again (``check_mock``: after midnight IST the run
-  stops); cancels and exits never ask, so the teardown still clears ours.
+  before any call (``refuse_amo``, ``_refuse_gtt``; ``mock_session.NO_AMO_GTT``) unless the
+  owner's AMO / GTT switch is on, and then for the far cases only (``MOCK_AMO_CASES``, LIMIT;
+  ``MOCK_GTT_CASES``, alert validity DAY); before each place, sliced place, modify and GTT place
+  / modify the switch is checked again (``check_mock``: after midnight IST the run stops);
+  cancels and exits never ask, so the teardown still clears ours.
 
 ``calls.place`` sets the order's tag itself (``ledger.new_tag``), so the ledger can always find
 it; a plan is the ``place_order`` keyword arguments without ``tag``, as a mapping or an object
@@ -59,7 +61,7 @@ from tests.live_orders.uat_matrix.ledger import (
 from tests.live_orders.uat_matrix.ledger import (
     REJECTED as REJECTED,  # re-exported: calls.REJECTED is the verdict word
 )
-from tradesmart.enums import OrderType, Product, Validity
+from tradesmart.enums import GttValidity, OrderType, Product, Validity
 from tradesmart.errors import APIError, ConfigurationError, RateLimitError, RequestValidationError
 from tradesmart.models.gtt import Gtt
 from tradesmart.models.oco import OcoLeg
@@ -135,6 +137,9 @@ class CancelReport:
     tag_mismatch: list[str] = field(default_factory=list)
     book_unreadable: bool = False
     gtts: GttCleanup | None = None  # the teardown's GTT cancel (None: the run placed no GTT)
+    # CO / BO legs of ours open after their exit_order, read again at the teardown: id ->
+    # final status ("COMPLETE (filled n)" when it filled after the exit; "unreadable").
+    exit_legs: dict[str, str] = field(default_factory=dict)
 
 
 # -- helpers ----------------------------------------------------------------------------------
@@ -197,17 +202,57 @@ def check_mock(session: MatrixSession) -> None:
         raise StopRun(reason)
 
 
-def refuse_amo(session: MatrixSession, kwargs: Mapping[str, Any]) -> None:
+def refuse_amo(session: MatrixSession, kwargs: Mapping[str, Any], case: CaseRef) -> None:
     """In a mock session a place with ``amo`` set is refused before any call (an AMO outlives
-    the session: ``mock_session.NO_AMO_GTT``)."""
-    if session.mock and kwargs.get("amo"):
+    the session: ``mock_session.NO_AMO_GTT``) unless the owner's AMO switch was on when the run
+    opened (``session.mock_amo``; design §9 G1), and even then unless the case is one of the far
+    LIMIT AMO cases (``mock_session.MOCK_AMO_CASES``: ``MOCK_AMO_FAR_ONLY``) and the order a
+    LIMIT one (never MARKET). The switch itself is checked again before the call
+    (``check_mock``)."""
+    if not (session.mock and kwargs.get("amo")):
+        return
+    if not session.mock_amo:
         raise Refusal(mock_session.NO_AMO_GTT)
+    if case.case_id not in mock_session.MOCK_AMO_CASES:
+        raise Refusal(f"case {case.case_id}: {mock_session.MOCK_AMO_FAR_ONLY}")
+    order_type = str(kwargs.get("order_type") or "")
+    try:
+        limit = OrderType(order_type) is OrderType.LIMIT
+    except ValueError:
+        limit = False
+    if not limit:
+        raise Refusal(
+            f"case {case.case_id}: an AMO in a mock session is a LIMIT order only (order type "
+            f"{order_type or 'missing'}; never MARKET); not sent"
+        )
 
 
-def _refuse_gtt(session: MatrixSession) -> None:
-    """In a mock session every GTT write is refused before any call (``NO_AMO_GTT``)."""
-    if session.mock:
+def _refuse_gtt(
+    session: MatrixSession, case: CaseRef | None = None, alert_validity: Any = None
+) -> None:
+    """In a mock session every GTT write is refused before any call (``NO_AMO_GTT``) unless the
+    owner's GTT switch was on when the run opened (``session.mock_gtt``; design §9 G1). With it,
+    a place or modify (``case`` given) is refused unless the case is the far GTT
+    (``mock_session.MOCK_GTT_CASES``: ``MOCK_GTT_FAR_ONLY``) and its alert validity ``DAY``; a
+    cancel of the run's own GTT (no ``case``) only removes risk. Places and modifies re-check the
+    mock switch itself as well (``check_mock``)."""
+    if not session.mock:
+        return
+    if not session.mock_gtt:
         raise Refusal(mock_session.NO_AMO_GTT)
+    if case is None:
+        return
+    if case.case_id not in mock_session.MOCK_GTT_CASES:
+        raise Refusal(f"case {case.case_id}: {mock_session.MOCK_GTT_FAR_ONLY}")
+    try:
+        day = GttValidity(str(alert_validity or "")) is GttValidity.DAY
+    except ValueError:
+        day = False
+    if not day:
+        raise Refusal(
+            f"case {case.case_id}: a GTT in a mock session has alert validity DAY only (it is "
+            f"{alert_validity!r}); not sent"
+        )
 
 
 def _refuse_oco(session: MatrixSession) -> None:
@@ -422,7 +467,7 @@ def place(
 ) -> OrderOutcome:
     """One ``place_order`` call for ``plan`` (never resent)."""
     kwargs = _plan_kwargs(plan)
-    refuse_amo(session, kwargs)  # mock session: never an AMO
+    refuse_amo(session, kwargs, case)  # mock session: an AMO only behind its switch
     check_mock(session)  # mock session: the switch again (date rollover)
     if tag is not None:
         _check_issued(session, tag)  # a programming error is refused before anything else
@@ -522,7 +567,7 @@ def place_sliced(
     ``MAX_OPEN`` slots, before anything is sent.
     """
     kwargs = _plan_kwargs(plan)
-    refuse_amo(session, kwargs)  # mock session: never an AMO
+    refuse_amo(session, kwargs, case)  # mock session: an AMO only behind its switch
     check_mock(session)  # mock session: the switch again (date rollover)
     if tag is not None:
         _check_issued(session, tag)
@@ -956,6 +1001,11 @@ def teardown(session: MatrixSession) -> CancelReport | None:
     gtts = cancel_our_gtts(session) if ledger.gtt_tags() else None
     report = cancel_ours(session)
     report.gtts = gtts
+    try:  # a listing only: it must never cost the teardown its report
+        report.exit_legs = _exit_legs(session)
+    except Exception as exc:
+        report.exit_legs = {leg: f"unreadable ({type(exc).__name__})"
+                            for leg in session.ledger.exit_legs_open()}  # fmt: skip
     extra: dict[str, Any] = {}
     if gtts is not None:
         extra = {
@@ -975,9 +1025,34 @@ def teardown(session: MatrixSession) -> CancelReport | None:
         tag_mismatch=report.tag_mismatch,
         untouched=report.untouched,
         book_unreadable=report.book_unreadable,
+        exit_legs=report.exit_legs,
         **extra,
     )
     return report
+
+
+def _exit_legs(session: MatrixSession) -> dict[str, str]:
+    """The final status of each CO / BO leg of ours noted open after its exit_order
+    (``Ledger.exit_legs_open``), from one read of the book (read-only; owner, 28 Nov 2026: the
+    exit alone is the flow, and such a leg may still execute later)."""
+    legs = session.ledger.exit_legs_open()
+    if not legs:
+        return {}
+    book = read_book(session.client, attempts=session.lookup_attempts,
+                     interval=session.lookup_interval, sleep=session.sleep)  # fmt: skip
+    rows = {(o.order_id or "").strip(): o for o in book or []}
+    final: dict[str, str] = {}
+    for leg in legs:
+        row = rows.get(leg)
+        if row is None:
+            final[leg] = "unreadable" if book is None else "not in the book"
+            continue
+        status = status_of(row)
+        filled = int(row.filled_quantity or 0) or (
+            int(row.quantity or 0) if status == "COMPLETE" else 0
+        )
+        final[leg] = f"{status} (filled {filled})" if filled else status
+    return final
 
 
 # -- GTTs (family M13) --------------------------------------------------------------------------
@@ -1146,10 +1221,12 @@ def gtt_place(session: MatrixSession, plan: Mapping[str, Any], case: CaseRef) ->
     """One ``place_gtt`` call for ``plan`` (its keywords without ``tag``; never resent).
 
     Refused when the case is done, the run is stopped or the segment tripped; it spends one of
-    the case's declared count. The tag is the ledger's (``ledger.new_tag``). Never in a mock
-    session (``NO_AMO_GTT``; refused before any call).
+    the case's declared count. The tag is the ledger's (``ledger.new_tag``). In a mock session
+    only behind the owner's GTT switch, the far GTT with alert validity DAY only (``_refuse_gtt``;
+    else refused before any call), the mock switch checked again before the call.
     """
-    _refuse_gtt(session)
+    _refuse_gtt(session, case, plan.get("alert_validity"))
+    check_mock(session)  # mock session: the switch again (date rollover)
     kwargs = dict(plan)
     if "tag" in kwargs:
         raise ValueError("the plan must not carry a tag: calls.gtt_place sets the tag itself")
@@ -1162,6 +1239,7 @@ def gtt_place(session: MatrixSession, plan: Mapping[str, Any], case: CaseRef) ->
     try:
         session.order_pacer.wait()  # every state-changing call: 6/s (ALGO_CHK counts all)
         session.guard.check_new(case.segment)  # again: a STOP file or a trip during the wait
+        check_mock(session)  # again, right before the intent
         mark = session.responses.mark()
         outcome.call = session.ledger.intent(
             tag, case.case_id, GTT_PLACE, segment=case.segment, plan=kwargs
@@ -1293,8 +1371,11 @@ def gtt_modify(
     """One ``modify_gtt`` call of one of our GTTs (``fields``: every ``modify_gtt`` keyword but
     ``tag``, which is the ledger's); never repeated. ``before`` is its pending row before the
     modify (read here when not given): an ambiguous outcome is resolved only when the pending
-    row then shows the change. Refused when stopped or tripped, and in a mock session."""
-    _refuse_gtt(session)
+    row then shows the change. Refused when stopped or tripped, and in a mock session unless
+    the owner's GTT switch is on and the case is the far GTT with alert validity DAY
+    (``_refuse_gtt``), the mock switch checked again before the call."""
+    _refuse_gtt(session, case, fields.get("alert_validity"))
+    check_mock(session)  # mock session: the switch again (date rollover)
     if "tag" in fields:
         raise ValueError("calls.gtt_modify sends the ledger's tag of the GTT, never a caller's tag")
     tag = _our_alert(session, alert_id)
@@ -1307,6 +1388,7 @@ def gtt_modify(
     try:
         session.order_pacer.wait()  # every state-changing call: 6/s (ALGO_CHK counts all)
         session.guard.check_new(case.segment)  # again: a STOP file or a trip during the wait
+        check_mock(session)  # again, right before the intent
         mark = session.responses.mark()
         outcome.call = session.ledger.intent(
             tag, case.case_id, GTT_MODIFY, segment=case.segment, alert_id=alert_id, changes=fields
@@ -1427,7 +1509,7 @@ def gtt_cancel(session: MatrixSession, alert_id: str, case: CaseRef) -> GttOutco
     """One ``cancel_gtt`` call for one of our GTTs: at most one per alert id per run (a NOT_SENT
     one excepted); allowed when stopped or tripped (it only removes risk). An ambiguous outcome
     is resolved when ``pending_gtts()`` no longer lists the alert id, else CHECK THE ACCOUNT.
-    Refused in a mock session (it places no GTT, so it has none to cancel)."""
+    Refused in a mock session without the owner's GTT switch (``session.mock_gtt``)."""
     _refuse_gtt(session)
     tag = _our_alert(session, alert_id)
     if session.ledger.gtt_cancel_sent(alert_id):

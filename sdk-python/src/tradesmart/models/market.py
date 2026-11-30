@@ -1,5 +1,7 @@
 """Response and request models for the market data endpoints."""
 
+from typing import Final
+
 from pydantic import AliasChoices, Field, field_validator
 
 from tradesmart.models.base import (
@@ -15,6 +17,9 @@ from tradesmart.models.base import (
 )
 
 TPS_INTERVALS = ("1", "3", "5", "10", "15", "30", "60", "120", "240")
+
+MAX_OPTION_CHAIN_COUNT: Final = 50
+"""The largest ``count`` (``cnt``) of a ``GetOptionChain`` request: strikes either side."""
 
 
 class ScripMatch(TradeSmartModel):
@@ -54,6 +59,8 @@ class Quote(TradeSmartModel):
     last_price: Price = Field(default=None, alias="lp")
     uc: Price = None
     lc: Price = None
+    ulpp: Price = None  # upper LPP band (F&O only; undocumented, seen live 2026-11-28)
+    llpp: Price = None  # lower LPP band
     wk52_h: Price = None
     wk52_l: Price = None
     open_interest: Volume = Field(default=None, alias="oi")
@@ -198,7 +205,7 @@ class OptionChainRequest(RequestModel):
     exch: str
     tsym: str
     strprc: Money
-    cnt: int = Field(ge=1)
+    cnt: int = Field(ge=1, le=MAX_OPTION_CHAIN_COUNT)
 
 
 class Candle(TradeSmartModel):

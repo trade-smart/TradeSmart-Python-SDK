@@ -63,6 +63,6 @@ def test_m1_m12_m4_and_m5_share_one_run(tmp_path: Path, monkeypatch: pytest.Monk
         # The holdings sale stays out of the position ledger.
         assert hold["hold-nse-hold-cnc-lmt-day-sell"].verdict == batch.PASS
         # A family's follow-up result replaces the engine's in the run's results.
-        fill = "cobo-nse-t-co-lmt-day-buy-fill"
+        fill = "cobo-nse-l-co-lmt-day-buy-fill"
         again = family.run_cases(run, [next(c for c in cases_cobo.family_cases() if c.id == fill)])
         assert again[fill].reason == cobo[fill].reason and "exit" in again[fill].reason

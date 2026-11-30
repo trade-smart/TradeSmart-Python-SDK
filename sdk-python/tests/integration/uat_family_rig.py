@@ -91,6 +91,8 @@ def add_instruments(market: UatLikeMarket) -> None:
     """One instrument per role of M1, M3, M10 and M11 (prices are synthetic)."""
     market.add("NSE", "1660", "ITC-EQ", last="400.00", lower="320.00", upper="480.00",
                role="nse-b", instrument="EQ")  # fmt: skip
+    market.add("NSE", "3045", "SBIN-EQ", last="1156.00", tick="0.05", lower="1040.00",
+               upper="1272.00", role="nse-l", instrument="EQ")  # fmt: skip
     market.add("NSE", "11915", "YESBANK-EQ", last="20.00", tick="0.01", lower="16.00",
                upper="24.00", role="nse-t", instrument="EQ")  # fmt: skip
     market.add("NSE", "2031", "M&M-EQ", last="3000.00", lower="2700.00", upper="3300.00",
@@ -169,7 +171,8 @@ def family_rig(
     run_id: str = RUN_ID,
     uat: bool = False,
     simulated_order_clock: bool = True,
-    pace_per_minute: int = batch.ORDER_PLACES_PER_MINUTE,
+    pace_per_minute: int | None = None,
+    order_rate: int = 200,
     sdk: Callable[[OfflineBroker, UatLikeMarket], Any] | None = None,
     **market_options: Any,
 ) -> Iterator[Rig]:
@@ -181,7 +184,7 @@ def family_rig(
         market = market_type(broker, **market_options)
         add_instruments(market)
         hold_every_stock(market)  # CNC SELL cases need holdings (a test may clear them)
-        client = market.install(broker.client())
+        client = market.install(broker.client(order_rate_limit_per_minute=order_rate))
         # D8: the SDK order limiter (200/min) runs on the rig's fake time (no real waiting);
         # a test that measures real-time pacing (the burst cases) passes simulated_order_clock=False
         if simulated_order_clock:
@@ -200,6 +203,9 @@ def family_rig(
             sleep=t.sleep,
             clock=t.clock,
             uat=uat,
+            mock=order_rate != 200,  # the rate switch exists in mock mode only
+            mock_date=TODAY if order_rate != 200 else None,
+            order_rate=order_rate,
             sdk=under_test,
         )
         bind = getattr(under_test, "bind", None)
@@ -215,7 +221,14 @@ def family_rig(
             profile=profile if profile is not None else Profile(None, None, None),
             now=lambda: now,
         )
-        run.pacer = batch.Pacer(clock=t.clock, sleep=t.sleep, per_minute=pace_per_minute)
+        if pace_per_minute is None:  # the run's pace from its order rate (200 -> 180)
+            pace_per_minute = batch.pace_per_minute(order_rate)
+        run.pacer = batch.Pacer(
+            clock=t.clock,
+            sleep=t.sleep,
+            per_second=batch.place_calls_per_second(order_rate),
+            per_minute=pace_per_minute,
+        )
         try:
             yield Rig(broker, market, session, run, tmp_path)
         finally:

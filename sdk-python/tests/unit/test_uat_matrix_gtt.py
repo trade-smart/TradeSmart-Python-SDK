@@ -786,7 +786,8 @@ def test_the_gtt_module_skips_its_writes_through_write_refusal() -> None:
     source = (Path(__file__).parents[1] / "live_orders" / "uat_matrix" / "test_gtt.py").read_text(
         encoding="utf-8"
     )
-    assert "cases_gtt.write_refusal(os.environ, uat=matrix.uat, mock=matrix.mock)" in source
+    assert "cases_gtt.write_refusal(" in source
+    assert "os.environ, uat=matrix.uat, mock=matrix.mock, mock_gtt=matrix.mock_gtt" in source
     assert "family.hours_refusal(" not in source  # the GTT rule is stricter outside UAT
 
 

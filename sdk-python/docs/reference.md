@@ -170,6 +170,9 @@ you passed; `cancel_order` / `exit_order` return the id you passed). Whether the
 open, filled, cancelled or rejected by the exchange must be confirmed with `order_history()`,
 `orders()` or WebSocket order updates (`stream.subscribe_orders()`). Order statuses:
 `PENDING`, `OPEN`, `TRIGGER_PENDING` (not final) and `COMPLETE`, `CANCELED`, `REJECTED` (final).
+The same holds for a modify: an acknowledged `modify_order()` can leave the order unchanged, with
+no refusal in its history (production, 28 Nov 2026), or apply it only in part, so confirm the new
+values in the order's `orders()` row or its stream update ([Orders](orders.md)).
 
 **Never blindly retry an order.** State-changing calls (`PlaceOrder`, `PlaceMultiOrder`,
 `ModifyOrder`, `CancelOrder`, `ExitSNOOrder`, `GenAcsTok`, the GTT writes `PlaceGTTOrder`,
@@ -351,7 +354,8 @@ rows = instruments.load(path)  # parse a downloaded file yourself
   not sent; `interval` is in minutes (`TPS_INTERVALS`, TradeSmart's default 1).
   `daily_history()` (`EODChartData`) needs both dates; the SDK builds the `NSE:SBIN-EQ` symbol
   this endpoint needs and sends no `uid` (the endpoint is documented without it).
-- `option_chain()`: `count >= 1` strikes either side of `strike_price`, in the server's order.
+- `option_chain()`: `count` (1 to 50, else `RequestValidationError` and nothing sent) strikes
+  either side of `strike_price`, in the server's order.
 - **Option Greeks and analytics.** `option_greeks()`, `option_chain_snapshot()` and `buildup()` are
   described in the
   [Option Greeks and analytics guide](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/option-analytics.md).
@@ -446,7 +450,7 @@ with client, stream:  # stream: start() on entry (raises the connect error), sto
 | Snapshot | `stream.snapshot("NSE\|22")`: the latest merged wire-keyed dict (`"lp"`, `"bp1"`, …) or `None`; key normalised like a subscription. |
 | Slow consumer | At `ClientConfig.stream_backlog_limit` (1,000) waiting messages, `tf`/`df` updates for the same instrument are merged; acks, order and position updates are never merged or dropped. |
 | Prices | TradeSmart's "price not set" value `42949672.95` becomes `None` on quote, depth and order-update price fields; the original stays in `.raw`. |
-| Delivered messages | `TouchlineAck`, `TouchlineFeed`, `DepthAck`, `DepthFeed`, `OrderUpdate`, `PositionAck`, `PositionUpdate`, `UnsubscribeAck`, `UnknownMessage`; `ConnectAck` and `HeartbeatAck` are consumed internally. Parsing never raises. |
+| Delivered messages | Subclasses of `StreamMessage` (`t` is the task type): `TouchlineAck`, `TouchlineFeed`, `DepthAck`, `DepthFeed`, `OrderUpdate`, `PositionAck`, `PositionUpdate`, `UnsubscribeAck`, `UnknownMessage`; `ConnectAck` and `HeartbeatAck` are consumed internally. Parsing never raises. |
 
 ## Error handling
 
@@ -538,7 +542,12 @@ one per client instance:
 | `place_order` | `PlaceOrder` (+ `PlaceMultiOrder` via `request()`) | `order_rate_limit_per_second` (default 10; up to 30 with `algo_id`) | `order_rate_limit_per_minute` (default 200; up to 600) |
 | `quotes` | `GetQuotes` (+ `GetQuotesMultiple` via `request()`) | 100 | 1,000 |
 | `tpseries` | `TPSeries` | 100 | 1,000 |
+| `option_chain` | `GetOptionChain` (`option_chain()`, the first call of `option_chain_snapshot()`, and `request("GetOptionChain", ...)`) | 5 | 60 |
 | — | all other REST endpoints | no limit | no limit |
+
+The `option_chain` limit is fixed, set by TradeSmart to protect the service: it is not a
+`ClientConfig` setting and cannot be raised or turned off. To watch a chain use
+`stream.option_chain()`, which sends no REST request.
 
 The order rate is set by `ClientConfig.order_rate_limit_per_second` (see
 [Configuration](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/configuration.md#rate-limits-and-retries)
@@ -629,7 +638,7 @@ logging.getLogger("tradesmart").setLevel(logging.DEBUG)  # per-request lines
 | `order_rate_limit_per_second` | `10` | Orders per second the client sends (integer 1 to 30). Most TradeSmart accounts are limited to 10; a higher rate needs an exchange-approved strategy and its algo ID, so a value above 10 requires `algo_id` (else `ConfigurationError`). |
 | `order_rate_limit_per_minute` | `200` | PlaceOrder calls per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart documents 600, but production refused an order once 200 had been received in the current minute, so the default is 200. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
 | `algo_id` | `None` | Exchange-approved algo ID, sent as `algo_id` on every `PlaceOrder` and `ModifyOrder` (so on every `place_sliced_order` slice); the per-call `algo_id=` of `place_order`, `modify_order` and `place_sliced_order` overrides it. TradeSmart requires it for more than 10 orders per second. A non-blank string or `None`. Not sent on any other endpoint. |
-| `user_agent` | `"tradesmart-python/2.1.0"` | `User-Agent` for REST, script-master and WebSocket requests. The SDK token `tradesmart-python/<version>` is always sent: a value without it is sent as `"<your value> tradesmart-python/<version>"`. Printable ASCII only: control characters (CR, LF, tab, ...) and non-ASCII text are rejected with `ConfigurationError`. |
+| `user_agent` | `"tradesmart-python/2.2.0"` | `User-Agent` for REST, script-master and WebSocket requests. The SDK token `tradesmart-python/<version>` is always sent: a value without it is sent as `"<your value> tradesmart-python/<version>"`. Printable ASCII only: control characters (CR, LF, tab, ...) and non-ASCII text are rejected with `ConfigurationError`. |
 | `log_payloads` | `False` | Log (redacted) request payloads at DEBUG. |
 | `check_token_expiry` | `True` | Raise `AuthenticationError` locally when the held `AccessToken` has passed `expires_at` (TradeSmart's 06:00 IST rule). `False` lets the server decide. |
 | `heartbeat_interval` | `30.0` | Seconds between stream heartbeats; `2×` this is the dead-socket timeout and the "stable connection" time. |
@@ -723,9 +732,9 @@ the enum member, the common word (any case) or TradeSmart's code (`TransactionTy
 | `TradeSmart.search_instruments(text)` | `SearchScrip` | `list[ScripMatch]` |
 | `TradeSmart.quote(exchange, token)` | `GetQuotes` (rate-limited) | `Quote` |
 | `TradeSmart.security_info(exchange, token)` | `GetSecurityInfo` | `SecurityInfo` |
-| `TradeSmart.option_chain(exchange, tradingsymbol, strike_price, count)` | `GetOptionChain` | `list[OptionContract]` |
+| `TradeSmart.option_chain(exchange, tradingsymbol, strike_price, count)` | `GetOptionChain` (5 / s, 60 / min; `count` 1 to 50) | `list[OptionContract]` |
 | `TradeSmart.option_greeks(exchange, tradingsymbol, *, rate=0.065, dividend_yield=0.0, option_price=None, underlying_price=None, spot_price=None, expiry_time=None)` | `GetQuotes` (up to two, rate-limited) + the script master | `OptionGreeks` (IV and Greeks; estimates — [guide](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/option-analytics.md)) |
-| `TradeSmart.option_chain_snapshot(exchange, tradingsymbol, strike_price, count=25)` | `GetOptionChain` + one `GetQuotes` per contract | `OptionChainSnapshot` (`rows`, `missing`, `.pcr(by="oi")`, `.max_pain()`) |
+| `TradeSmart.option_chain_snapshot(exchange, tradingsymbol, strike_price, count=25)` | `GetOptionChain` + one `GetQuotes` per contract (1 + 4 × `count` requests, 101 at `count=25`) | `OptionChainSnapshot` (`rows`, `missing`, `.pcr(by="oi")`, `.max_pain()`) |
 | `TradeSmart.buildup(exchange, token)` | `GetQuotes` + `TPSeries` | `BuildupReading` (`state`, `price_change`, `oi_change`, `basis="since_open"`) |
 | `TradeSmart.historical_data(exchange, token, from_date=None, to_date=None, interval=None)` | `TPSeries` (rate-limited) | `list[Candle]` (intraday, newest first) |
 | `TradeSmart.daily_history(exchange, tradingsymbol, from_date, to_date)` | `EODChartData` | `list[DailyCandle]` |
@@ -777,6 +786,7 @@ flight), `AsyncTradeSmart.buildup()`,
 | `AsyncTradeSmartStream.subscribe_positions()` / `AsyncTradeSmartStream.unsubscribe_positions()` | wire `p` / `up` |
 | `AsyncTradeSmartStream.snapshot(key)` / `AsyncTradeSmartStream.state` | `dict \| None` / `StreamState` |
 | `AsyncTradeSmartStream.reconnect_count` / `AsyncTradeSmartStream.heartbeat_acks` | `int`: successful reconnects (0 until the first) / heartbeat replies (`hk`) received |
+| `AsyncTradeSmartStream.option_chain(exchange, symbol, *, expiry=None, strike=None, count=25, underlying=None, auto_recenter=False, on_update=None)` | coroutine; `AsyncLiveOptionChain` fed by touchline ticks, contracts from the script master, no REST calls (`rows()`, `snapshot()`, `recenter(strike)`, `close()`, `async with`) |
 | `TradeSmartStream(client_id, access_token, *, config=None, on_touchline=None, on_depth=None, on_order_update=None, on_position=None, on_connect=None, on_disconnect=None, on_error=None, on_message=None, on_reconnect=None)` | every callback runs on the `tradesmart-callbacks` thread; `with stream:` = `start()` / `stop()` |
 | `TradeSmartStream.from_env(*, config=None, on_...=None)` / `TradeSmartStream.from_client(client, *, config=None, on_...=None)` | as for `AsyncTradeSmartStream`, with the same callback keywords as the constructor |
 | `TradeSmartStream.start(timeout=None)` / `TradeSmartStream.stop(timeout=5.0)` / `TradeSmartStream.run_forever()` | lifecycle (`start` default timeout `2 × ws_auth_timeout + 5` s) |
@@ -786,6 +796,9 @@ flight), `AsyncTradeSmart.buildup()`,
 | `TradeSmartStream.subscribe_positions()` / `TradeSmartStream.unsubscribe_positions()` | 〃 |
 | `TradeSmartStream.snapshot(key)` / `TradeSmartStream.state` | `dict \| None` / `StreamState` |
 | `TradeSmartStream.reconnect_count` / `TradeSmartStream.heartbeat_acks` | `int`: successful reconnects (0 until the first; already counted when `on_reconnect` runs) / heartbeat replies (`hk`) received |
+| `TradeSmartStream.option_chain(exchange, symbol, *, expiry=None, strike=None, count=25, underlying=None, auto_recenter=False, on_update=None)` | blocks until the chain is subscribed (needs a started stream); `LiveOptionChain`, the blocking twin of `AsyncLiveOptionChain`: same parameters and rules, no REST calls (`rows()`, `snapshot()`, `recenter(strike)`, `close()`, `with chain:`); `on_update(chain, row)` must be a plain function and runs on the `tradesmart-callbacks` thread; `stop()` closes the stream's chains |
+
+Every inbound stream message is a `StreamMessage` (exported; `t` is the task type); the delivered subclasses are listed under "Delivered messages" in [WebSocket streaming](#websocket-streaming).
 
 ### Module-level helpers
 
@@ -850,11 +863,11 @@ Response models live in `tradesmart.models.<area>` (stream models are also expor
 | `Limits` (`models.portfolio`) | `margins` | `cash`, `payin`, `payout`, `marginused`, `realized_pnl`, `unmtom`, `span`, `expo`, `premium`, `collateral`, `brokerage`, `daycash`, `turnoverlmt`, `pendordvallmt`, … (all `Decimal`) |
 | `Position` (`models.portfolio`) | `positions` | `exchange`, `tradingsymbol`, `token`, `product`, `net_quantity`, `netavgprc`, `last_price`, `realized_pnl`, `daybuyqty`/`daysellqty`, `daybuyavgprc`/`daysellavgprc`, `cfbuyqty`/`cfsellqty`, `totbuyamt`/`totsellamt`, `bep`, `mult`, … |
 | `ScripMatch` (`models.market`) | `search_instruments` | `exchange`, `tradingsymbol`, `token`, `lot_size`, `tick_size`, `price_precision`, `instname`, `symname`, `optt`, `exd`, `cname`, `dname` |
-| `Quote` (`models.market`) | `quote` | `last_price`, `open`/`high`/`low`/`close`, `volume`, `average_trade_price`, `open_interest`, `uc`/`lc`, `wk52_h`/`wk52_l`, `feed_time` (`lut`), `bp1..5`/`bq1..5`/`bo1..5`, `sp1..5`/`sq1..5`/`so1..5`, `tbq`/`tsq`, `ltq`, `ltt`, `ltd` |
+| `Quote` (`models.market`) | `quote` | `last_price`, `open`/`high`/`low`/`close`, `volume`, `average_trade_price`, `open_interest`, `uc`/`lc`, `ulpp`/`llpp` (LPP band, F&O only), `wk52_h`/`wk52_l`, `feed_time` (`lut`), `bp1..5`/`bq1..5`/`bo1..5`, `sp1..5`/`sq1..5`/`so1..5`, `tbq`/`tsq`, `ltq`, `ltt`, `ltd` |
 | `SecurityInfo` (`models.market`) | `security_info` | `symname` (wire `symname` or `symnam`), `isin`, `lot_size`, `tick_size`, `frzqty`, `strprc`, `optt`, `exd`, margins (`elmmrg`, `varmrg`, `delmrg`, …), `uc`/`lc`, `prcftr`, … |
 | `OptionContract` (`models.market`) | `option_chain` | `exchange`, `tradingsymbol`, `token`, `option_type` (`optt`), `strike_price` (`strprc`), `lot_size`, `tick_size` |
 | `OptionGreeks` (`tradesmart`) | `option_greeks` | `iv`, `delta`, `gamma`, `theta` (per calendar day), `vega` (per 1 volatility point), `rho` (per 1 % rate), `price`, `status` (`ok`, `near_expiry`, `expired`, `price_at_or_below_intrinsic`, `no_price`), `years_to_expiry`, `model` (`black76` or `bsm`), the inputs used (`option_price`, `underlying_price`, `forward`, `same_expiry_future`, `rate`, `dividend_yield`, `expiry`, …); floats, never NaN or infinity |
-| `OptionChainSnapshot` (`tradesmart`) | `option_chain_snapshot` | `rows` (`ChainRow`: `strike`, `option_type`, `tradingsymbol`, `token`, `last_price`, `open_interest`, `volume`, `close`), `missing`, `fetched_at`, `pcr(by)`, `max_pain()` |
+| `OptionChainSnapshot` (`tradesmart`) | `option_chain_snapshot` | `rows` (`ChainRow`: `strike`, `option_type`, `tradingsymbol`, `token`, `last_price`, `open_interest`, `volume`, `close`; live chains also fill `bid`, `ask`, `previous_open_interest`, `updated_at`, `None` in `option_chain_snapshot`), `missing`, `fetched_at`, `pcr(by)`, `max_pain()` |
 | `BuildupReading`, `Buildup` (`tradesmart`) | `buildup`, `buildup_from_snapshot` | `state` (`LONG_BUILDUP`, `SHORT_BUILDUP`, `LONG_UNWINDING`, `SHORT_COVERING`, `NEUTRAL`), `price_change`, `oi_change`, `basis` |
 | `Candle` (`models.market`) | `historical_data` | `time`, `ssboe`, `into`/`inth`/`intl`/`intc`, `intvwap`, `intv`, `volume`, `intoi`, `open_interest` |
 | `DailyCandle` (`models.market`) | `daily_history` | `time`, `ssboe`, `into`/`inth`/`intl`/`intc`, `intv` |
@@ -869,7 +882,7 @@ Response models live in `tradesmart.models.<area>` (stream models are also expor
 | `OcoLegRow`, `OcoTrigger` (`tradesmart`) | OCO rows of `pending_gtts` / `triggered_gtts` | `OcoLegRow`: `transaction_type`, `order_type`, `quantity`, `price`, `trigger_price`, `product`, `tag`, …; `OcoTrigger`: `var_name`, `trigger_value` (`d`) |
 | `SlicedOrderResult` (`tradesmart`; a frozen dataclass) | `place_sliced_order` | `requested_quantity`, `slice_quantities`, `order_ids`, `placed_quantity`, `unsent_quantity`, `complete`, `error` |
 | `TouchlineAck` / `TouchlineFeed` (`tradesmart`) | stream `tk` / `tf` | `key` (`EXCH\|TOKEN`), `exchange` (`e`), `token` (`tk`), `tradingsymbol` (`ts`), `last_price`, `percent_change`, `volume`, `open`/`high`/`low`/`close`, `average_trade_price`, `open_interest`, `bp1`/`bq1`/`sp1`/`sq1`, `ft` |
-| `DepthAck` / `DepthFeed` (`tradesmart`) | stream `dk` / `df` | touchline fields plus five levels `bp1..5`, `bq1..5`, `bo1..5`, `sp1..5`, `sq1..5`, `so1..5`, `tbq`/`tsq`, `ltq`, `ltt`, `uc`/`lc`, `high_52w` (`52h`), `low_52w` (`52l`) |
+| `DepthAck` / `DepthFeed` (`tradesmart`) | stream `dk` / `df` | touchline fields plus five levels `bp1..5`, `bq1..5`, `bo1..5`, `sp1..5`, `sq1..5`, `so1..5`, `tbq`/`tsq`, `ltq`, `ltt`, `uc`/`lc`, `ue`/`le` (LPP band, F&O only), `high_52w` (`52h`), `low_52w` (`52l`) |
 | `OrderUpdate` (`tradesmart`) | stream `om` | `order_id`, `status`, `reporttype`, `quantity`, `price`, `order_type`, `transaction_type`, `validity`, `filled_quantity`, `average_price`, `flqty`/`flprc`/`fltm`, `reject_reason`, `trigger_price`, `tag`, `exch_tm`, … |
 | `PositionAck` / `PositionUpdate` (`tradesmart`) | stream `pk` / `pm` | `net_quantity`, `realized_pnl`, `product`, `buyavgprc`/`sellavgprc`, day / carry-forward / open quantities and amounts |
 | `UnsubscribeAck`, `ConnectAck`, `HeartbeatAck`, `UnknownMessage` (`tradesmart`) | stream | `k`; `status` (`s`); `ft`; `raw` |
@@ -974,6 +987,7 @@ ones that call TradeSmart use the login saved by `python -m tradesmart login` (o
 | [`sliced_order.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/sliced_order.py) | `place_sliced_order` on the offline broker (no login): an order above the freeze quantity in three slices, a rejected slice that stops the order, and an unknown outcome found by its tag (looked up a few times, never resent) |
 | [`gtt_alert.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/gtt_alert.py) | GTT orders on the offline broker (no login): a fresh last price checked first (a GTT already true fires at once), place, list, move the trigger with `modify_gtt` (both validities from the GTT's own row), fire it and find its order by `parent_id`; an unknown outcome found by its tag in `pending_gtts()` (never resent) and cancelled |
 | [`oco_exit.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/oco_exit.py) | an OCO exit on the offline broker (no login): a fresh last price checked to lie between the two triggers, a SELL OCO with LIMIT legs, the stop-loss moved with `modify_oco` (read back with `stop_loss` / `target`), an unknown outcome looked up in `pending_gtts()` (never resent), cancelled |
+| [`live_option_chain.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/live_option_chain.py) | a live option chain on the offline broker's stream (no login): the window around a strike, rows filled by ticks, PCR from `snapshot()`, an explicit `recenter()`, `auto_recenter` following the underlying, and no REST request at all |
 | [`offline_strategy_test.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/offline_strategy_test.py) | a strategy and its tests on the offline broker (no login): a fill, a rejection, a lost reply found by its tag, a dropped stream |
 | [`first_call.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/first_call.py) | profile, funds, positions, order book |
 | [`market_data.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/market_data.py) | search, quote, security info, intraday and daily candles, script master |

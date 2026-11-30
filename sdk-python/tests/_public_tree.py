@@ -24,9 +24,10 @@ REPO_DIR = Path(__file__).resolve().parents[2]
 # Internal-only at the repository root only (a public folder of that name deeper down is fine).
 ROOT_ONLY_SKIPPED = frozenset({"internal", ".claude", ".superpowers", ".worktrees"})
 
-# Never public at any depth: VCS data, tool caches, build output, local editor/env folders, and
-# the observations of the live suites (``sdk-python/.live-results``; they come from the test
-# account). ``.git`` is a file, not a folder, in a git worktree, so the check applies to files too.
+# Never public at any depth: VCS data, tool caches, build output (``target`` is Maven's), local
+# editor/env folders, and the observations of the live suites (``sdk-*/.live-results``; they come
+# from the test account). ``.git`` is a file, not a folder, in a git worktree, so the check applies
+# to files too.
 SKIPPED_ANYWHERE = frozenset(
     {
         ".git",
@@ -38,6 +39,7 @@ SKIPPED_ANYWHERE = frozenset(
         "node_modules",
         "dist",
         "build",
+        "target",
         "htmlcov",
         "__pycache__",
         ".pytest_cache",
@@ -86,25 +88,47 @@ INTERNAL_ONLY_TESTS = (
 # the shared material (root files, ``specifications/``, ``docs/``, the shared issue templates),
 # its own ``sdk-<profile>/`` folder, and its own workflows; every other ``sdk-*`` folder and every
 # workflow it does not list stay out. A workflow that no profile lists is exported nowhere.
-PROFILES = ("python", "javascript")
+PROFILES = ("python", "javascript", "java")
 PROFILE_WORKFLOWS = {
     "python": frozenset({"python-ci.yml", "release.yml", "install-check.yml"}),
     "javascript": frozenset({"javascript-ci.yml", "javascript-release.yml"}),
+    "java": frozenset({"java-ci.yml", "java-release.yml"}),
 }
 WORKFLOW_DIR = ".github/workflows/"
 
+# The public GitHub repository of each profile: a ``blob/main`` or ``tree/main`` link to it is
+# checked against that profile's exported tree, like a relative link.
+PROFILE_REPO_URL = {
+    "python": "https://github.com/trade-smart/TradeSmart-Python-SDK",
+    "javascript": "https://github.com/trade-smart/TradeSmart-JavaScript-SDK",
+    "java": "https://github.com/trade-smart/TradeSmart-Java-SDK",
+}
+
 # Names (lower-case, any depth) and file-name patterns that a profile adds to the never-public
-# names above. The Python profile adds none (its file list is unchanged).
+# names above. The Python profile adds none (its file list is unchanged). The Java profile adds
+# Maven's build output and repository folders and every jar except the Maven Wrapper's own
+# (``PROFILE_ALLOWED_JAR_FOLDER``; the export also pins that jar's bytes).
 PROFILE_NEVER_PUBLIC_NAMES = {
     "python": frozenset(),
     "javascript": frozenset({"node_modules", "coverage"}),
+    "java": frozenset({"target", ".m2"}),
 }
-PROFILE_NEVER_PUBLIC_FILES = {"python": (), "javascript": ("*.tgz",)}
+PROFILE_NEVER_PUBLIC_FILES = {"python": (), "javascript": ("*.tgz",), "java": ("*.jar",)}
+# The one folder (lower-case) whose jars a profile still exports: the Maven Wrapper's.
+PROFILE_ALLOWED_JAR_FOLDER = {"python": None, "javascript": None, "java": "sdk-java/.mvn/wrapper"}
 
 # The files of ``sdk-<profile>/repo-root/`` are placed at the root of that profile's export,
-# replacing the root file of the same name. Only the JavaScript profile has such a folder; the
-# Python profile keeps the internal root files (the root README is the Python public README).
-PROFILE_ROOT_FOLDER = {"python": None, "javascript": "sdk-javascript/repo-root/"}
+# replacing the root file of the same name. The JavaScript and Java profiles have such a folder;
+# the Python profile keeps the internal root files (the root README is the Python public README).
+PROFILE_ROOT_FOLDER = {
+    "python": None,
+    "javascript": "sdk-javascript/repo-root/",
+    "java": "sdk-java/repo-root/",
+}
+# Profiles whose root folder also ships as itself (its SDK's tests read it there: the Java docs
+# tests). The JavaScript folder ships only at the placed paths (its tests fall back to the root).
+# A kept folder's pages link relative to the root, so the link check reads them where they land.
+PROFILE_ROOT_FOLDER_KEPT = frozenset({"java"})
 
 # Public files allowed to name the patterns, by repo-relative posix glob (fnmatch): ignore rules
 # are not references; internal-only tests are not exported; this module and the layout guard
@@ -122,6 +146,7 @@ OPEN_ITEM_RE = re.compile(r"\bF\d{1,3}\b")
 OPEN_ITEM_FILES = frozenset(
     {".md", ".py", ".toml", ".yml", ".yaml", ".txt", ".sh", ".json", ".ps1"}
     | {".ts", ".js", ".mjs", ".cjs"}
+    | {".java", ".xml", ".properties"}
 )
 _OPEN_ITEM_ROW = re.compile(r"^\|\s*(F\d{1,3})\s*\|", re.M)
 
@@ -205,7 +230,10 @@ def is_exported(rel: str, profile: str = "python") -> bool:
         return False
     if any(part in PROFILE_NEVER_PUBLIC_NAMES[profile] for part in parts):
         return False
-    return not any(fnmatch.fnmatchcase(parts[-1], p) for p in PROFILE_NEVER_PUBLIC_FILES[profile])
+    if any(fnmatch.fnmatchcase(parts[-1], p) for p in PROFILE_NEVER_PUBLIC_FILES[profile]):
+        jar_folder = PROFILE_ALLOWED_JAR_FOLDER[profile]
+        return parts[-1].endswith(".jar") and "/".join(parts[:-1]) == jar_folder
+    return True
 
 
 def is_exempt(rel: str) -> bool:
@@ -278,3 +306,55 @@ def other_broker_names(rel: str, text: str) -> list[str]:
 def process_ids(text: str) -> list[str]:
     """Internal review-ruling ids cited in ``text`` (empty when clean)."""
     return sorted({m.group(0) for m in PROCESS_ID_RE.finditer(text)})
+
+
+# --- Markdown links (shared by the layout guard's link test and the export's link check) --------
+
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_INLINE_LINK = re.compile(
+    r"!?\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'(][^)]*[\"')])?\s*\)"
+)
+_REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$")
+_HREF = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""")
+_CODE_SPAN = re.compile(r"(`+).+?\1")
+_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
+
+
+def _prose_lines(text: str) -> list[str]:
+    """Lines outside fenced code blocks, with inline code spans blanked out."""
+    out, fenced = [], False
+    for line in text.splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        if not fenced:
+            out.append(_CODE_SPAN.sub("", line))
+    return out
+
+
+def markdown_links(text: str) -> list[str]:
+    """Link targets of a Markdown text: inline links and images, reference definitions and HTML
+    ``href``/``src``; code spans and fenced blocks are skipped."""
+    found: list[str] = []
+    for line in _prose_lines(text):
+        found += _INLINE_LINK.findall(line) + _HREF.findall(line)
+        ref = _REF_DEF.match(line)
+        if ref:
+            found.append(ref.group(1))
+    return found
+
+
+def heading_anchors(text: str) -> set[str]:
+    """GitHub heading slugs of a Markdown text (duplicates get ``-1``, ``-2``)."""
+    seen: dict[str, int] = {}
+    slugs = set()
+    for line in text.splitlines():
+        match = _HEADING.match(line)
+        if not match:
+            continue
+        title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", match.group(1))
+        slug = re.sub(r"[^\w\- ]", "", title.lower().replace("`", "")).replace(" ", "-")
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        slugs.add(slug if count == 0 else f"{slug}-{count}")
+    return slugs

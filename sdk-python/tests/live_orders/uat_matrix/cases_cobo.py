@@ -1,6 +1,6 @@
 """UAT matrix family M5, cover and bracket orders and exit_order (``m_cobo``, owner answer U11).
 
-Cases (ids ``cobo-<role>-<product>-<prctyp>-day-buy[-fill|-exit]``), on NSE-B, NFO-F and NFO-CE:
+Cases (ids ``cobo-<role>-<product>-<prctyp>-day-buy[-fill|-exit]``), on NSE-B, NSE-L, NFO-F, NFO-CE:
 
 - **probe** (``co`` / ``bo`` LMT, far below the market, rests ``OPEN``): CO: modify the price (one
   tick up), then the book-loss price (one tick up), then ``order_margin`` with the order's id
@@ -10,19 +10,25 @@ Cases (ids ``cobo-<role>-<product>-<prctyp>-day-buy[-fill|-exit]``), on NSE-B, N
 - **stop** (``sl-lmt``, a stop BUY above the market, rests ``TRIGGER_PENDING``), cancelled;
 - **market** (``mkt``; BO with ``market_protection``): refused with ALGO_CHK (F27, the engine's
   market path; an accepted one counts as a fill);
-- **fill** (``-fill``, on NSE-T, the low-priced stock no other fill family uses, so the M4 leftovers
-  do not hold the position ceiling): a CO / BO BUY at the last price (15:30 IST cut-off and the
-  per-instrument position ceiling apply), followed until it fills; then one ``exit_order``
-  (``calls.exit``): for its SNO leg when the book shows one carrying the entry's own tag (adopted
-  by the ledger), else with the entry's own id (the documentation names "the SNO leg"; which id
-  the server wants is recorded with each leg's ``snonum`` / ``sno_fillid``). After the exit the
-  book is followed for up to the confirm window: every open row on the symbol and product that
-  carries the entry's tag (new ones too) is followed and, when still open, cancelled once (an
-  unknown cancel outcome is CHECK THE ACCOUNT); any open row there that is not an order of this
-  run is CHECK THE ACCOUNT (the open-order invariant stops the run before the next batch; it is
-  never touched). The exit is cleanup: the case keeps the engine's verdict unless that is the
-  expected one (``record``; ``market order filled`` for an accepted MKT), which the exit's
-  outcome then replaces (CHECK THE ACCOUNT overrides any);
+- **fill** (``-fill``, on NSE-L, ``SBIN-EQ`` since 28 Nov 2026 (was NSE-T); no other fixed role
+  uses it, so the M4 leftovers do not hold its position ceiling, but the hold family's holding
+  may be ``SBIN-EQ`` and then shares that ceiling entry): a CO / BO BUY at the last price (15:30
+  IST cut-off and the per-instrument position ceiling apply), followed until it fills; then one
+  ``exit_order`` (``calls.exit``): for its SNO leg when the book shows one carrying the entry's
+  own tag (adopted by the ledger), else with the entry's own id (the documentation names "the SNO
+  leg"; which id the server wants is recorded with each leg's ``snonum`` / ``sno_fillid``). After
+  the exit the book is followed for up to the confirm window: every open row on the symbol and
+  product that carries the entry's tag (new ones too) is followed, never cancelled by the case
+  (the exit alone is the intended flow, owner 28 Nov 2026; the teardown cancels any order of
+  ours still open, once, as always); one still open at the end of the window is named in the
+  reason, noted ``exit_leg_open`` (its final status is read again at the teardown and listed in
+  the end-of-run notice) and the run goes on, no CHECK THE ACCOUNT (production mock session,
+  28 Nov 2026: a stop-loss leg stayed ``TRIGGER_PENDING`` after an acknowledged exit). Any
+  open row there that is not an order of this run is CHECK THE ACCOUNT (the open-order
+  invariant stops the run before the next batch; it is never touched). The exit is cleanup:
+  the case keeps the engine's verdict unless that is the expected one (``record``; ``market
+  order filled`` for an accepted MKT), which the exit's outcome then replaces (CHECK THE
+  ACCOUNT overrides any);
 - **exit on a regular order** (``cobo-nse-b-mis-lmt-day-buy-exit``): a far MIS LIMIT, then
   ``exit_order(id, "CO")`` on it (recorded), then the engine cancels it.
 
@@ -80,7 +86,7 @@ from tradesmart.models.orders import Order
 FAMILY = "cobo"
 ROLES = ("nse-b", "nfo-nifty-f", "nfo-nifty-ce-atm")
 SMOKE_ROLE = "nse-b"
-FILL_ROLE = "nse-t"
+FILL_ROLE = "nse-l"  # SBIN-EQ: liquid, so the stop-loss leg of an exit fills (owner 2026-11-28)
 EXIT_ROLE = "nse-b"
 PRODUCTS = ("CO", "BO")
 FILL_SUFFIX = "-fill"
@@ -469,10 +475,11 @@ def _check(run: MatrixRun, case: Case, result: CaseResult, reason: str,
 def _exit(
     run: MatrixRun, case: Case, contract: Contract, result: CaseResult, *, done: str = batch.RECORD
 ) -> CaseResult:
-    """After a filled entry: one ``exit_order``, then its legs are followed (and ours still
-    open cancelled once). The case ends with the exit's outcome only when the engine's verdict
-    is ``done``; else the engine's verdict stays and the exit is a supplement. CHECK THE ACCOUNT
-    (an unknown outcome, a foreign row left open, a leg not final) overrides any verdict."""
+    """After a filled entry: one ``exit_order``, then its legs are followed (never cancelled:
+    the exit alone is the flow; a leg of ours still open is named and noted). The case ends with
+    the exit's outcome only when the engine's verdict is ``done``; else the engine's verdict stays
+    and the exit is a supplement. CHECK THE ACCOUNT (an unknown exit outcome, a foreign row left
+    open) overrides any verdict."""
     session = run.session
     entry = result.order_ids[0]
     ref = CaseRef(case.id, case.segment)
@@ -504,15 +511,9 @@ def _exit(
     except Refusal as exc:
         reason = f"{CHECK_THE_ACCOUNT}: exit_order refused before sending: {exc.reason}; {how}"
         return _check(run, case, result, reason, legs=list(legs.rows))
-    legs.follow()  # after the exit: rows that show only now are followed too
-    cancels: list[OrderOutcome] = []
-    for leg_id in legs.ours():
-        if is_final(status_of(legs.rows[leg_id])):
-            continue
-        with contextlib.suppress(Refusal):  # cancelled once already, or flagged: never again
-            cancels.append(calls.cancel(session, leg_id, ref))
-    if cancels:
-        legs.follow()
+    # After the exit the legs are followed only, never cancelled: exit_order alone is the
+    # intended flow (owner, 28 Nov 2026). Rows that show only now are followed too.
+    legs.follow()
     open_after = legs.open()
     leg_fills = sum(_filled(row) for row in legs.rows.values() if legs.own(row))
     run.positions.close_attempt(contract.tradingsymbol, leg_fills, case_id=case.id,
@@ -527,7 +528,6 @@ def _exit(
         "legs_final": {i: status_of(r) for i, r in legs.rows.items()},
         "legs_open_after": open_after,
         "leg_fills": leg_fills,
-        "cancelled": [f"{c.order_id}: {c.verdict}" for c in cancels],
         "how": how,
     }  # fmt: skip
     exit_words = f"exit {outcome.verdict}" + (
@@ -535,11 +535,6 @@ def _exit(
     )
     if outcome.check_the_account:  # calls.exit tripped the breaker already
         reason = f"{CHECK_THE_ACCOUNT}: the exit_order outcome is unknown; {how}"
-        return amended(run, case, result, batch.CHECK, reason, kind="exit", **detail)
-    unknown = [c for c in cancels if c.check_the_account]
-    if unknown:  # calls.cancel tripped the breaker already
-        reason = (f"{CHECK_THE_ACCOUNT}: the cancel of SNO leg {unknown[0].order_id} has an "
-                  f"unknown outcome; {how}; {exit_words}")  # fmt: skip
         return amended(run, case, result, batch.CHECK, reason, kind="exit", **detail)
     still_foreign = [i for i in open_after if i in legs.foreign()]
     if still_foreign:
@@ -549,18 +544,24 @@ def _exit(
             "next batch"
         )
         return _check(run, case, result, reason, **detail)
-    if open_after:
-        for leg_id in open_after:  # ours, cancelled once and not final: stuck
-            session.guard.note_stuck(case.segment, leg_id)
-            session.ledger.note("stuck", order_id=leg_id, segment=case.segment)
-        reason = (f"{CHECK_THE_ACCOUNT}: {how}; {exit_words}; leg(s) {', '.join(open_after)} "
-                  "not final after their cancel")  # fmt: skip
-        return _check(run, case, result, reason, **detail)
+    # Ours and still open after the exit (production mock session, 28 Nov 2026: a stop-loss leg
+    # stayed TRIGGER_PENDING, one executed 6 minutes later): recorded, the run goes on (owner,
+    # 28 Nov 2026); no CHECK THE ACCOUNT, the breaker is not tripped. The leg stays an order of
+    # this run (adopted), so the open-order invariant allows it and the teardown sees it.
+    for leg_id in open_after:  # read again at the teardown (calls.teardown, ``exit_legs``)
+        session.ledger.note("exit_leg_open", order_id=leg_id, segment=case.segment,
+                            case_id=case.id, tradingsymbol=contract.tradingsymbol)  # fmt: skip
+    still_open = (
+        f"; leg(s) {', '.join(f'{i} {status_of(legs.rows[i])}' for i in open_after)} still open "
+        "after the exit (followed, not cancelled)"
+        if open_after
+        else ""
+    )
     kept = run.positions.net(contract.tradingsymbol)
     reason = (
-        f"{case.product} BUY filled {filled}; {how}; {exit_words}; legs final "
-        f"{detail['legs_final'] or '(none seen)'}; the run's position {kept} stays in the "
-        "position ledger"
+        f"{case.product} BUY filled {filled}; {how}; {exit_words}; legs "
+        f"{detail['legs_final'] or '(none seen)'}{still_open}; the run's position {kept} stays "
+        "in the position ledger"
     )
     if result.verdict != done:  # the exit was cleanup: the engine's verdict stays
         supplement(run, case, "exit", verdict=result.verdict, reason=reason,
