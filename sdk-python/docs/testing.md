@@ -177,9 +177,10 @@ broker.fail_next("PlaceOrder", drills.timeout_after_send())
 with waits of about 1 ms. So a network, timeout, rate-limit or server-error drill on a read is
 usually absorbed by a retry, and your code gets the normal reply. To see the error, use
 `broker.client(max_retries=0)`. Order calls are never retried. The SDK's own order rate limit
-(10 orders per second by default, 200 per minute) still applies: a burst waits as it would in production,
-for at most `order_rate_limit_max_wait` (1 s); a longer wait, as past 200 orders in a minute,
-raises `RateLimitError` and the order is not sent. For a replay or soak test, raise that limit,
+(10 order calls per second by default, 600 per minute, places, modifies, cancels and exits counted
+together) still applies: a burst waits as it would in production, for at most
+`order_rate_limit_max_wait` (1 s); a longer wait, as past 600 order calls in a minute, raises
+`RateLimitError` and the call is not sent. For a replay or soak test, raise that limit,
 for example `broker.client(order_rate_limit_max_wait=60)`.
 
 ## The stream

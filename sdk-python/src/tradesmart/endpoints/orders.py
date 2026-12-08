@@ -105,25 +105,28 @@ PLACE_ORDER: EndpointSpec[OrderAck] = EndpointSpec(
     name="PlaceOrder",
     parse=_parse_ack("PlaceOrder", require_order_id=True),
     state_changing=True,
-    rate_group="place_order",
+    rate_group="orders",
 )
 
 MODIFY_ORDER: EndpointSpec[OrderAck] = EndpointSpec(
     name="ModifyOrder",
     parse=_parse_ack("ModifyOrder", require_order_id=False),
     state_changing=True,
+    rate_group="orders",
 )
 
 CANCEL_ORDER: EndpointSpec[OrderAck] = EndpointSpec(
     name="CancelOrder",
     parse=_parse_ack("CancelOrder", require_order_id=False),
     state_changing=True,
+    rate_group="orders",
 )
 
 EXIT_SNO_ORDER: EndpointSpec[OrderAck] = EndpointSpec(
     name="ExitSNOOrder",
     parse=_parse_ack("ExitSNOOrder", require_order_id=False),
     state_changing=True,
+    rate_group="orders",
 )
 
 

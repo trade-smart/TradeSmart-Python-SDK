@@ -48,8 +48,8 @@ never reads or parses it), the harness puts the run's rate in the driver's envir
 `TRADESMART_LIVE_DRIVER_ORDER_RATE=<N>`, a plain integer from 10 to 600, and only then; it drops any
 inherited value of that variable otherwise. The driver builds its client with that per-minute order
 limit (Python `order_rate_limit_per_minute`, JavaScript `orderRateLimitPerMinute`, Java the same
-setting) and keeps the SDK's per-second default (10, so no algo id is needed; the harness's own
-pacer sends at most 9 order calls a second); unset, the SDK default (200) stands. A value that is not a plain integer from 10 to 600
+setting, .NET and Go `OrderRateLimitPerMinute`) and keeps the SDK's per-second default (10, so no algo id is needed; the harness's own
+pacer sends at most 9 order calls a second); unset, the SDK default (600 order calls a minute, places, modifies, cancels and exits together) stands. A value that is not a plain integer from 10 to 600
 (ASCII digits, no sign, no leading zero, no decimals, nothing around it) is a start-up refusal like
 the two above: one line to stderr, a non-zero exit, no client built.
 
@@ -61,7 +61,7 @@ The first line the driver writes, once its client is built:
 {"hello": {"sdk": "javascript", "version": "2.1.0", "environment": "uat", "client_id": "<id>", "run": "<nonce>", "protocol": 2}}
 ```
 
-- `sdk`: the SDK's name (`python`, `javascript`, `java`), `version`: its version.
+- `sdk`: the SDK's name (`python`, `javascript`, `java`, `dotnet`, `go`), `version`: its version.
 - `environment`: the environment the client was built for (`uat` or `production`, the
   `TRADESMART_ENV` name; `production` when it is unset).
 - `client_id`: the account the client holds. This is the **one place** a driver writes an account
@@ -185,7 +185,9 @@ A call that raised:
   `OrderStatusUnknownError`, `NetworkError`, `RequestTimeoutError`, `RequestValidationError`,
   `ConfigurationError`, `ValueError`), as listed in the conformance vectors. A driver maps its
   language's error to the contract name; an unknown error is reported as `OrderStatusUnknownError` for a
-  state-changing call (the outcome is ambiguous), never as a success.
+  state-changing call (the outcome is ambiguous), never as a success. A `PriceBandError` (Java and
+  .NET `PriceBandException`, `sdk-behaviour.md` 4.2.2) is reported as `OrderRejectedError` (it is
+  one; the protocol has no other name for it and its version is unchanged).
 - `message`: the error's message.
 - `raw`: the error's **wire body**, the response body as the SDK kept it on the error, filled from
   exactly one field per class: an `APIError` (and every subclass) its `raw`;
@@ -224,7 +226,7 @@ The same timeout applies to the handshake. A driver must therefore keep the SDK'
 (or the harness must be given the longer value). The timeout does not change with
 `TRADESMART_LIVE_DRIVER_ORDER_RATE`: at any per-minute rate the limiter waits at most
 `order_rate_limit_max_wait` (a longer wait is a `RateLimitError` with nothing sent), so the 30 seconds
-cover the limiter's wait at 600 as at 200.
+cover the limiter's wait at any rate from 10 to 600.
 
 The request line is written **once**. When the reply does not come within the reply timeout, or it is
 a partial line, not a JSON object, the answer to another `id` (out of order), without exactly one of

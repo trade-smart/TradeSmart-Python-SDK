@@ -717,7 +717,30 @@ def test_the_rate_switch_reads_the_exact_phrase_of_today() -> None:
     assert mock_session.rate_switch({RATE: "10 orders per minute in mock session 2026-11-14"},
                                     SATURDAY) == 10  # fmt: skip
     assert mock_session.rate_switch({}, SATURDAY) is None  # unset: no switch
-    assert mock_session.DEFAULT_ORDER_RATE == ClientConfig().order_rate_limit_per_minute == 200
+
+
+def test_default_order_rate_is_600() -> None:
+    """Order rate 600 design §5.3: every run's clients carry 600 by default (the vendor's limit,
+    modify and cancel included), in UAT and in a mock session without the switch."""
+    assert mock_session.DEFAULT_ORDER_RATE == 600
+    assert mock_session.order_rate({}, SATURDAY) == 600
+    assert gate.order_rate(MOCK_ENV, today=SATURDAY) == 600
+    assert gate.order_rate(MATRIX_ENV, today=SATURDAY) == 600
+
+
+def test_default_pace_per_second_unchanged() -> None:
+    """The default 600 must not make the matrix faster per second: without the owner's switch the
+    order pacer stays at 6/s and places at 9/s; 9 order calls a second only behind the switch."""
+    from tests.live_orders.uat_matrix import batch, order_pacer
+
+    assert order_pacer.order_calls_per_second(600, switched=False) == 6
+    assert order_pacer.order_calls_per_second(10, switched=False) == 6
+    assert order_pacer.order_calls_per_second(600, switched=True) == 9
+    assert order_pacer.order_calls_per_second(360, switched=True) == 6
+    assert batch.place_calls_per_second(600) == batch.PACE_PER_SECOND == 9  # as today
+    assert batch.place_calls_per_second(600, switched=True) == 9
+    assert batch.place_calls_per_second(360, switched=True) == 6
+    assert batch.pace_per_minute(600) == batch.ORDER_CALLS_PER_MINUTE == 540
 
 
 @pytest.mark.parametrize(
@@ -826,19 +849,17 @@ def test_rate_switch_sets_sdk_and_pacing(tmp_path: Path) -> None:
     environ = {**MOCK_ENV, **RATE_600}
     assert gate.collection_refusal(environ, gate.SMOKE, today=SATURDAY) is None
     assert gate.order_rate(environ, today=SATURDAY) == 600
-    # the harness client is built with the switch's rate (the SDK default stays 200)
+    # the harness client is built with the run's rate (the switch's N, else the default 600)
     config = environment_config(environ, order_rate_limit_per_minute=600)
     assert config.order_rate_limit_per_minute == 600
-    assert environment_config(environ).order_rate_limit_per_minute == 200
-    client = MatrixClient(base_url=PRODUCTION_URL)
-    client.config = ClientConfig(base_url=PRODUCTION_URL, order_rate_limit_per_minute=600)
-    session = _session(client, tmp_path, environ)
-    assert session.mock is True and session.order_rate == 600
+    session = _session(_rate_client(600), tmp_path, environ)
+    assert session.mock is True and session.order_rate == 600 and session.rate_switched
     run = json.loads((session.run_dir / "run.json").read_text(encoding="utf-8"))
     assert run["order_rate_per_minute"] == 600
+    assert run["order_calls_per_second"] == 9  # the switch's per-second speed-up, recorded
     assert batch.pace_per_minute(600) == 540
-    assert batch.run_pacer(session).per_minute == 540
-    assert batch.run_pacer(session).per_second == batch.PACE_PER_SECOND == 9  # unchanged
+    assert session.order_pacer.per_minute == 540  # every order call, cancels included
+    assert batch.run_pacer(session).per_second == batch.PACE_PER_SECOND == 9
     session.today = lambda: SATURDAY
     assert session.mock_refusal() is None  # re-checked before every place and modify
     session.mock_environ = {**session.mock_environ, RATE: "600 orders per minute in mock "
@@ -848,17 +869,21 @@ def test_rate_switch_sets_sdk_and_pacing(tmp_path: Path) -> None:
     assert RATE in mock_session.snapshot(environ)
 
 
-def test_the_harness_client_must_carry_the_switch_rate(tmp_path: Path) -> None:
-    client = _prod()  # built with the SDK default 200
+def test_the_harness_client_must_carry_the_runs_rate(tmp_path: Path) -> None:
+    client = _prod()  # built with the run's default 600
     with pytest.raises(Refusal, match="order_rate_limit_per_minute"):
-        _session(client, tmp_path, {**MOCK_ENV, **RATE_600})
+        _session(client, tmp_path, {**MOCK_ENV, **RATE_300})
     assert client.calls == [] and list(tmp_path.iterdir()) == []
+    old = _rate_client(200)  # the SDK's old default: refused without the switch too
+    with pytest.raises(Refusal, match="order_rate_limit_per_minute"):
+        _session(old, tmp_path)
+    assert old.calls == [] and list(tmp_path.iterdir()) == []
 
 
-def test_rate_unset_keeps_200_and_180(tmp_path: Path) -> None:
+def test_rate_unset_runs_at_600_and_six_a_second(tmp_path: Path) -> None:
     from tests.live_orders.uat_matrix import batch
 
-    assert gate.order_rate(MOCK_ENV, today=SATURDAY) == 200
+    assert gate.order_rate(MOCK_ENV, today=SATURDAY) == 600
     for session in (
         _session(_prod(), tmp_path / "mock"),
         gate.matrix_session(
@@ -870,10 +895,13 @@ def test_rate_unset_keeps_200_and_180(tmp_path: Path) -> None:
             clock=FakeTime().clock,
         ),
     ):
-        assert session.order_rate == 200
-        assert batch.run_pacer(session).per_minute == batch.ORDER_PLACES_PER_MINUTE == 180
+        assert session.order_rate == 600 and not session.rate_switched
+        assert session.order_pacer.per_second == 6  # as today: no faster per second
+        assert session.order_pacer.per_minute == batch.ORDER_CALLS_PER_MINUTE == 540
+        assert batch.run_pacer(session).per_second == batch.PACE_PER_SECOND == 9
         run = json.loads((session.run_dir / "run.json").read_text(encoding="utf-8"))
-        assert "order_rate_per_minute" not in run  # today's run file, unchanged
+        assert run["order_rate_per_minute"] == 600
+        assert run["order_calls_per_second"] == 6
         assert RATE not in session.mock_environ
 
 
@@ -888,7 +916,7 @@ def test_a_session_rate_outside_mock_mode_is_refused(tmp_path: Path) -> None:
             ledger=session.ledger,
             guard=session.guard,
             uat=True,
-            order_rate=600,
+            order_rate=300,
         )
 
 
@@ -898,8 +926,8 @@ def test_a_session_rate_outside_mock_mode_is_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("rate", "orders", "places"),
     [
-        pytest.param(200, 6, 9, id="200-as-today"),
         pytest.param(10, 6, 6, id="10"),
+        pytest.param(200, 6, 6, id="200"),
         pytest.param(360, 6, 6, id="360"),
         pytest.param(361, 7, 7, id="361"),
         pytest.param(420, 7, 7, id="420"),
@@ -910,29 +938,29 @@ def test_a_session_rate_outside_mock_mode_is_refused(tmp_path: Path) -> None:
         pytest.param(600, 9, 9, id="600"),
     ],
 )
-def test_the_per_second_pace_follows_the_rate(rate: int, orders: int, places: int) -> None:
-    """``max(6, ceil(N / 60))``, at most 9, for every order call, and the place pacer at the
-    same pace (never above it); unset (200) both stay as today: 6 and 9."""
+def test_the_switched_per_second_pace_follows_the_rate(rate: int, orders: int, places: int) -> None:
+    """With the owner's switch: ``max(6, ceil(N / 60))``, at most 9, for every order call, and
+    the place pacer at the same pace (never above it). Without it both stay 6 and 9 at any N."""
     from tests.live_orders.uat_matrix import batch, order_pacer
 
-    assert order_pacer.order_calls_per_second(rate) == orders
-    assert batch.place_calls_per_second(rate) == places
+    assert order_pacer.order_calls_per_second(rate, switched=True) == orders
+    assert batch.place_calls_per_second(rate, switched=True) == places
     assert min(places, orders) == orders  # places go out at the order pacer's pace
+    assert order_pacer.order_calls_per_second(rate, switched=False) == 6
+    assert batch.place_calls_per_second(rate) == 9
 
 
 def test_a_600_session_paces_order_calls_at_nine_a_second(tmp_path: Path) -> None:
     from tests.live_orders.uat_matrix import batch
     from tests.live_orders.uat_matrix.run_group import RunGroup
 
-    client = MatrixClient(base_url=PRODUCTION_URL)
-    client.config = ClientConfig(base_url=PRODUCTION_URL, order_rate_limit_per_minute=600)
-    session = _session(client, tmp_path, {**MOCK_ENV, **RATE_600})
+    session = _session(_rate_client(600), tmp_path, {**MOCK_ENV, **RATE_600})
     assert session.order_pacer.per_second == 9
     assert batch.run_pacer(session).per_second == 9
     assert session.client.config.order_rate_limit_per_second == 10  # the SDK default: no algo id
     group = RunGroup(("python",))
-    order, _ = group.pacers(session.clock, session.sleep, per_second=9)
-    assert order.per_second == 9
+    order, _ = group.pacers(session.clock, session.sleep, per_second=9, per_minute=540)
+    assert (order.per_second, order.per_minute) == (9, 540)
     plain = _session(_prod(), tmp_path / "plain")
     assert plain.order_pacer.per_second == 6 and batch.run_pacer(plain).per_second == 9
 
@@ -950,9 +978,7 @@ def test_an_algo_chk_per_second_refusal_is_an_environment_limit_in_a_switched_ru
     assert kind == "orders per second, paced at 9/s"
     market = "Rejected : ALGO_CHK: MKT Order type not allowed for API order"
     assert expect.environment_refusal(market, per_second=9) is None  # F27 stays the oracle's
-    client = MatrixClient(base_url=PRODUCTION_URL)
-    client.config = ClientConfig(base_url=PRODUCTION_URL, order_rate_limit_per_minute=600)
-    session = _session(client, tmp_path, {**MOCK_ENV, **RATE_600})
+    session = _session(_rate_client(600), tmp_path, {**MOCK_ENV, **RATE_600})
     assert session.environment_refusal(ALGO_SECOND) == "orders per second, paced at 9/s"
     assert _session(_prod(), tmp_path / "plain").environment_refusal(ALGO_SECOND) is None
 
@@ -963,32 +989,38 @@ def _rate_client(rate: int) -> MatrixClient:
     return client
 
 
+RATE_300 = {RATE: "300 orders per minute in mock session 2026-11-14"}
+
+
 @pytest.mark.parametrize(
-    ("first", "then", "allowed"),
+    ("first", "then", "allowed", "refusal"),
     [
-        pytest.param({}, RATE_600, False, id="200-then-600"),
-        pytest.param(RATE_600, {}, False, id="600-then-unset"),
+        pytest.param({}, RATE_600, False, "6 order calls a second", id="unset-then-600"),
+        pytest.param(RATE_600, {}, False, "9 order calls a second", id="600-then-unset"),
         pytest.param(
             RATE_600,
             {RATE: "590 orders per minute in mock session 2026-11-14"},
             False,
+            "order rate",
             id="600-then-590",
         ),  # fmt: skip
-        pytest.param(RATE_600, RATE_600, True, id="600-then-600"),
-        pytest.param({}, {}, True, id="unset-then-unset"),
-        pytest.param(
-            {},
-            {RATE: "200 orders per minute in mock session 2026-11-14"},
-            True,
-            id="missing-key-is-200",
-        ),  # fmt: skip
+        pytest.param({}, RATE_300, False, "order rate", id="unset-then-300"),
+        pytest.param(RATE_300, {}, False, "order rate", id="300-then-unset"),
+        pytest.param(RATE_600, RATE_600, True, None, id="600-then-600"),
+        pytest.param(RATE_300, RATE_300, True, None, id="300-then-300"),
+        pytest.param({}, {}, True, None, id="unset-then-unset"),
     ],
 )
-def test_a_resume_must_carry_the_run_files_rate(
-    tmp_path: Path, first: dict[str, str], then: dict[str, str], allowed: bool
+def test_a_resume_must_carry_the_run_files_rate_and_pace(
+    tmp_path: Path,
+    first: dict[str, str],
+    then: dict[str, str],
+    allowed: bool,
+    refusal: str | None,
 ) -> None:
-    rate_of = {**first}.get(RATE)
-    one = _session(_rate_client(600 if rate_of else 200), tmp_path, {**MOCK_ENV, **first})
+    one = _session(
+        _rate_client(mock_session.order_rate(first, SATURDAY)), tmp_path, {**MOCK_ENV, **first}
+    )
     gate.release_run_lock(one)
     env = {**MOCK_ENV, **then, "TRADESMART_UAT_RUN_ID": one.run_id}
     again = mock_session.order_rate(env, SATURDAY)
@@ -998,9 +1030,89 @@ def test_a_resume_must_carry_the_run_files_rate(
         second = _session(client, tmp_path, env, now=later)
         assert second.resumed is True and second.order_rate == again
         return
-    with pytest.raises(Refusal, match="order rate"):
+    assert refusal is not None
+    with pytest.raises(Refusal, match=refusal):
         _session(client, tmp_path, env, now=later)
     assert client.calls == []  # before any API call
+
+
+def _rewrite_run_file(session: gate.MatrixSession, **changes: object) -> None:
+    path = session.run_dir / gate.RUN_FILE_NAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for name, value in changes.items():
+        if value is None:
+            data.pop(name, None)
+        else:
+            data[name] = value
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_resume_needs_same_pace(tmp_path: Path) -> None:
+    """A run recorded at 9 order calls a second resumes only with the switch (and the other way
+    round)."""
+    later = datetime(2026, 11, 14, 14, 0, tzinfo=IST)
+    fast = _session(_rate_client(600), tmp_path / "fast", {**MOCK_ENV, **RATE_600})
+    gate.release_run_lock(fast)
+    resume_fast = {gate.RUN_ID_ENV: fast.run_id}
+    with pytest.raises(Refusal, match="9 order calls a second"):
+        _session(_prod(), tmp_path / "fast", {**MOCK_ENV, **resume_fast}, now=later)
+    again = _session(
+        _rate_client(600), tmp_path / "fast", {**MOCK_ENV, **RATE_600, **resume_fast}, now=later
+    )
+    assert again.resumed is True and again.order_pacer.per_second == 9
+    plain = _session(_prod(), tmp_path / "plain")
+    gate.release_run_lock(plain)
+    resume_plain = {gate.RUN_ID_ENV: plain.run_id}
+    with pytest.raises(Refusal, match="6 order calls a second"):
+        _session(
+            _rate_client(600), tmp_path / "plain", {**MOCK_ENV, **RATE_600, **resume_plain},
+            now=later,
+        )  # fmt: skip
+
+
+def _old_run(tmp_path: Path, environ: Mapping[str, str], **fields: object) -> dict[str, str]:
+    """A run written before the pace field (``order_calls_per_second`` removed, the rate field
+    as given: ``None`` removes it too); the resume variable for it."""
+    rate = mock_session.order_rate(environ, SATURDAY)
+    old = _session(_rate_client(rate), tmp_path, {**MOCK_ENV, **environ})
+    gate.release_run_lock(old)
+    _rewrite_run_file(old, order_calls_per_second=None, **fields)
+    return {gate.RUN_ID_ENV: old.run_id}
+
+
+def test_an_old_unswitched_run_recorded_at_200_is_not_resumed_at_600(tmp_path: Path) -> None:
+    """Order rate 600 design §5.3: a run file from before the change without either field was
+    an unswitched run at the old default 200: refused under the new default (and at 600)."""
+    later = datetime(2026, 11, 14, 14, 0, tzinfo=IST)
+    resume = _old_run(tmp_path, {}, order_rate_per_minute=None)
+    client = _prod()
+    with pytest.raises(Refusal, match="order rate was 200 a minute"):
+        _session(client, tmp_path, {**MOCK_ENV, **resume}, now=later)
+    assert client.calls == []
+    with pytest.raises(Refusal, match="order rate was 200 a minute"):
+        _session(_rate_client(600), tmp_path, {**MOCK_ENV, **RATE_600, **resume}, now=later)
+    switched_200 = {RATE: "200 orders per minute in mock session 2026-11-14"}
+    again = _session(_rate_client(200), tmp_path, {**MOCK_ENV, **switched_200, **resume}, now=later)
+    assert again.resumed is True  # only the same rate (200, through the switch) at 6/s
+
+
+def test_an_old_switched_600_run_without_the_pace_resumes_only_with_the_switch(
+    tmp_path: Path,
+) -> None:
+    """An old switched run (``order_rate_per_minute`` 600, no pace field) was paced by the old
+    formula at 9 a second: refused without the switch (6/s), resumed with it."""
+    later = datetime(2026, 11, 14, 14, 0, tzinfo=IST)
+    resume = _old_run(tmp_path, RATE_600)
+    client = _prod()
+    with pytest.raises(Refusal, match="9 order calls a second"):
+        _session(client, tmp_path, {**MOCK_ENV, **resume}, now=later)
+    assert client.calls == []
+    again = _session(_rate_client(600), tmp_path, {**MOCK_ENV, **RATE_600, **resume}, now=later)
+    assert again.resumed is True and again.order_pacer.per_second == 9
+    old_300 = _old_run(tmp_path / "300", RATE_300)  # the old formula: 6/s up to 480
+    resumed = _session(_rate_client(300), tmp_path / "300", {**MOCK_ENV, **RATE_300, **old_300},
+                       now=later)  # fmt: skip
+    assert resumed.resumed is True and resumed.order_pacer.per_second == 6
 
 
 # -- the owner's GTT and AMO switches (design §9 G1-G4, 2026-11-28) -----------------------------

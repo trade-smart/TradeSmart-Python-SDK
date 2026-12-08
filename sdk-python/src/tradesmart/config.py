@@ -42,14 +42,17 @@ class ClientConfig:
     backoff_base: float = 0.5
     backoff_cap: float = 8.0
     rate_limit_mode: Literal["wait", "raise"] = "wait"
-    # In "wait" mode an order (place_order group) never waits longer than this for the
-    # client-side rate limit; a longer wait raises RateLimitError and nothing is sent.
+    # In "wait" mode an order call (orders group: place, modify, cancel, exit) never waits longer
+    # than this for the client-side rate limit; a longer wait raises RateLimitError and nothing
+    # is sent.
     order_rate_limit_max_wait: float = 1.0
-    # Orders per second the client sends (most TradeSmart clients are limited to 10; 1..30).
+    # Order calls (place, modify, cancel, exit) per second the client sends (most TradeSmart
+    # clients are limited to 10; 1..30).
     order_rate_limit_per_second: int = 10
-    # PlaceOrder calls per rolling 60 s (1..600). Production refused order 201 in a minute
-    # (F33), so the default is 200; the docs say 600. Never below order_rate_limit_per_second.
-    order_rate_limit_per_minute: int = 200
+    # Order calls (place, modify, cancel, exit) per rolling 60 s (1..600). TradeSmart: 600 per
+    # user per minute, modify/cancel/exit included (2026-12-05); the docs say 600. Never below
+    # order_rate_limit_per_second.
+    order_rate_limit_per_minute: int = 600
     # Exchange-approved algo ID, sent as algo_id on every PlaceOrder and ModifyOrder (and so on
     # every place_sliced_order slice); the per-call algo_id= overrides it. The docs require it
     # for more than 10 orders per second, so order_rate_limit_per_second above 10 needs it.

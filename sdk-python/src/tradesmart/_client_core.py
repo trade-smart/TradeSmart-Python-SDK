@@ -20,8 +20,11 @@ LOGIN_HINT = "run `python -m tradesmart login`"
 
 # Rate group by endpoint name, used by the low-level ``request()`` escape hatch.
 RATE_GROUPS = {
-    "PlaceOrder": "place_order",
-    "PlaceMultiOrder": "place_order",
+    "PlaceOrder": "orders",
+    "PlaceMultiOrder": "orders",
+    "ModifyOrder": "orders",
+    "CancelOrder": "orders",
+    "ExitSNOOrder": "orders",
     "GetQuotes": "quotes",
     "GetQuotesMultiple": "quotes",
     "TPSeries": "tpseries",

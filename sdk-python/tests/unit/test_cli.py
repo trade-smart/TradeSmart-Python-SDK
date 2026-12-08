@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import errno
+import http.client
 import json
 import os
 import runpy
@@ -15,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,7 @@ import respx
 
 from tests.conftest import BASE, fixture
 from tradesmart import _cli
+from tradesmart.errors import TradeSmartError
 
 SECRET = "test-secret-key"
 APP_KEY = "test-app-key"
@@ -1020,3 +1024,270 @@ def test_compose_login_service_entrypoint_listens_on_all_container_interfaces() 
     assert "tradesmart-login:/root/.config/tradesmart" in "\n".join(
         _COMPOSE.read_text(encoding="utf-8").splitlines()
     )
+
+
+# --- Callback request checks (Host, Sec-Fetch) and the CLI's lines of server text ---------------
+
+
+@contextlib.contextmanager
+def _serving() -> Iterator[tuple[_cli._CallbackServer, int]]:
+    port = _free_port()
+    server = _cli._CallbackServer(("127.0.0.1", port), _cli._CallbackHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server, port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def _raw_get(port: int, path: str, headers: dict[str, str], *, host: str | None) -> tuple[int, str]:
+    """A GET with exactly these headers: ``host=None`` sends no Host header at all."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.putrequest("GET", path, skip_host=True, skip_accept_encoding=True)
+        if host is not None:
+            conn.putheader("Host", host)
+        for name, value in headers.items():
+            conn.putheader(name, value)
+        conn.endheaders()
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode()
+    finally:
+        conn.close()
+
+
+def _wait_code(server: _cli._CallbackServer, timeout: float = 5.0) -> str | None:
+    deadline = time.monotonic() + timeout
+    while server.auth_code is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return server.auth_code
+
+
+@pytest.mark.parametrize(
+    "host", ["127.0.0.1:{p}", "localhost:{p}", "LOCALHOST:{p}", "[::1]:{p}", "localhost"]
+)
+def test_host_header_allowed(host: str) -> None:
+    with _serving() as (server, port):
+        status, _ = _raw_get(port, "/callback?code=c1", {}, host=host.format(p=port))
+        assert status == 200
+        assert _wait_code(server) == "c1"
+
+
+def test_host_header_refused_once(capsys: pytest.CaptureFixture[str]) -> None:
+    with _serving() as (server, port):
+        for host in (f"127.0.0.1.evil.test:{port}", "example.com", "evil.test:80", None):
+            status, body = _raw_get(port, "/callback?code=stolen", {}, host=host)
+            assert (status, body) == (400, "Bad request.")
+        assert server.auth_code is None
+        status, _ = _raw_get(port, "/callback?code=real", {}, host=f"127.0.0.1:{port}")
+        assert status == 200  # the refused requests did not use up the single code
+        assert _wait_code(server) == "real"
+    err = capsys.readouterr().err
+    assert "Host" in err
+    assert len([line for line in err.splitlines() if line.strip()]) == 1  # once per kind
+    assert "evil" not in err and "example.com" not in err and "stolen" not in err
+
+
+def test_listen_host_is_allowed_as_a_host_header() -> None:
+    port = _free_port()
+    server = _cli._CallbackServer((_ALL_INTERFACES, port), _cli._CallbackHandler)
+    assert server.listen_host == _ALL_INTERFACES
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _ = _raw_get(port, "/callback?code=c2", {}, host=f"{_ALL_INTERFACES}:{port}")
+        assert status == 200
+        assert _wait_code(server) == "c2"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Sec-Fetch-Mode": "cors"},
+        {"Sec-Fetch-Dest": "image"},
+        {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "image"},
+        {"Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "document"},
+    ],
+)
+def test_sec_fetch_not_navigation_refused(
+    headers: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with _serving() as (server, port):
+        host = f"127.0.0.1:{port}"
+        for _ in range(2):
+            status, body = _raw_get(port, "/callback?code=stolen", headers, host=host)
+            assert (status, body) == (400, "Bad request.")
+        assert server.auth_code is None
+        status, _ = _raw_get(port, "/callback?code=real", {}, host=host)
+        assert status == 200
+        assert _wait_code(server) == "real"
+    err = capsys.readouterr().err
+    assert len([line for line in err.splitlines() if line.strip()]) == 1
+    assert "stolen" not in err
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, {}],
+    ids=["navigation", "absent"],
+)
+def test_sec_fetch_navigation_or_absent_accepted(headers: dict[str, str]) -> None:
+    with _serving() as (server, port):
+        status, _ = _raw_get(port, "/callback?code=c3", headers, host=f"localhost:{port}")
+        assert status == 200
+        assert _wait_code(server) == "c3"
+
+
+def test_host_and_sec_fetch_checks_as_functions() -> None:
+    assert _cli._host_allowed("LocalHost:8080", "127.0.0.1")
+    assert _cli._host_allowed("[::1]", "127.0.0.1")
+    assert not _cli._host_allowed(None, "127.0.0.1")
+    assert not _cli._host_allowed("localhost:notaport", "127.0.0.1")
+    assert not _cli._host_allowed("localhost.evil.test", "127.0.0.1")
+    assert not _cli._not_a_navigation(Message())
+    msg = Message()
+    msg["Sec-Fetch-Mode"] = " Navigate "
+    assert not _cli._not_a_navigation(msg)
+
+
+def _failing_server(error: OSError) -> Callable[..., Any]:
+    def build(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    return build
+
+
+def _address_in_use_variants() -> list[OSError]:
+    plain = OSError(errno.EADDRINUSE, "Address already in use")
+    windows = OSError(10048, "Only one usage of each socket address is normally permitted")
+    windows.winerror = 10048  # type: ignore[attr-defined]  # only Windows sets it itself
+    return [plain, windows]
+
+
+@pytest.mark.parametrize("error", _address_in_use_variants(), ids=["errno", "winerror"])
+def test_busy_port_opens_no_browser(
+    error: OSError,
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(_cli, "_CallbackServer", _failing_server(error))
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _gen_acs_tok(router)
+        assert _cli.main(["login", "--port", "8123"]) == 0
+    assert no_browser == []  # the redirect would reach the program holding the port
+    out = capsys.readouterr()
+    assert "port 8123" in out.err and "another program is listening" in out.err
+    assert "browser is not opened" in out.err
+    assert "https://" in out.out  # the URL is printed to open by hand
+    assert "Paste the `code`" in out.out
+
+
+def test_busy_port_with_a_real_listener_opens_no_browser(
+    creds_env: None, no_browser: list[str], answers: list[str]
+) -> None:
+    answers.append("test-code")
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        port = busy.getsockname()[1]
+        with respx.mock(assert_all_mocked=True) as router:
+            _gen_acs_tok(router)
+            assert _cli.main(["login", "--port", str(port)]) == 0
+    assert no_browser == []
+
+
+def test_other_bind_error_still_opens_browser(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    error = OSError(errno.EACCES, "Permission denied")
+    monkeypatch.setattr(_cli, "_CallbackServer", _failing_server(error))
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _gen_acs_tok(router)
+        assert _cli.main(["login", "--port", "8123"]) == 0
+    assert len(no_browser) == 1
+    assert "paste the code instead" in capsys.readouterr().err
+
+
+def test_account_lines_cleaned(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answers.append("test-code")
+    body = {**fixture("gen_acs_tok_success"), "uname": "Ann\u202eX"}
+    with respx.mock(assert_all_mocked=True) as router:
+        router.post(f"{BASE}/GenAcsTok").respond(200, json=body)
+        assert _cli.main(["login", "--no-browser"]) == 0
+    out = capsys.readouterr().out
+    assert "Logged in as Ann X (TEST123)." in out
+    assert "\u202e" not in out
+
+
+def test_long_account_name_is_cut(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answers.append("test-code")
+    body = {**fixture("gen_acs_tok_success"), "uname": "n" * 600}
+    with respx.mock(assert_all_mocked=True) as router:
+        router.post(f"{BASE}/GenAcsTok").respond(200, json=body)
+        assert _cli.main(["login", "--no-browser"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    line = next(ln for ln in lines if ln.startswith("Logged in as "))
+    assert line == f"Logged in as {'n' * 500}… (TEST123)."
+
+
+def test_mismatched_account_line_is_cleaned(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answers.append("test-code")
+    body = {**fixture("gen_acs_tok_success"), "uid": "ab\x1bc"}
+    with respx.mock(assert_all_mocked=True) as router:
+        router.post(f"{BASE}/GenAcsTok").respond(200, json=body)
+        assert _cli.main(["login", "--no-browser", "--client-id", "VICTIM9"]) == 1
+    err = capsys.readouterr().err
+    assert "This login belongs to account ab c, not VICTIM9 - nothing was saved." in err
+    assert "\x1b" not in err
+
+
+def test_login_failed_line_is_cleaned(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    _no_saved_login: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def refuse(self: Any, code: str) -> Any:
+        raise TradeSmartError("bad\x1b[31m code\u202e!")
+
+    monkeypatch.setattr(_cli.TradeSmart, "generate_session", refuse)
+    answers.append("test-code")
+    assert _cli.main(["login", "--no-browser"]) == 1
+    err = capsys.readouterr().err
+    assert "Login failed: bad [31m code !" in err
+    assert "\x1b" not in err and "\u202e" not in err

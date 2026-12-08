@@ -56,16 +56,19 @@ session): no market-hours check and no 15:30 fill cut-off (``check_hours``,
 UAT-only recording rule above, the UAT quote pacer and the UAT lot rule are off (``session.uat``
 is False), so cases are judged as on production (F27: MARKET and SL-MKT refused as expected).
 
-Concurrency lives here only (threads; one pytest process). Place calls are paced at
-``PACE_PER_SECOND`` / ``ORDER_PLACES_PER_MINUTE`` (9/s, 180/min; modifies count per second only),
-under the SDK's own order limits (10/s, 200/min by default; in a mock session with the owner's
-rate switch the run's ``order_rate`` N and ``pace_per_minute(N)`` places a minute, design §9 R1),
-so the SDK never has to refuse an order for its client-side rate limit; and every
-state-changing call of the run (place, modify, cancel, exit, GTT writes) also waits on the
-session's ``order_pacer`` (6 in any rolling second: TradeSmart's ALGO_CHK counts them all). A
-driver SDK serves one request at a time: its calls take the SDK's send slot before the pacer
-wait and give it back after the write (``calls``), so a driver session uses the same worker
-count as any other and its writes still cannot burst.
+Concurrency lives here only (threads; one pytest process). Place and modify calls are paced at
+``PACE_PER_SECOND`` (9/s; with the owner's rate switch the order pacer's own pace) by the run's
+place pacer (``Pacer``), and every state-changing call of the run (place, modify, cancel, exit,
+GTT / OCO / iceberg writes) also waits on the session's ``order_pacer``: 6 in any rolling second
+(TradeSmart's ALGO_CHK counts them all) and ``ORDER_CALLS_PER_MINUTE`` (540) in any rolling
+minute, under the SDK's own order limits (10/s, 600/min by default, place, modify, cancel and
+exit counted; order rate 600 design §5.3; in a mock session with the owner's rate switch the
+run's ``order_rate`` N, ``pace_per_minute(N)`` order calls a minute and up to 9 a second, design
+§9 R1), so the SDK never has to refuse an order call for its client-side rate limit (when it
+does, the pacing failed: a case whose cancel it refused is ``FAIL``). A driver SDK serves one
+request at a time: its calls take the SDK's send slot before the pacer wait and give it back
+after the write (``calls``), so a driver session uses the same worker count as any other and its
+writes still cannot burst.
 """
 
 from __future__ import annotations
@@ -87,7 +90,7 @@ from typing import Any, TypeVar
 
 import pytest
 
-from tests.live_orders import mock_session, safety
+from tests.live_orders import safety
 from tests.live_orders.safety import CHECK_THE_ACCOUNT, Refusal, is_final, status_of
 from tests.live_orders.uat_matrix import calls, expect, pricing
 from tests.live_orders.uat_matrix import cases as case_table
@@ -106,7 +109,11 @@ from tests.live_orders.uat_matrix.ledger import (
     nothing_sent,
     read_book,
 )
+from tests.live_orders.uat_matrix.order_pacer import (
+    ORDER_CALLS_PER_MINUTE as ORDER_CALLS_PER_MINUTE,
+)
 from tests.live_orders.uat_matrix.order_pacer import order_calls_per_second
+from tests.live_orders.uat_matrix.order_pacer import pace_per_minute as pace_per_minute
 from tests.live_orders.uat_matrix.positions import PositionLedger
 from tests.live_orders.uat_matrix.pricing import PriceSnapshot
 from tests.live_orders.uat_matrix.quote_pacer import QuotePacer
@@ -129,10 +136,10 @@ MARKET_FILL = "market order filled"  # an accepted MKT / SL-MKT: counted as a fi
 PASSING = frozenset({PASS, RECORD, XPASS, MARKET_FILL})
 
 PACE_PER_SECOND = 9  # place calls per second (the SDK allows 10)
-# Place calls (one per place, one per slice) per 60 seconds: 90 % of the run's order rate
-# (``pace_per_minute``; 180 under the SDK's default of 200, 540 under the mock-only 600)
-# (the order limits' per-minute window; modifies, cancels and exits are not counted, D3).
-ORDER_PLACES_PER_MINUTE = 180  # ``pace_per_minute(200)``
+# ``ORDER_CALLS_PER_MINUTE`` (imported above): order calls (place, one per slice, modify,
+# cancel, exit, GTT / OCO / iceberg writes) per 60 seconds, 90 % of the run's order rate
+# (``pace_per_minute``; 540 at the default 600). The session's order pacer holds this minute
+# over every order call (order rate 600 design §5.3).
 # Fill cases (and the market path) only before this time (IST), outside UAT. On UAT
 # (``session.uat``) there is no cut-off and no market-hours check (owner, 2026-11-13: UAT tests run
 # at any hour; a case the closed market refuses or leaves unfilled is recorded as on any day).
@@ -162,74 +169,63 @@ _SETTLED = {
     case_table.TRIGGER_PENDING: "TRIGGER_PENDING",
     case_table.EXCHANGE_CANCEL: "CANCELED",
 }
+# A cancel the SDK under test refused with its own (client-side) rate limit, nothing sent: the
+# pacers keep the SDK's windows unreached, so it means the pacing failed (``_judge``: FAIL).
+CANCEL_RATE_LIMITED = "cancel_rate_limited"
 
 
 # -- pacing ---------------------------------------------------------------------------------------
 
 
 class Pacer:
-    """Sliding windows over this run's calls: every call in the per-second window, place calls
-    (``place=True``) also in the per-minute window, under the SDK's 10/s and 200/min (D3: modifies,
-    cancels and exits never count per minute). Waits, never raises."""
+    """The run's place pacer: a sliding one-second window over this run's place and modify
+    calls (``per_second``), under the SDK's 10/s. Waits, never raises. The minute (every order
+    call, cancels included, ``ORDER_CALLS_PER_MINUTE``) and the order calls' own second are the
+    session's ``order_pacer``, which every state-changing call waits on (order rate 600 design
+    §5.3)."""
 
     def __init__(
         self,
         *,
         per_second: int = PACE_PER_SECOND,
-        per_minute: int = ORDER_PLACES_PER_MINUTE,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.per_second = per_second
-        self.per_minute = per_minute
         self.clock = clock
         self.sleep = sleep
         self._second: deque[float] = deque(maxlen=per_second)
-        self._minute: deque[float] = deque(maxlen=per_minute)
         self._lock = threading.Lock()
 
-    def wait(self, *, place: bool = True) -> None:
-        """Block until one more call fits its windows, then count it."""
+    def wait(self) -> None:
+        """Block until one more call fits the second, then count it."""
         with self._lock:
             while True:
                 now = self.clock()
-                wait = 0.0
-                windows = [(self._second, self.per_second, 1.0)]
-                if place:
-                    windows.append((self._minute, self.per_minute, 60.0))
-                for stamps, count, window in windows:
-                    if len(stamps) >= count and now - stamps[0] < window:
-                        wait = max(wait, stamps[0] + window - now)
-                if wait <= 0.0:
-                    self._second.append(now)
-                    if place:
-                        self._minute.append(now)
+                stamps = self._second
+                if len(stamps) < self.per_second or now - stamps[0] >= 1.0:
+                    stamps.append(now)
                     return
-                self.sleep(wait)
+                self.sleep(stamps[0] + 1.0 - now)
 
 
-def pace_per_minute(order_rate: int) -> int:
-    """The run's place calls per minute for the clients' ``order_rate_limit_per_minute``: 90 %
-    of it, rounded down (200 -> 180, 600 -> 540; mock-session design §9 R1)."""
-    return order_rate * 9 // 10
-
-
-def place_calls_per_second(order_rate: int) -> int:
-    """The run's place calls per second for the clients' order rate: ``PACE_PER_SECOND`` (9,
-    one below the SDK's 10) at the default 200, as before, where the session order pacer's 6/s
-    binds them anyway; with the owner's rate switch the order pacer's own pace
-    (``order_pacer.order_calls_per_second``: 6 up to 360, 9 at 600), never above it, so 600
-    gives 9 places a second, 540 a minute (mock-session design §9 R1 addendum)."""
-    if order_rate == mock_session.DEFAULT_ORDER_RATE:
+def place_calls_per_second(order_rate: int, *, switched: bool = False) -> int:
+    """The run's place calls per second: ``PACE_PER_SECOND`` (9, one below the SDK's 10)
+    without the owner's rate switch, at any rate (the default 600 included), where the session
+    order pacer's 6/s binds them anyway; with the switch the order pacer's own pace
+    (``order_pacer.order_calls_per_second``: 6 up to 360, 9 at 600), never above it
+    (mock-session design §9 R1 addendum; order rate 600 design §5.3)."""
+    if not switched:
         return PACE_PER_SECOND
-    return order_calls_per_second(order_rate)
+    return order_calls_per_second(order_rate, switched=True)
 
 
 def run_pacer(session: MatrixSession) -> Pacer:
-    """The run's place pacer: ``place_calls_per_second`` and ``pace_per_minute`` of the
-    session's ``order_rate``."""
-    rate = session.order_rate
-    return Pacer(per_second=place_calls_per_second(rate), per_minute=pace_per_minute(rate))
+    """The run's place pacer: ``place_calls_per_second`` of the session's ``order_rate`` and
+    switch."""
+    return Pacer(
+        per_second=place_calls_per_second(session.order_rate, switched=session.rate_switched)
+    )
 
 
 # -- plans --------------------------------------------------------------------------------------
@@ -1291,11 +1287,19 @@ def _hooks(run: MatrixRun, works: Sequence[_Work]) -> None:
             work.latest[order_id] = rows.get(order_id)
 
 
-def _cancel_and_confirm(run: MatrixRun, works: Sequence[_Work]) -> None:
+def _cancel_and_confirm(
+    run: MatrixRun,
+    works: Sequence[_Work],
+    *,
+    stamps: list[tuple[float, float]] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
     """Cancel every order of the batch not final (once), then confirm each becomes final.
 
     A cancel never sent (refused client-side) is not confirmed nor noted stuck: the order keeps
-    its one CancelOrder for the teardown. After Ctrl-C nothing is sent.
+    its one CancelOrder for the teardown; refused by the SDK's own rate limit it is also noted
+    ``CANCEL_RATE_LIMITED`` (the pacing failed: the case is FAIL). After Ctrl-C nothing is sent.
+    ``stamps`` (the burst): each cancel call's (started, returned) on ``clock`` is appended.
     """
     session = run.session
     targets: list[tuple[_Work, str]] = []
@@ -1310,6 +1314,7 @@ def _cancel_and_confirm(run: MatrixRun, works: Sequence[_Work]) -> None:
         if session.interrupted:
             return work, order_id, False
         try:
+            started = clock()
             outcome = calls.cancel(session, order_id, work.ref)
         except Refusal as exc:  # flagged (unknown) or cancelled once already
             work.notes.setdefault("cancel_refused", []).append(exc.reason)
@@ -1318,9 +1323,11 @@ def _cancel_and_confirm(run: MatrixRun, works: Sequence[_Work]) -> None:
             work.error = work.error or f"{type(exc).__name__}: {exc}"
             work.notes.setdefault("cancel_error", []).append(f"{order_id}: {work.error}")
             return work, order_id, False
+        if stamps is not None:
+            stamps.append((started, clock()))
         work.outcomes.append(outcome)
+        _note_cancel_not_sent(work, outcome)
         if outcome.verdict == NOT_SENT:
-            work.notes.setdefault("cancel_not_sent", []).append(order_id)
             return work, order_id, False
         return work, order_id, not outcome.check_the_account
 
@@ -1338,6 +1345,29 @@ def _cancel_and_confirm(run: MatrixRun, works: Sequence[_Work]) -> None:
     for work in works:
         for order_id in work.order_ids:
             work.final.setdefault(order_id, work.latest.get(order_id, work.settled.get(order_id)))
+
+
+def _note_cancel_not_sent(work: _Work, outcome: OrderOutcome) -> None:
+    """Note a cancel that was never sent (``cancel_not_sent``), and one refused by the SDK's own
+    rate limit also as ``CANCEL_RATE_LIMITED`` (the pacing failed: ``_judge`` makes it FAIL)."""
+    if outcome.verdict != NOT_SENT or outcome.order_id is None:
+        return
+    work.notes.setdefault("cancel_not_sent", []).append(outcome.order_id)
+    if calls.client_rate_limited(outcome):
+        work.notes.setdefault(CANCEL_RATE_LIMITED, []).append(outcome.order_id)
+
+
+def rate_limited_cancel_reason(work: _Work) -> str | None:
+    """Why the case fails for a cancel the SDK under test refused with its own rate limit
+    (``CANCEL_RATE_LIMITED``), else ``None``: the pacers keep the SDK's windows unreached, so the
+    pacing failed (order rate 600 design §5.3)."""
+    ids = work.notes.get(CANCEL_RATE_LIMITED)
+    if not ids:
+        return None
+    return (
+        f"the SDK's client-side rate limit refused the cancel of order {ids[0]} ({len(ids)} in "
+        "all, not sent): the matrix pacing failed; the teardown sends its one cancel"
+    )
 
 
 def _note_stuck(run: MatrixRun, work: _Work, order_id: str) -> None:
@@ -1795,8 +1825,7 @@ def _fill_leg(
             cancel = calls.cancel(session, order_id, work.ref)
             work.outcomes.append(cancel)
             confirm = cancel.verdict != NOT_SENT and not cancel.check_the_account
-            if cancel.verdict == NOT_SENT:
-                work.notes.setdefault("cancel_not_sent", []).append(order_id)
+            _note_cancel_not_sent(work, cancel)
         except Refusal as exc:
             work.notes.setdefault("cancel_refused", []).append(exc.reason)
         if confirm:
@@ -1979,9 +2008,15 @@ def _finish(
     issue: str | None = None,
     sent: bool = False,
 ) -> None:
-    """The case's result: one record line, and a ledger verdict when anything was sent."""
+    """The case's result: one record line, and a ledger verdict when anything was sent. A case
+    one of whose cancels the SDK under test refused with its own rate limit is ``FAIL`` (the
+    pacing failed, order rate 600 design §5.3) unless its verdict is already a failure, stuck or
+    CHECK THE ACCOUNT."""
     if work.result is not None:
         return
+    limited = rate_limited_cancel_reason(work)
+    if limited is not None and verdict not in (FAIL, STUCK, CHECK):
+        verdict, reason = FAIL, f"{limited} (else: {verdict}, {reason})"
     case = work.case
     orders: dict[str, Any] = {}
     for order_id in work.order_ids:

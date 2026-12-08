@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from tradesmart._logging import _MASK, SENSITIVE_KEYS, redact
+from tradesmart._logging import _MASK, SENSITIVE_KEYS, normalise_key, redact
 from tradesmart.enums import (
     GttAlertType,
     GttValidity,
@@ -241,7 +241,7 @@ class TradeSmartModel(BaseModel):
             and isinstance(model, TradeSmartModel)
         ):
             model._raw = {
-                k: (_MASK if isinstance(k, str) and k.lower() in SENSITIVE_KEYS else v)
+                k: (_MASK if isinstance(k, str) and normalise_key(k) in SENSITIVE_KEYS else v)
                 for k, v in data.items()
             }
         return model

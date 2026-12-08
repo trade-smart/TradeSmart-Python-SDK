@@ -53,7 +53,7 @@ Also new in TradeSmart:
   placed, try again" must not be ported as-is.) State-changing calls are never retried.
 - **Automatic retries for reads only** (network errors, timeouts, HTTP 429, 5xx; 2 retries by
   default, `ClientConfig(max_retries=0)` disables them).
-- **Client-side rate limits** per client instance: `place_order` 10/s (configurable up to 30 with an exchange-approved algo ID: `order_rate_limit_per_second` and `algo_id`) and 200/min (`order_rate_limit_per_minute`); `quote` and
+- **Client-side rate limits** per client instance: order calls (`place_order`, `modify_order`, `cancel_order` and `exit_order` counted together) 10/s (configurable up to 30 with an exchange-approved algo ID: `order_rate_limit_per_second` and `algo_id`) and 600/min (`order_rate_limit_per_minute`), so a cancel can wait or raise `RateLimitError` too; `quote` and
   `historical_data` 100/s and 1,000/min each. By default a call waits for a free slot;
   `ClientConfig(rate_limit_mode="raise")` raises `RateLimitError` instead.
 - **Local validation.** Invalid combinations raise `RequestValidationError` before anything is

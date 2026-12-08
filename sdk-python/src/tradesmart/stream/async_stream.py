@@ -21,6 +21,7 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 from tradesmart._client_core import check_expiry, env_kwargs
 from tradesmart._contract_cache import AsyncContractCache
 from tradesmart._logging import get_logger
+from tradesmart._text import VALUE_LIMIT, redact_and_clean
 from tradesmart._transport.sync_http import pool_limits
 from tradesmart.auth import AccessToken
 from tradesmart.config import ClientConfig, header_user_agent
@@ -707,8 +708,9 @@ class AsyncTradeSmartStream:
         # The docs say s="Ok"; the live server sends "OK" (observed 2026-11-10): accept any case.
         if (ack.status or "").strip().casefold() != "ok":
             await ws.close()
+            status = redact_and_clean(str(ack.status), VALUE_LIMIT)
             raise AuthenticationError(
-                f"WebSocket authentication rejected (s={ack.status})",
+                f"WebSocket authentication rejected (s={status})",
                 endpoint="WebSocket",
                 http_status=None,
                 raw=ack.raw,

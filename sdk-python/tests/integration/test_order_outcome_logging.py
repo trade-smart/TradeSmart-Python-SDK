@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from typing import Any
 
@@ -182,7 +183,7 @@ def test_client_side_rate_limit_refusal_logs_one_not_sent_and_no_warning(caplog)
         lambda: "test-access-token",
         http_client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500))),
     )
-    limiter = transport._limiter.get("place_order")
+    limiter = transport._limiter.get("orders")
     assert limiter is not None
     while limiter.try_acquire() == 0.0:
         pass  # exhaust the per-second window so the next order is refused
@@ -200,7 +201,7 @@ async def test_async_client_side_rate_limit_refusal_logs_not_sent(caplog) -> Non
         lambda: "test-access-token",
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500))),
     )
-    limiter = transport._limiter.get("place_order")
+    limiter = transport._limiter.get("orders")
     assert limiter is not None
     while limiter.try_acquire() == 0.0:
         pass
@@ -412,7 +413,7 @@ async def test_async_cancellation_while_waiting_for_rate_limit_slot_is_silent(ca
         lambda: "test-access-token",
         http_client=httpx.AsyncClient(transport=hanging),
     )
-    limiter = transport._limiter.get("place_order")
+    limiter = transport._limiter.get("orders")
     assert limiter is not None
     while limiter.try_acquire() == 0.0:
         pass  # exhaust the per-second window so the next order must wait
@@ -465,6 +466,85 @@ def test_sync_interrupt_before_sending_logs_nothing_new(caplog) -> None:
         transport.execute(place_order_call("TEST123", **PLACE_KW))
     assert raised.value is original
     assert [r for r in caplog.records if r.name == "tradesmart.orders"] == []
+
+
+class _InterruptedBody(httpx.SyncByteStream):
+    """A response body that delivers one chunk, then Ctrl-C arrives while it is read."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+        self.closed = False
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield b'{"stat":'
+        raise self.exc
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, SystemExit])
+def test_sync_interrupt_during_the_streamed_body_logs_unknown_closes_and_reraises(
+    caplog, exc_type: type[BaseException]
+) -> None:
+    original = exc_type()
+    body = _InterruptedBody(original)
+    transport = SyncTransport(
+        ClientConfig(),
+        lambda: "test-access-token",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=body))
+        ),
+    )
+    with pytest.raises(exc_type) as raised:
+        transport.execute(place_order_call("TEST123", **PLACE_KW))
+    assert raised.value is original
+    assert body.closed
+    (info,) = _records(caplog, logging.INFO)
+    assert info.getMessage().startswith("PlaceOrder unknown order_id=- in ")
+    (warning,) = _records(caplog, logging.WARNING)
+    assert "outcome unknown" in warning.getMessage()
+    _assert_no_secrets(caplog)
+
+
+class _StalledBody(httpx.AsyncByteStream):
+    """A response body that delivers one chunk, then waits forever (the task is cancelled)."""
+
+    def __init__(self) -> None:
+        self.waiting = asyncio.Event()  # created inside the test's running loop
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b'{"stat":'
+        self.waiting.set()
+        await asyncio.Event().wait()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_async_cancellation_during_the_streamed_body_logs_unknown_closes_and_reraises(
+    caplog,
+) -> None:
+    body = _StalledBody()
+    client = AsyncTradeSmart(
+        "TEST123",
+        access_token="test-access-token",
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=body))
+        ),
+    )
+    task = asyncio.ensure_future(client.place_order(**PLACE_KW))
+    await asyncio.wait_for(body.waiting.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert body.closed
+    (info,) = _records(caplog, logging.INFO)
+    assert info.getMessage().startswith("PlaceOrder unknown order_id=- in ")
+    (warning,) = _records(caplog, logging.WARNING)
+    assert warning.getMessage() == "PlaceOrder: outcome unknown - check orders()"
+    _assert_no_secrets(caplog)
 
 
 # --- GTT and iceberg write endpoints (spec 2026-11-12 §2) --------------------------------

@@ -492,7 +492,7 @@ async def _cancel(a: _Async, w: _Work, order_id: str, *, verify: bool = False) -
     if verify:
         w.steps.append(entry)
     before = len(a.watcher.updates(order_id))
-    a.run.pacer.wait(place=False)
+    a.run.pacer.wait()
     outcome = await calls_async.cancel(a.session, a.client, order_id, w.ref)
     w.outcomes.append(outcome)
     entry.update(verdict=outcome.verdict, words=_message(outcome))
@@ -667,7 +667,7 @@ async def _modify_down(a: _Async, w: _Work, order_id: str) -> None:
     target = replace(state, price=price)
     entry["changes"] = target.changes()
     before = len(a.watcher.updates(order_id))
-    a.run.pacer.wait(place=False)
+    a.run.pacer.wait()
     outcome = await calls_async.modify(
         a.session, a.client, order_id, w.ref, before=row, exchange=w.plan["exchange"],
         tradingsymbol=w.plan["tradingsymbol"], **target.changes(),

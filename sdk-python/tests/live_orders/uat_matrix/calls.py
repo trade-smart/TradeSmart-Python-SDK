@@ -44,6 +44,7 @@ from tests.live_orders import mock_session
 from tests.live_orders.safety import CHECK_THE_ACCOUNT, Refusal, is_final, status_of
 from tests.live_orders.uat_matrix.guard import StopRun
 from tests.live_orders.uat_matrix.ledger import (
+    CLIENT_RATE_LIMIT,
     GTT_CANCEL,
     GTT_MODIFY,
     GTT_PLACE,
@@ -178,6 +179,33 @@ def _settle(outcome: OrderOutcome, verdict: str | None, exc: BaseException) -> N
         outcome.verdict = verdict
     outcome.exception = type(exc).__name__
     outcome.error = _error(exc)
+
+
+def _rate_limited_unsent(exc: BaseException) -> bool:
+    """The SDK under test refused the call with its own (client-side) rate limit: nothing went
+    out. A driver says so in ``sent`` (false; never read from the message); the Python SDK's
+    refusal has no HTTP status and the SDK's client-side wording (a server 429 never counts)."""
+    if not isinstance(exc, RateLimitError):
+        return False
+    sent = _driver_sent(exc)
+    if sent is not None:
+        return sent is False
+    return exc.http_status is None and CLIENT_RATE_LIMIT in str(exc)
+
+
+def api_verdict(exc: APIError) -> str:
+    """The verdict of a modify, cancel or exit that raised ``exc``: ``NOT_SENT`` for the SDK's
+    own rate-limit refusal (order rate 600 design §5.3: modify, cancel and exit share the SDK's
+    order limit; the ledger then keeps the order's one cancel for the teardown), else
+    ``REJECTED`` (the server answered)."""
+    return NOT_SENT if _rate_limited_unsent(exc) else REJECTED
+
+
+def client_rate_limited(outcome: OrderOutcome) -> bool:
+    """A call the SDK under test refused with its own rate limit, nothing sent (``api_verdict``):
+    the pacers keep the SDK's windows unreached, so it means the matrix's pacing failed."""
+    error = outcome.error or {}
+    return outcome.verdict == NOT_SENT and error.get("exception") == "RateLimitError"
 
 
 def _id(order: Order) -> str:
@@ -367,8 +395,11 @@ def _unknown_after_intent(
         _mark_unknown(session, outcome)
 
 
-def _response(session: MatrixSession, endpoint: str, mark: int) -> dict[str, Any]:
-    seen = session.responses.last(endpoint, since=mark)
+def _response(session: MatrixSession, endpoint: str, mark: int, key: str | None) -> dict[str, Any]:
+    """The ``response`` of the call named by ``key`` (the tag of a place, the order id of a
+    modify, cancel or exit, the alert id of a GTT / OCO modify or cancel) recorded after
+    ``mark``; empty when that call got no answer of its own (never a concurrent call's)."""
+    seen = session.responses.last(endpoint, key=key, since=mark)
     return {} if seen is None else {"response": seen}
 
 
@@ -529,7 +560,7 @@ def _place(
                 outcome.order_id = order_id
             if outcome.order_id is not None and not is_final(outcome.status):
                 opened.append(outcome.order_id)
-            return _finish(session, outcome, _response(session, "PlaceOrder", mark))
+            return _finish(session, outcome, _response(session, "PlaceOrder", mark, tag))
     finally:
         slot.release()
 
@@ -737,8 +768,8 @@ def modify(
                     slot.release()  # the write is out: the next write of this SDK may go
             except RequestValidationError as exc:
                 _settle(outcome, NOT_SENT, exc)
-            except APIError as exc:
-                _settle(outcome, REJECTED, exc)
+            except APIError as exc:  # the SDK's own rate limit: not sent; else the server's
+                _settle(outcome, api_verdict(exc), exc)
             except Exception as exc:  # ambiguous: resolved by reading the book, never repeated
                 _settle(outcome, None, exc)
                 row, resolved = _row_of(
@@ -755,7 +786,7 @@ def modify(
             except BaseException as exc:
                 _interrupted(session, outcome, exc, lookup=False)
                 raise
-            result = _finish(session, outcome, _response(session, "ModifyOrder", mark))
+            result = _finish(session, outcome, _response(session, "ModifyOrder", mark, order_id))
     finally:
         slot.release()
     if new_tag is not None and outcome.verdict in (ACKNOWLEDGED, RESOLVED):
@@ -797,8 +828,8 @@ def _close_call(
                     slot.release()  # the write is out: the next write of this SDK may go
             except RequestValidationError as exc:
                 _settle(outcome, NOT_SENT, exc)
-            except APIError as exc:
-                _settle(outcome, REJECTED, exc)
+            except APIError as exc:  # the SDK's own rate limit: not sent (the one cancel kept)
+                _settle(outcome, api_verdict(exc), exc)
             except Exception as exc:  # ambiguous: resolved by reading the book, never repeated
                 _settle(outcome, None, exc)
                 row, resolved = _row_of(session, order_id, lambda r: is_final(status_of(r)))
@@ -812,7 +843,7 @@ def _close_call(
             except BaseException as exc:
                 _interrupted(session, outcome, exc, lookup=False)
                 raise
-            return _finish(session, outcome, _response(session, endpoint, mark))
+            return _finish(session, outcome, _response(session, endpoint, mark, order_id))
     finally:
         slot.release()
 
@@ -1309,7 +1340,7 @@ def _send_gtt_place(
         raise
     else:
         outcome.alert_id = (alert_id or "").strip() or None
-    extra.update(_response(session, "PlaceGTTOrder", mark))
+    extra.update(_response(session, "PlaceGTTOrder", mark, tag))
     return _gtt_finish(session, outcome, extra)
 
 
@@ -1441,7 +1472,7 @@ def _send_gtt_modify(
         raise
     else:
         outcome.returned = (returned or "").strip() or None
-    extra = {**_response(session, "ModifyGTTOrder", mark), **notes}
+    extra = {**_response(session, "ModifyGTTOrder", mark, alert_id), **notes}
     if outcome.returned is not None and outcome.returned != alert_id:
         extra["returned_differs"] = True
     return _gtt_finish(session, outcome, extra)
@@ -1569,7 +1600,7 @@ def _send_gtt_cancel(
         raise
     else:
         outcome.returned = (returned or "").strip() or None
-    extra = {**_response(session, "CancelGTTOrder", mark), **notes}
+    extra = {**_response(session, "CancelGTTOrder", mark, alert_id), **notes}
     if outcome.returned is not None and outcome.returned != alert_id:
         extra["returned_differs"] = True
     return _gtt_finish(session, outcome, extra)
@@ -2089,7 +2120,7 @@ def _send_oco_place(
         raise
     else:
         outcome.alert_id = (alert_id or "").strip() or None
-    extra.update(_response(session, "PlaceOCOOrder", mark))
+    extra.update(_response(session, "PlaceOCOOrder", mark, tag))
     _gtt_finish(session, outcome, extra)
 
 
@@ -2229,7 +2260,7 @@ def _send_oco_modify(
         raise
     else:
         outcome.returned = (returned or "").strip() or None
-    extra = {**_response(session, "ModifyOCOOrder", mark), **notes}
+    extra = {**_response(session, "ModifyOCOOrder", mark, alert_id), **notes}
     if outcome.returned is not None and outcome.returned != alert_id:
         extra["returned_differs"] = True
     _gtt_finish(session, outcome, extra)
@@ -2297,7 +2328,7 @@ def _send_oco_cancel(
         raise
     else:
         outcome.returned = (returned or "").strip() or None
-    extra = {**_response(session, "CancelOCOOrder", mark), **notes}
+    extra = {**_response(session, "CancelOCOOrder", mark, alert_id), **notes}
     if outcome.returned is not None and outcome.returned != alert_id:
         extra["returned_differs"] = True
     _gtt_finish(session, outcome, extra)

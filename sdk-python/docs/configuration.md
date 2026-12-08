@@ -26,16 +26,16 @@ client = TradeSmart.from_env(config=config)
 | `authorize_url` | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` | Login page. |
 | `script_master_base_url` | `https://v2api.tradesmartonline.in` | Host of the script-master files. |
 | `connect_timeout` | `5.0` | Seconds to open a connection. Also the longest an order waits for a free pooled connection. |
-| `read_timeout` | `10.0` | Seconds to wait for a response. |
+| `read_timeout` | `10.0` | Seconds to wait for a response. A whole response also has a total deadline of 6 × `read_timeout` (60 s by default) from the send, and a body cap of 32 MiB. Past the deadline a read call raises `RequestTimeoutError` (retried) and an order call `OrderStatusUnknownError`; over the cap a read call raises `NetworkError` (`ResponseTooLarge`, not retried). The deadline is checked as body chunks arrive, so a server that sends its headers very slowly is bounded only by `read_timeout` per read. |
 | `max_retries` | `2` | Retries for **read** calls (`0` disables). Orders are never retried. |
 | `backoff_base` | `0.5` | Base of the exponential retry delay, seconds. |
 | `backoff_cap` | `8.0` | Longest retry delay, seconds (also caps `Retry-After`). |
 | `rate_limit_mode` | `"wait"` | `"wait"` for a free slot or `"raise"` `RateLimitError` at once. |
-| `order_rate_limit_max_wait` | `1.0` | Longest an order waits for the rate limiter in `"wait"` mode; longer → `RateLimitError`, nothing sent. |
-| `order_rate_limit_per_second` | `10` | Orders per second the client sends (integer 1 to 30); a rate above 10 needs an exchange-approved strategy and algo ID, so it requires `algo_id` (else `ConfigurationError`). |
-| `order_rate_limit_per_minute` | `200` | PlaceOrder calls per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart documents 600, but production refused an order once 200 had been received in the current minute, so the default is 200. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
+| `order_rate_limit_max_wait` | `1.0` | Longest an order call (place, modify, cancel, exit) waits for the rate limiter in `"wait"` mode; longer → `RateLimitError`, nothing sent. |
+| `order_rate_limit_per_second` | `10` | Order calls (place, modify, cancel, exit) per second the client sends (integer 1 to 30); a rate above 10 needs an exchange-approved strategy and algo ID, so it requires `algo_id` (else `ConfigurationError`). |
+| `order_rate_limit_per_minute` | `600` | Order calls (place, modify, cancel, exit) per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart allows 600 per user per minute, modifications and cancellations included; lower it if your account is still on a lower limit. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
 | `algo_id` | `None` | Exchange-approved algo ID, sent as `algo_id` on every `PlaceOrder` and `ModifyOrder` (every `place_sliced_order` slice too); a per-call `algo_id=` overrides it. A non-blank string or `None`. |
-| `user_agent` | `"tradesmart-python/2.2.0"` | `User-Agent` header; `tradesmart-python/<version>` is always included. Printable ASCII only: control characters and non-ASCII text are rejected. |
+| `user_agent` | `"tradesmart-python/2.3.0"` | `User-Agent` header; `tradesmart-python/<version>` is always included. Printable ASCII only: control characters and non-ASCII text are rejected. |
 | `log_payloads` | `False` | Log (redacted) request payloads at DEBUG. |
 | `check_token_expiry` | `True` | Refuse calls locally once a held `AccessToken` passed 06:00 IST. `False` lets the server decide. |
 | `heartbeat_interval` | `30.0` | Seconds between stream heartbeats; twice this without any frame means a dead connection. |
@@ -80,13 +80,13 @@ The SDK enforces these limits per client instance:
 
 | Calls | Per second | Per minute |
 |---|---|---|
-| `place_order` (and `PlaceMultiOrder` via `request()`) | `order_rate_limit_per_second` (10; up to 30 with `algo_id`) | `order_rate_limit_per_minute` (200; up to 600) |
+| `place_order`, `modify_order`, `cancel_order`, `exit_order` (and `PlaceMultiOrder` via `request()`), one shared count | `order_rate_limit_per_second` (10; up to 30 with `algo_id`) | `order_rate_limit_per_minute` (600) |
 | `quote` (and `GetQuotesMultiple` via `request()`) | 100 | 1,000 |
 | `historical_data` | 100 | 1,000 |
 | `option_chain` (and `option_chain_snapshot`'s chain lookup and `GetOptionChain` via `request()`; fixed, not a setting) | 5 | 60 |
-| everything else | no limit | no limit |
+| everything else (GTT, OCO and iceberg calls included) | no limit | no limit |
 
-- `"wait"` mode (default): a call waits for a free slot. An order waits at most
+- `"wait"` mode (default): a call waits for a free slot. An order call (a cancel too) waits at most
   `order_rate_limit_max_wait` (1 s); if it would need longer it raises `RateLimitError` (with
   `retry_after`) and is not sent. Reads keep waiting.
 - `"raise"` mode: the call raises `RateLimitError` at once (`http_status=None`, `retry_after` =

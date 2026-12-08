@@ -1,7 +1,7 @@
 # TradeSmart SDK behaviour contract
 
 Language-neutral contract for every TradeSmart API V2 SDK. An SDK that follows this document
-behaves like the reference implementation, the Python SDK 2.2.0 (`sdk-python/`), without its code
+behaves like the reference implementation, the Python SDK 2.3.0 (`sdk-python/`), without its code
 being read. Python names are used for examples; other languages translate them (section 2).
 
 Keywords: **must** = required for conformance; **should** = recommended; **may** = optional.
@@ -46,6 +46,7 @@ encoding"). An SDK test suite should load each file and assert every case.
 | `README.md` | — | How the vectors are generated and used |
 | `checksum.json` | Required | SHA-256 checksum (6.2) |
 | `not_ok_classification.json` | Required | Response classification table (4.2) |
+| `rejection_texts.json` | Required | Rejection-reason classifier: price-band markers, ASCII case folding (4.2.2) |
 | `expiry_instants.json` | Recommended | Expiry instants per exchange (10.2) |
 | `contract_selection.json` | Recommended | Option lookup and future selection (10.4) |
 | `greeks_prices.json` | Recommended | Black-76 / BSM prices and Greeks (10.1) |
@@ -266,8 +267,9 @@ Validation (raises `RequestValidationError`, nothing is sent):
   documented or observed `stat` word (and, for GTT and OCO, a non-blank `al_id`); `Invalid Oi`
   on the modify and cancel writes of GTT and OCO is a definite failure; every other name
   succeeds only on `Ok`. The GTT, OCO and iceberg writes have no rate group (the docs list none).
-- Rate group by name: `PlaceOrder`/`PlaceMultiOrder` → orders; `GetQuotes`/`GetQuotesMultiple`
-  → quotes; `TPSeries` → tpseries. `PlaceMultiOrder` and `GetQuotesMultiple` exist but their
+- Rate group by name: `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder`, `CancelOrder`, `ExitSNOOrder`
+  → orders; `GetQuotes`/`GetQuotesMultiple` → quotes; `TPSeries` → tpseries; `GetOptionChain` →
+  option_chain (3.4). `PlaceMultiOrder` and `GetQuotesMultiple` exist but their
   schema is undocumented (open item F1): reachable only through `request()`.
 - Vectors (name, state-changing flag, rate group, success words, required ack field, body,
   rejected names): `request_names.json`.
@@ -547,7 +549,7 @@ Python reference: `_transport/sync_http.py`, `_transport/async_http.py`, `_trans
 | Authorize | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` |
 | Script master | `GET https://v2api.tradesmartonline.in/{EXCH}_symbols.txt.zip` |
 | `Authorization` | `Bearer <access_token>` on every REST call except `GenAcsTok` through `generate_session()` (none); `request()` always sends it (2.5) |
-| `User-Agent` | `tradesmart-<lang>/<version>` (Python 2.2.0: `tradesmart-python/2.2.0`) on REST, WebSocket handshake and script-master downloads. A configured `user_agent` without this token gets it appended after a space. `user_agent` must be printable ASCII (U+0020 to U+007E): a control or non-ASCII character → `ConfigurationError` when the configuration is created (value never echoed). |
+| `User-Agent` | `tradesmart-<lang>/<version>` (Python 2.3.0: `tradesmart-python/2.3.0`) on REST, WebSocket handshake and script-master downloads. A configured `user_agent` without this token gets it appended after a space. `user_agent` must be printable ASCII (U+0020 to U+007E): a control or non-ASCII character → `ConfigurationError` when the configuration is created (value never echoed). |
 | Content-Type | none required |
 
 All base URLs are configurable (12); `http(s)://` and `ws(s)://` schemes are validated.
@@ -606,18 +608,18 @@ Sliding windows per client instance and per group; a call is recorded only when 
 
 | Group | Endpoints | Limits |
 |---|---|---|
-| orders (`place_order`) | `PlaceOrder`, `PlaceMultiOrder` | `order_rate_limit_per_second` (default 10, 1 to 30; above 10 needs `algo_id`) / 1 s and `order_rate_limit_per_minute` (default 200, 1 to 600) / 60 s |
+| orders | `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder`, `CancelOrder`, `ExitSNOOrder` | `order_rate_limit_per_second` (default 10, 1 to 30; above 10 needs `algo_id`) / 1 s and `order_rate_limit_per_minute` (default 600, 1 to 600) / 60 s |
 | quotes | `GetQuotes`, `GetQuotesMultiple` | 100 / 1 s and 1000 / 60 s |
 | tpseries | `TPSeries` | 100 / 1 s and 1000 / 60 s |
 | option_chain | `GetOptionChain` | 5 / 1 s and 60 / 60 s (fixed: not a `ClientConfig` setting, cannot be raised or turned off) |
-| — | everything else (incl. Modify/Cancel) | none |
+| — | everything else (incl. GTT, OCO and iceberg calls) | none |
 
 | Mode | Behaviour |
 |---|---|
 | `wait` (default) | Sleep until the window allows the call. For the orders group the total wait is capped at `order_rate_limit_max_wait` (1 s); if the needed wait exceeds it, raise `RateLimitError(retry_after=<wait>, http_status=None)` and send nothing. |
 | `raise` | Raise `RateLimitError` (with `retry_after`) at once. |
 
-The official docs say 30 per second and 600 per minute for orders; the owner reports that most client accounts are limited to 10 orders per second, and that a higher rate needs an exchange-approved strategy and its algo ID, which the TradeSmart backend checks. The SDK therefore defaults to 10 per second and lets the caller raise it to at most 30 with `order_rate_limit_per_second`. The docs name the field: `algo_id` on `PlaceOrder` and `ModifyOrder`, "Required when placing more than 10 orders per second" (F29, resolved; 2.4). A configuration with `order_rate_limit_per_second` above 10 and no `ClientConfig.algo_id` is refused with `ConfigurationError` when it is built (12). The per-minute window defaults to 200, not the documented 600, because production refused an order on 14 Nov 2026 with "Order Recieved 202 in a current minute exceeds Limit 200 for user" (F33); `order_rate_limit_per_minute` (an integer 1 to 600, never below `order_rate_limit_per_second`) raises it if TradeSmart confirms a higher limit for the account. Only PlaceOrder and PlaceMultiOrder count in this window (F33 asks TradeSmart whether ModifyOrder, CancelOrder and ExitSNOOrder do too). With the default `order_rate_limit_max_wait` of 1 s a call that would wait longer than that for the minute window raises `RateLimitError` with `retry_after` set to the wait and nothing is sent. The message keeps the prefix `client-side rate limit for <group>` and names the window that refused, for example `client-side rate limit for place_order (200 per minute)` or `(10 per second)`; `place_sliced_order`'s up-front refusal names the minute window.
+The official docs say 30 per second and 600 per minute for orders; the owner reports that most client accounts are limited to 10 orders per second, and that a higher rate needs an exchange-approved strategy and its algo ID, which the TradeSmart backend checks. The SDK therefore defaults to 10 per second and lets the caller raise it to at most 30 with `order_rate_limit_per_second`. The docs name the field: `algo_id` on `PlaceOrder` and `ModifyOrder`, "Required when placing more than 10 orders per second" (F29, resolved; 2.4). A configuration with `order_rate_limit_per_second` above 10 and no `ClientConfig.algo_id` is refused with `ConfigurationError` when it is built (12). The per-minute window defaults to 600, the documented figure: TradeSmart's vendor confirmed on 5 Dec 2026 a limit of 600 order calls per user per minute, **modifications and cancellations included** (F33, resolved). Until TradeSmart's change of 5 Dec 2026 production enforced 200 (refused on 14 Nov 2026 with "Order Recieved 202 in a current minute exceeds Limit 200 for user"), and the SDK defaulted to 200 counting places only. After the change a production mock session measured 250 places accepted in one minute with no refusal; 600 itself has not been measured yet. `order_rate_limit_per_minute` (an integer 1 to 600, never below `order_rate_limit_per_second`) lowers it for an account still on a lower limit. Every call of the group counts in both windows: `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder`, `CancelOrder` and `ExitSNOOrder` share one limiter, so a modify, cancel or exit in a heavy burst can wait or raise `RateLimitError` like a place (the server also counts cancels in its 10-per-second `ALGO_CHK` check). GTT, OCO and iceberg calls are outside the group. With the default `order_rate_limit_max_wait` of 1 s a call that would wait longer than that for the minute window raises `RateLimitError` with `retry_after` set to the wait and nothing is sent. The message keeps the prefix `client-side rate limit for <group>` and names the window that refused, for example `client-side rate limit for orders (600 per minute)` or `(10 per second)`, whatever the call (the group was named `place_order` before 5 Dec 2026); when both windows refuse, the message names the one with the longer wait (the per-second window on a tie), and `retry_after` is that wait; `place_sliced_order`'s up-front refusal names the minute window.
 
 The `option_chain` group protects the service: the docs give `GetOptionChain` no limit, and these
 numbers are TradeSmart's own decision as the API owner. They count requests (each returns a whole
@@ -654,6 +656,7 @@ Python reference: `_transport/codec.py`, `errors.py`, `endpoints/base.py`.
 | `NotFoundError` | APIError | HTTP 404 | yes |
 | `ServerError` | APIError | HTTP 5xx on a read | yes |
 | `OrderRejectedError` | APIError | `Not_Ok` on a state-changing call | yes (not accepted) |
+| `PriceBandError` | OrderRejectedError | `Not_Ok` on `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder` or `ExitSNOOrder` with an observed price-band text in `emsg` (4.2.2); same fields | yes (not accepted) |
 | `ResponseParseError` | TradeSmartError | Body is not the expected JSON; `body` ≤ 2000 chars, redacted | yes (reads only) |
 
 `RequestValidationError.errors` holds one entry per failed check, each an object with:
@@ -700,9 +703,9 @@ means 429 → `RateLimitError`, 401/403 → `AuthenticationError`, ≥ 500 → `
 | 10 | Object, `stat == "Not_Ok"` | endpoint allows empty and `emsg` contains `no data` (case-insensitive) | `[]` |
 | 11 | `Not_Ok` | HTTP 401/403, or `emsg` matches `session expired`, `invalid access token`, `invalid session`, `invalid user id`, `invalid acct id` (case-insensitive) | `AuthenticationError` |
 | 12 | `Not_Ok` | HTTP 429 | `RateLimitError` |
-| 13 | `Not_Ok` | HTTP ≥ 500 | state-changing: `OrderRejectedError`; read: `ServerError` |
+| 13 | `Not_Ok` | HTTP ≥ 500 | state-changing: `OrderRejectedError` (`PriceBandError` for a price-band text on `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder` or `ExitSNOOrder`, 4.2.2); read: `ServerError` |
 | 14 | `Not_Ok` | HTTP 404 | `NotFoundError` |
-| 15 | `Not_Ok` | state-changing | `OrderRejectedError` |
+| 15 | `Not_Ok` | state-changing | `OrderRejectedError` (`PriceBandError` for a price-band text on `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder` or `ExitSNOOrder`, 4.2.2) |
 | 16 | `Not_Ok` | otherwise | `APIError` |
 | 17 | Any other JSON (object without valid `stat`, scalar) | state-changing | `OrderStatusUnknownError` |
 | 18 | Any other JSON | read | status class, else `ResponseParseError` |
@@ -775,6 +778,70 @@ the dangerous error (the caller would believe a GTT exists); a false "unknown" o
 caller check `pending_gtts()`.
 The same table applies through `request()` (2.5). Iceberg methods are on hold: only `request()`
 reaches the iceberg writes. Vectors: `success_words.json`.
+
+#### 4.2.2 Typed refusals: price band
+
+Owner decisions T1 and T2 (2026-12-05, design `2026-12-05-typed-refusals`): TradeSmart sends no
+error code for a refusal, so the SDK recognises the known refusal texts once, in one tested list,
+and gives apps a specific error and a classifier. Only texts observed in TradeSmart responses are
+used; a marker is a specific phrase, never a single word ("circuit", "price"): a false positive is
+worse than a miss.
+
+**The markers** (kind `price_band`), each an ASCII substring of the text, anything around it
+allowed, compared with **ASCII case folding only**: `a`-`z` equal `A`-`Z`, and every other
+character matches only itself. A language's Unicode or locale case mapping must not be used: it
+turns non-ASCII look-alikes into marker letters (Python `str.upper()` maps the dotless `ı` to `I`
+and the long `ſ` to `S`), and a locale-sensitive one breaks on some machines (Java
+`toUpperCase()` without `Locale.ROOT` on a Turkish locale maps `i` to `İ`). Ports: map `a`-`z`
+to `A`-`Z` yourself, leave every other character as it is, then search for the marker with an
+ordinal (exact) substring search. Do not use the language's upper-casing or case-insensitive
+comparison, which map `ı` / `ſ` too: Python a `str.maketrans(string.ascii_lowercase,
+string.ascii_uppercase)` table (built once); Java a loop over the chars (not `toUpperCase`, not
+even with `Locale.ROOT`, nor `regionMatches(true, ...)`); .NET a loop, then
+`IndexOf(marker, StringComparison.Ordinal)` (not `ToUpperInvariant` or `OrdinalIgnoreCase`); Go a
+byte loop (not `strings.ToUpper` or `EqualFold`); JavaScript `replace(/[a-z]/g, ...)` (not
+`toUpperCase()`):
+
+| Marker | Source (verbatim fragment, account ids replaced by `C-<id>`) | Seen |
+|---|---|---|
+| `LPP RANGE` | NSE: `17070: The Price is out of the current LPP range.` | production, 2026-11-14 |
+| `BEYOND LPP LIMIT` | BSE: `SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]` (the `PlaceOrder` reply and an exchange cancel in the order book) | production (mock session, 2026-11-28) |
+| `CHECK CIRCUIT LIMIT` | RMS: `RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]` | production mock sessions, 2026-11-14 and 2026-12-05 |
+| `BEYOND CIRCUIT LIMITS` | Exchange (BSE/BFO): `LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000` (the reply and an order-book `rejreason` with `rejby` `EXCH`) | UAT, 2026-11-13 (an exchange text: possible on production too) |
+
+Not price-band texts (negative samples, never matched): `Invalid Oi`, `RED:RULE:{Turnover limit}...`,
+`RED:RULE:{No Holdings uploaded}...`, `RED:RULE:{Single Order Value}...`, the per-minute order count
+(`Invalid Input :  Order Recieved 201 in a current minute exceeds Limit 200 for user`),
+`16308: The order is canceled due to price freeze.`, `STOP PRICE IS NOT REASONABLE` (about the
+trigger, not the band), the synthetic `ORA:Price ... is outside the circuit limits` (not an observed
+text), the empty text and no text. "Market closed", margin shortfall and other kinds are not
+classified until TradeSmart sends their exact wording; a new kind is one marker list entry plus
+one subtype.
+
+**The error.** `PriceBandError` is a subtype of `OrderRejectedError` (Java and .NET
+`PriceBandException`; Go `*PriceBandError`, which satisfies `errors.As` for itself and for
+`*OrderRejectedError`) with exactly its fields (`message`, `endpoint`, `http_status`, `emsg`,
+`request_time`, `raw`). It is raised instead of `OrderRejectedError` exactly when rows 13 or 15 of
+4.2 give `OrderRejectedError` (a JSON `Not_Ok` on a state-changing call, at HTTP ≥ 500 too), the
+endpoint is one of **`PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder`, `ExitSNOOrder`** (typed methods
+and `request()` alike), and the error's `emsg` (the text the error carries, 4.2) holds a marker.
+Everything else is unchanged: the GTT, OCO and iceberg writes and `CancelOrder` keep
+`OrderRejectedError` for the same text (unobserved there; a cancel is never refused for price), the
+rows before 13 still win (401/403 and the authentication texts, 429, and at 404 `NotFoundError`),
+and nothing is retried (one request per call). Code that catches `OrderRejectedError` or `APIError`
+still catches every refusal. A `place_sliced_order` slice refused this way records the
+`PriceBandError` as the result's `error` (5.7), as any definite failure. A live-order driver
+reports it as the protocol's `OrderRejectedError` (`live-driver.md`).
+
+**The classifier**, for an order-book row's rejection reason (`rejreason`, which carries the same
+texts when the refusal comes after an acknowledged place) or any message: Python
+`tradesmart.rejection_kind(text: str | None) -> str | None`; JavaScript
+`rejectionKind(text: string | null | undefined): "price_band" | null`; Java
+`Rejections.kind(@Nullable String): @Nullable String` (package `in.tradesmartonline.sdk`); .NET
+`Rejections.Kind(string?): string?` (`TradeSmartOnline.Sdk`); Go `RejectionKind(text string) string`.
+It returns `"price_band"` when the text holds a marker, else none (`None` / `null`; Go `""`), and
+never throws (an absent or empty text is none). Vectors: `rejection_texts.json` (the classifier) and
+the `price_band_*` / `not_price_band_*` cases of `not_ok_classification.json` (the error type).
 
 ### 4.3 Endpoint shapes and the empty signal
 
@@ -1018,11 +1085,12 @@ Live production values (2026-11-12):
   `order_rate_limit_max_wait` is below 1.0 (too short to wait out the 1-second window). The
   default configuration (`wait`, 1.0 s, 10 per second) is not affected: 25 slices go out in
   about 2 s. Also `ConfigurationError`: more slices than `order_rate_limit_per_minute` (default
-  200; they could never all go out within one minute).
+  600; they could never all go out within one minute).
 - Not enough room in the current minute (`RateLimitError`, `endpoint` `PlaceOrder`,
   `http_status` none, `retry_after` = seconds until the whole order fits; raised, not returned,
-  because nothing was sent): other orders already sent in the rolling 60 s leave fewer free
-  slots than there are slices, and `rate_limit_mode` is `raise` or that wait is above
+  because nothing was sent): other order calls already sent in the rolling 60 s (places, and
+  modifies, cancels and exits, which share the room, 3.4) leave fewer free slots than there are
+  slices, and `rate_limit_mode` is `raise` or that wait is above
   `order_rate_limit_max_wait`. When the room frees within `order_rate_limit_max_wait` the order
   is sent and the limiter waits as usual.
 
@@ -1036,7 +1104,7 @@ failed `security_info()` read, raised as that read's error), these are every ref
 - Slices are placed strictly one after another through the `place_order` path: the same
   validation, the outcome log of 5.6 per slice, never retried (5.2), redirects never followed
   (3.1). They are paced by the client-side orders rate group (3.4: 10 per second by default,
-  200 per minute; `rate_limit_mode` and `order_rate_limit_max_wait` apply unchanged). Before
+  600 per minute, shared with modifies, cancels and exits; `rate_limit_mode` and `order_rate_limit_max_wait` apply unchanged). Before
   the first slice the client checks the per-minute window (read only, nothing recorded) and
   refuses the whole order when it has no room (see the refusals above). Only a race with another
   thread sending orders at the same time can still stop a call part-way: that slice raises
@@ -2043,8 +2111,8 @@ Python reference: `config.py`. Vectors: `config_defaults.json`.
 | `backoff_cap` | 8.0 s | number, finite, > 0 |
 | `rate_limit_mode` | `"wait"` | `wait` or `raise` |
 | `order_rate_limit_max_wait` | 1.0 s | number, finite, ≥ 0 |
-| `order_rate_limit_per_second` | 10 | integer 1 to 30 (orders per second); above 10 only with `algo_id` set |
-| `order_rate_limit_per_minute` | 200 | integer 1 to 600 (orders per rolling 60 s), at least `order_rate_limit_per_second` (F33) |
+| `order_rate_limit_per_second` | 10 | integer 1 to 30 (order calls per second: place, modify, cancel, exit); above 10 only with `algo_id` set |
+| `order_rate_limit_per_minute` | 600 | integer 1 to 600 (order calls per rolling 60 s: place, modify, cancel, exit), at least `order_rate_limit_per_second` (F33) |
 | `algo_id` | null | a non-blank string or null (a boolean or number rejected); sent as `algo_id` on every `PlaceOrder` / `ModifyOrder` unless the call passes its own (2.4) |
 | `user_agent` | `tradesmart-<lang>/<version>` | string of printable ASCII (no control or non-ASCII character) |
 | `log_payloads` | false | boolean |
@@ -2171,7 +2239,7 @@ Python reference: `_logging.py`, `_transport/codec.py`, `_token_store.py`.
 | F30 | OCO (one-cancels-other) GTT | Documented 2026-11-18 (`04-oco-orders.md`); observed on the test environment and in the web terminal (F35) | Implemented: `place_oco`, `modify_oco`, `cancel_oco` and `OcoLeg` (2.9) |
 | F31 | Closing SELL at the last price on the test environment | Pending (test environment only; recorded, not an SDK issue): a LIMIT BUY at the last price fills within seconds, but the LIMIT SELL that closes it, at the last price or the best bid, stays `OPEN` (observed 2026-11-12, also for a SELL entered by hand); not seen on production | No SDK change; a live order suite on the test environment records it as a non-strict expected failure (Python known-issue key `closing-sell`) and keeps the position in the run's own position ledger, within a per-instrument ceiling, instead of failing with "CHECK THE ACCOUNT" |
 | F32 | GTT write `stat` words on the test environment | Observed 2026-11-13 (test environment): `PlaceGTTOrder` answered `{"stat": "OI created", "al_id": ...}` and `CancelGTTOrder` answered `{"stat": "OI deleted", "al_id": ...}`, while the docs say `Oi created` and `Oi delete success`. The words differ in letter case (`OI created`), and the cancel word is a different word (`OI deleted`). `GetTrgOi` (`triggered_gtts()`) also listed a **cancelled** GTT, its row `stat` `CANCELLED`. Pending: TradeSmart to confirm production's words | The GTT success words compare ignoring letter case only (4.2.1); Amended 2026-11-18 (owner, F35): `OI deleted` is the success word of `CancelGTTOrder` and `CancelOCOOrder`; the documented `Oi delete success` is `OrderStatusUnknownError` (the caller checks `pending_gtts()`); `Invalid Oi` on a GTT modify or cancel is a definite `OrderRejectedError`. A live GTT check treats a triggered row whose `stat` is `CANCELLED` (any case) as not fired |
-| F33 | Order rate per minute | Open. Docs: 600 per minute. Observed 2026-11-14 (production): an order was refused once 200 had been received in the current minute, with "Order Recieved 202 in a current minute exceeds Limit 200 for user". Ask TradeSmart whether the limit is 200 or 600 and whether ModifyOrder, CancelOrder and ExitSNOOrder count toward it | Default `order_rate_limit_per_minute` 200 (3.4, 12); with 200 orders in the rolling minute the SDK waits for a slot within `order_rate_limit_max_wait`, else raises `RateLimitError` before sending |
+| F33 | Order rate per minute | Resolved 2026-12-05. Docs: 600 per minute. Observed 2026-11-14 (production): an order was refused once 200 had been received in the current minute, with "Order Recieved 202 in a current minute exceeds Limit 200 for user". TradeSmart's vendor, 2026-12-05: the limit is now 600 per user per minute, modifications and cancellations included; a production mock session the same day accepted 250 places in one minute (600 not yet measured) | Default `order_rate_limit_per_minute` 600 (3.4, 12), counting `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder`, `CancelOrder` and `ExitSNOOrder` in one orders group (per second and per minute); with 600 order calls in the rolling minute the SDK waits for a slot within `order_rate_limit_max_wait`, else raises `RateLimitError` before sending |
 | F35 | OCO behaviour against the docs (TradeSmart's web terminal, and the public API on the test environment) | Observed 2026-11-18. (a) **Slots:** the web terminal always sends the stop-loss as `x` (`place_order_params`) and the target as `y` (`place_order_params_leg2`), buy and sell; its form requires, for a buy, the stop-loss trigger above the last price and the target below (a sell mirrors it). The docs' sell example puts the target in `x`. (b) **Reply words (test environment, public API):** place `OI created`, modify `OI replaced`; cancel **`OI deleted`** (docs: `Oi delete success`; the same word as the GTT cancel, F32); a modify or cancel of an alert that was already cancelled answers **`Invalid Oi` with an `al_id` and no `emsg`**, so the docs' rule "`al_id` and no `emsg` is success" would read a failure as success. (c) **List rows:** an OCO row has a top-level `d` (= `x`'s) and `remarks`, leg 1's fields copied to the top level, legs without `tsym` / `exch` / `ret` / `trgprc`, `qty` a JSON number, only leg 1 with `s_prdt_ali`, legs with `ipaddr` (the placing IP address); a cancelled OCO is listed by `GetTrgOi` with `stat` `CANCELLED`. (d) The web terminal sends `LMT` legs only, no `trgprc`. (e) Nested request values (`oivariable`, the legs) need a nested body encoder. Ask TradeSmart: does the slot matter (is the direction derived from the last price, or fixed) and is the docs example right; production's cancel word (`OI deleted`?); is `Invalid Oi` always a definite failure; does a leg `remarks` come back in list rows | `place_oco` / `modify_oco` / `cancel_oco` (2.9): stop-loss in `x`, target in `y`, a side check before sending (BUY: stop-loss trigger above the target trigger; SELL: below; equal refused); words as in 4.2.1; **owner decision 2026-11-18 (amends F32):** `CancelOCOOrder` and `CancelGTTOrder` succeed only on `OI deleted` (the documented `Oi delete success` becomes `OrderStatusUnknownError`), and `Invalid Oi` is a definite `OrderRejectedError` on the OCO and GTT modify and cancel; nested bodies in `request()` and the typed calls (3.2); `stop_loss` / `target` of a list row chosen by trigger value and side, not by slot; no OCO triggering in the offline broker (16) |
 
 Test environment (2026-11-13): orders without `algo_id` were accepted with a server-assigned default algo id until mid-day; from the evening the test environment refuses them (`ORA: Algo id not set for an algo order from source API`); production behaviour unconfirmed. The SDK sends no `algo_id` unless set.
@@ -2216,7 +2284,7 @@ market hours. If it does, the lifecycle and drills below are the reference.
 | Isolation | Opt-in import (`import tradesmart` never loads it); no client, stream or config code depends on it; REST in memory, the stream server on `127.0.0.1` only; a private script-master folder (`instruments_dir`, 12), removed on close |
 | Lifecycle | Clients and streams created by the offline broker keep it alive (a strong reference from each client or stream to the broker that made it), so a test that keeps only the client still works; the private folder lives until the offline broker is closed, or until no client or stream refers to it any more (then a finalizer removes it) |
 | Clients | Real clients and streams wired to the offline broker, already logged in with a synthetic token valid for **24 hours** (so a test run never meets the 06:00 IST expiry); a login through the offline broker's `GenAcsTok` returns a synthetic token with the normal 06:00 IST expiry (6.3) |
-| Waits | The production retry count (reads only, 5.1) and reconnect behaviour, with ≈1 ms backoff and a 0.5 s heartbeat, so no retry or reconnect waits in real time; orders are never retried (5.2); the client-side order rate limit (3.4: 10 per second by default, 200 per minute, waits capped at 1 s) still applies, so a test that places more than 200 orders a minute gets `RateLimitError`; such a test builds its client with a larger `order_rate_limit_max_wait` (for example 60 s) |
+| Waits | The production retry count (reads only, 5.1) and reconnect behaviour, with ≈1 ms backoff and a 0.5 s heartbeat, so no retry or reconnect waits in real time; orders are never retried (5.2); the client-side order rate limit (3.4: 10 per second by default, 600 per minute counting places, modifies, cancels and exits, waits capped at 1 s) still applies, so a test that sends more than 600 order calls a minute gets `RateLimitError`; such a test builds its client with a larger `order_rate_limit_max_wait` (for example 60 s) |
 | No market | The offline broker never fills, prices or rejects by itself; no margin, RMS or funds model. It does not repeat the SDK's client-side validation |
 | State set by the test | Instruments (also the script master, search, chains, Greeks), quotes, candles, funds, holdings, positions, user details, a fixed reply per endpoint. Setting a quote, a tick or candles rejects unknown field names and non-numeric values at once (a test error, not a reply); unset quote fields are `0` |
 | Candles | `TPSeries` and `EODChartData` replies are newest first and filtered to the requested range: `TPSeries` by `st` .. `et` (epoch seconds, inclusive; every candle when absent), `EODChartData` by IST day `from` .. `to` (inclusive); candles without a time are kept, last. A non-numeric bound → `Not_Ok` "Invalid Input : ..." |

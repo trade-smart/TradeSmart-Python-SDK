@@ -337,15 +337,22 @@ async def test_the_async_fill_checks_the_cut_off_and_room_inside_its_instrument_
     assert events[:3] == ["lock", "now", "room"], events
 
 
-async def test_async_cancels_and_modifies_do_not_count_in_the_minute_window(rig: Rig) -> None:
-    flags: list[bool] = []
-    real_wait = rig.run.pacer.wait
+async def test_async_cancels_and_modifies_count_in_the_minute_window(rig: Rig) -> None:
+    """Order rate 600 design §5.3: every async order call, places, modifies and cancels alike,
+    is counted by the session's order pacer, whose minute window holds every order call."""
+    counted: list[int] = []
+    pacer = rig.session.order_pacer
+    real_reserve = pacer.reserve
 
-    def spy(*, place: bool = True) -> None:
-        flags.append(place)
-        real_wait(place=place)
+    def spy(n: int = 1) -> float:
+        delay = real_reserve(n)
+        if delay == 0.0:
+            counted.append(n)
+        return float(delay)
 
-    rig.run.pacer.wait = spy  # type: ignore[method-assign]
+    pacer.reserve = spy
     await _run_async(rig, cases_views.ASYNC_CASES)
-    assert flags.count(True) == 12  # the place calls only (10 + 2 closing SELLs)
-    assert flags.count(False) >= 1  # the async cancels and modifies: per-second window only (D3)
+    assert pacer.per_minute == batch.ORDER_CALLS_PER_MINUTE == 540
+    sent = sum(rig.count(e) for e in ("PlaceOrder", "ModifyOrder", "CancelOrder"))
+    assert sent > 12  # the 12 places (10 + 2 closing SELLs) and the cancels and modifies
+    assert sum(counted) >= sent  # each of them counted, in the second and in the minute

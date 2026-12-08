@@ -952,9 +952,585 @@
         "state_changing": false
       },
       "name": "redirect_301_not_ok_read"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "PriceBandError",
+        "message": "PlaceOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_nse_lpp_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "PriceBandError",
+        "message": "ModifyOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "ModifyOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_nse_lpp_on_modify_order"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "PriceBandError",
+        "message": "ExitSNOOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "ExitSNOOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_nse_lpp_on_exit_sno_order"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "PriceBandError",
+        "message": "PlaceMultiOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceMultiOrder",
+        "expect": "list",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_nse_lpp_on_place_multi_order"
+    },
+    {
+      "expected": {
+        "emsg": "SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]",
+        "error": "PriceBandError",
+        "message": "PlaceOrder failed: SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_bse_lpp_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]",
+        "error": "PriceBandError",
+        "message": "ModifyOrder failed: SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "ModifyOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_bse_lpp_on_modify_order"
+    },
+    {
+      "expected": {
+        "emsg": "SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]",
+        "error": "PriceBandError",
+        "message": "ExitSNOOrder failed: SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "ExitSNOOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_bse_lpp_on_exit_sno_order"
+    },
+    {
+      "expected": {
+        "emsg": "SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]",
+        "error": "PriceBandError",
+        "message": "PlaceMultiOrder failed: SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceMultiOrder",
+        "expect": "list",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_bse_lpp_on_place_multi_order"
+    },
+    {
+      "expected": {
+        "emsg": "RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]",
+        "error": "PriceBandError",
+        "message": "PlaceOrder failed: RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_rms_circuit_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]",
+        "error": "PriceBandError",
+        "message": "ModifyOrder failed: RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "ModifyOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_rms_circuit_on_modify_order"
+    },
+    {
+      "expected": {
+        "emsg": "RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]",
+        "error": "PriceBandError",
+        "message": "ExitSNOOrder failed: RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "ExitSNOOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_rms_circuit_on_exit_sno_order"
+    },
+    {
+      "expected": {
+        "emsg": "RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]",
+        "error": "PriceBandError",
+        "message": "PlaceMultiOrder failed: RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceMultiOrder",
+        "expect": "list",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_rms_circuit_on_place_multi_order"
+    },
+    {
+      "expected": {
+        "emsg": "LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000",
+        "error": "PriceBandError",
+        "message": "PlaceOrder failed: LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_uat_circuit_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000",
+        "error": "PriceBandError",
+        "message": "ModifyOrder failed: LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "ModifyOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_uat_circuit_on_modify_order"
+    },
+    {
+      "expected": {
+        "emsg": "LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000",
+        "error": "PriceBandError",
+        "message": "ExitSNOOrder failed: LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "ExitSNOOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_uat_circuit_on_exit_sno_order"
+    },
+    {
+      "expected": {
+        "emsg": "LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000",
+        "error": "PriceBandError",
+        "message": "PlaceMultiOrder failed: LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceMultiOrder",
+        "expect": "list",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_uat_circuit_on_place_multi_order"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "OrderRejectedError",
+        "message": "PlaceGTTOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceGTTOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_text_on_place_gtt_order_stays_order_rejected"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "OrderRejectedError",
+        "message": "PlaceOCOOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOCOOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_text_on_place_oco_order_stays_order_rejected"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "OrderRejectedError",
+        "message": "PlaceIceBergOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceIceBergOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_text_on_place_iceberg_order_stays_order_rejected"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "OrderRejectedError",
+        "message": "CancelOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "CancelOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "price_band_text_on_cancel_order_stays_order_rejected"
+    },
+    {
+      "expected": {
+        "emsg": "Invalid Oi",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: Invalid Oi"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"Invalid Oi\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_invalid_oi_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "RED:RULE:{Turnover limit}Current:INR 14,81,980.50 Set:INR 1,00,000.00 for C-<id> [WEBCLIENT_A]",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: RED:RULE:{Turnover limit}Current:INR 14,81,980.50 Set:INR 1,00,000.00 for C-<id> [WEBCLIENT_A]"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"RED:RULE:{Turnover limit}Current:INR 14,81,980.50 Set:INR 1,00,000.00 for C-<id> [WEBCLIENT_A]\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_rms_turnover_limit_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "RED:RULE:{No Holdings uploaded} for ITC-EQ",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: RED:RULE:{No Holdings uploaded} for ITC-EQ"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"RED:RULE:{No Holdings uploaded} for ITC-EQ\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_rms_no_holdings_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "RED:RULE:{Single Order Value} Current: 5 Set: 1",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: RED:RULE:{Single Order Value} Current: 5 Set: 1"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"RED:RULE:{Single Order Value} Current: 5 Set: 1\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_rms_single_order_value_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "Invalid Input :  Order Recieved 201 in a current minute exceeds Limit 200 for user",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: Invalid Input :  Order Recieved 201 in a current minute exceeds Limit 200 for user"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"Invalid Input :  Order Recieved 201 in a current minute exceeds Limit 200 for user\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_order_rate_per_minute_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "16308: The order is canceled due to price freeze.",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: 16308: The order is canceled due to price freeze."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"16308: The order is canceled due to price freeze.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_price_freeze_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "STOP PRICE IS NOT REASONABLE",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: STOP PRICE IS NOT REASONABLE"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"STOP PRICE IS NOT REASONABLE\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_stop_price_not_reasonable_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "Rejected : ORA:Price 100.05 is outside the circuit limits",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: Rejected : ORA:Price 100.05 is outside the circuit limits"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"Rejected : ORA:Price 100.05 is outside the circuit limits\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_synthetic_outside_the_circuit_limits_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "LPP",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: LPP"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"LPP\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_single_word_lpp_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "circuit limit",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: circuit limit"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"circuit limit\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_circuit_limit_without_check_or_beyond_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "BEYOND LPP LıMıT",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed: BEYOND LPP LıMıT"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"BEYOND LPP L\\u0131M\\u0131T\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_non_ascii_lookalike_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "",
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed (no error message from the server)"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_empty_string_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": null,
+        "error": "OrderRejectedError",
+        "message": "PlaceOrder failed (no error message from the server)"
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": null, \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 200,
+        "state_changing": true
+      },
+      "name": "not_price_band_null_on_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "PriceBandError",
+        "message": "PlaceOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 500,
+        "state_changing": true
+      },
+      "name": "price_band_on_http_500_place_order"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "NotFoundError",
+        "message": "PlaceOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 404,
+        "state_changing": true
+      },
+      "name": "price_band_on_http_404_place_order_is_not_found"
+    },
+    {
+      "expected": {
+        "emsg": "17070: The Price is out of the current LPP range.",
+        "error": "RateLimitError",
+        "message": "PlaceOrder failed: 17070: The Price is out of the current LPP range."
+      },
+      "input": {
+        "allow_empty": false,
+        "body": "{\"stat\": \"Not_Ok\", \"emsg\": \"17070: The Price is out of the current LPP range.\", \"request_time\": \"10:00:00 01-01-2026\"}",
+        "endpoint": "PlaceOrder",
+        "expect": "object",
+        "http_status": 429,
+        "state_changing": true
+      },
+      "name": "price_band_on_http_429_place_order_is_rate_limit"
     }
   ],
-  "description": "Response classification of the codec. input.body is the raw response text; expected is {\"returns\": <parsed JSON>} or {\"error\": <error type name>, \"emsg\": <string or null>, \"message\": <the error message>} (emsg and message only for API errors: \"<Endpoint> failed: <emsg>\", \"<Endpoint> failed (no error message from the server)\" or \"<Endpoint> failed: HTTP <status>\"). Error type names: AuthenticationError, RateLimitError, NotFoundError, ServerError, OrderRejectedError, APIError (plain), ResponseParseError, OrderStatusUnknownError. state_changing is true for PlaceOrder, PlaceMultiOrder, ModifyOrder, CancelOrder, ExitSNOOrder, GenAcsTok and the GTT and iceberg writes. The success word here is always 'Ok' (the GTT and iceberg words: success_words.json). HTTP redirects are never followed: a 3xx status is classified like any other status.",
+  "description": "Response classification of the codec. input.body is the raw response text; expected is {\"returns\": <parsed JSON>} or {\"error\": <error type name>, \"emsg\": <string or null>, \"message\": <the error message>} (emsg and message only for API errors: \"<Endpoint> failed: <emsg>\", \"<Endpoint> failed (no error message from the server)\" or \"<Endpoint> failed: HTTP <status>\"). Error type names: AuthenticationError, RateLimitError, NotFoundError, ServerError, OrderRejectedError, PriceBandError (an OrderRejectedError of PlaceOrder, PlaceMultiOrder, ModifyOrder or ExitSNOOrder whose emsg has a price-band marker, sdk-behaviour.md 4.2.2), APIError (plain), ResponseParseError, OrderStatusUnknownError. state_changing is true for PlaceOrder, PlaceMultiOrder, ModifyOrder, CancelOrder, ExitSNOOrder, GenAcsTok and the GTT and iceberg writes. The success word here is always 'Ok' (the GTT and iceberg words: success_words.json). HTTP redirects are never followed: a 3xx status is classified like any other status.",
   "source": "tradesmart._transport.codec.parse_response",
   "tolerance": {}
 }

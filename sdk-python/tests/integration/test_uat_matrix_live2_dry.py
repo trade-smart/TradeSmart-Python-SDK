@@ -385,9 +385,9 @@ def test_a_sliced_order_filled_on_uat_is_recorded(tmp_path: Path) -> None:
 
 def test_a_burst_filled_on_uat_is_recorded(tmp_path: Path) -> None:
     burst = cases_burst.BURST_CASES[0]
-    with family_rig(tmp_path, simulated_order_clock=False) as rig:
+    with family_rig(tmp_path) as rig:  # the recording only: the rig's simulated clock
         rig.session.uat = True
         rig.market.fill_far["ITC-EQ"] = None
-        result = cases_burst.run_burst(rig.run, [burst])[burst.id]
+        result = cases_burst.run_burst(rig.run, [burst], clock=rig.session.clock)[burst.id]
         assert result.verdict == batch.RECORD, result.reason
         assert rig.run.positions.net("ITC-EQ") == result.record["notes"]["uat_filled_far"]["filled"]

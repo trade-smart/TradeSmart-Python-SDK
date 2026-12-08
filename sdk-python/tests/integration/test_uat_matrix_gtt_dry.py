@@ -27,6 +27,7 @@ from tests.live_orders.uat_matrix import batch, calls, cases_gtt
 from tests.live_orders.uat_matrix.guard import STOP_REASON
 from tradesmart import TradeSmart
 from tradesmart.enums import GttAlertType
+from tradesmart.errors import RateLimitError
 from tradesmart.models.base import IST
 from tradesmart.models.gtt import TriggeredGtt
 from tradesmart.models.orders import Order
@@ -213,6 +214,42 @@ def test_the_order_of_a_gtt_that_stays_open_after_its_cancel_is_stuck(tmp_path: 
         report = calls.teardown(rig.session)
         assert report is not None and report.stuck == result.order_ids
         assert len(rig.market.cancels) == 1  # never a second CancelOrder
+
+
+def refuse_first_cancel(client: Any) -> None:
+    """The SDK's own (client-side) rate limit refuses the client's first cancel: nothing sent
+    (order rate 600 design §5.3: cancels share the SDK's order limit)."""
+    cancel = client.cancel_order
+    refused: list[str] = []
+
+    def once(order_id: str) -> str:
+        if not refused:
+            refused.append(order_id)
+            raise RateLimitError(
+                "client-side rate limit for orders (600 per minute)",
+                endpoint="CancelOrder",
+                http_status=None,
+            )
+        return str(cancel(order_id))
+
+    client.cancel_order = once
+
+
+def test_a_fired_order_cancel_refused_by_the_rate_limit_fails_and_is_left_for_the_teardown(
+    tmp_path: Path,
+) -> None:
+    with family_rig(tmp_path, market_type=GttMarket) as rig:
+        refuse_first_cancel(rig.session.client)
+        result = cases_gtt.run_case(rig.run, cases_gtt.FIRES)
+        assert result.verdict == batch.FAIL, result.reason
+        assert "not sent" in result.reason and "left for the teardown" in result.reason
+        assert not any(x["type"] == "stuck" for x in _ledger(rig))  # no stuck note
+        assert rig.session.guard.tripped("nse") is None
+        assert rig.market.cancels == []
+        [order_id] = result.order_ids
+        report = calls.teardown(rig.session)
+        assert report is not None and report.cancelled == [order_id]
+        assert rig.market.cancels == [order_id]  # exactly one CancelOrder reached the broker
 
 
 def test_the_gtt_that_fires_at_once_places_a_far_order_that_is_cancelled_once(

@@ -93,6 +93,7 @@ from tests.live_orders.uat_matrix.cases_gtt import (
     _snapshot,
     _Work,
     alert_mock_cleanup,
+    cancel_not_sent,
 )
 from tests.live_orders.uat_matrix.guard import MaxOpenReached, StopRun
 from tests.live_orders.uat_matrix.ledger import NOT_SENT, REJECTED, check_open_orders, read_book
@@ -894,6 +895,8 @@ def _clean_fired(work: _Work, row: Order, plan: _Plan, alert_id: str) -> tuple[s
     work.calls.append(cancel)
     if cancel.check_the_account:
         return CHECK, f"order {order_id} of OCO {alert_id}: cancel outcome unknown"
+    if cancel.verdict == NOT_SENT:  # never confirmed nor stuck: the teardown's one cancel
+        return cancel_not_sent(order_id, f"OCO {alert_id}", cancel)
     final = _confirm_final(work, order_id)
     if final is None:
         session.guard.note_stuck(work.case.segment, order_id)

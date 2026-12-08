@@ -163,7 +163,10 @@ def test_listed_file_exists(name: str) -> None:
 
 
 def test_hand_written_files_are_not_generated() -> None:
-    assert frozenset({"chain_window.json", "chain_holders.json"}) == HAND_WRITTEN_FILES
+    assert (
+        frozenset({"chain_window.json", "chain_holders.json", "rejection_texts.json"})
+        == HAND_WRITTEN_FILES
+    )
     assert not HAND_WRITTEN_FILES & EXPECTED_FILES
     assert not HAND_WRITTEN_FILES & set(gen.FILES)
 
@@ -487,7 +490,8 @@ def test_not_ok_classification_gives_the_api_error_message() -> None:
 @pytest.mark.parametrize(
     ("case", "endpoint", "state_changing", "rate_group"),
     [
-        ("padded_lower_case_place_order_is_canonical", "PlaceOrder", True, "place_order"),
+        ("padded_lower_case_place_order_is_canonical", "PlaceOrder", True, "orders"),
+        ("upper_case_cancel_order_is_state_changing", "CancelOrder", True, "orders"),
         ("unknown_name_is_sent_as_given", "limits", False, None),
         ("get_quotes_any_case_has_the_quotes_group", "GetQuotes", False, "quotes"),
     ],
@@ -561,6 +565,73 @@ def test_invalid_parameters_log_no_outcome_line() -> None:
 def test_transport_failures(case: str, error: str, requests: int) -> None:
     expected = _case("transport_failures.json", case)["expected"]
     assert expected == {"error": error, "requests": requests}
+
+
+_SECOND = "client-side rate limit for orders (10 per second)"
+
+
+@pytest.mark.parametrize(
+    ("case", "info", "message"),
+    [
+        ("client_rate_limit_is_not_sent", "PlaceOrder not_sent order_id=-", _SECOND),
+        (
+            "client_rate_limit_wait_over_the_cap_is_not_sent",
+            "PlaceOrder not_sent order_id=-",
+            _SECOND,
+        ),
+        ("cancel_client_rate_limit_is_not_sent", "CancelOrder not_sent", _SECOND),
+        ("modify_client_rate_limit_is_not_sent", "ModifyOrder not_sent", _SECOND),
+        ("exit_client_rate_limit_is_not_sent", "ExitSNOOrder not_sent", _SECOND),
+        (
+            "cancel_client_rate_limit_minute_window_is_not_sent",  # both refuse: the longer wait
+            "CancelOrder not_sent",
+            "client-side rate limit for orders (10 per minute)",
+        ),
+        (
+            "cancel_client_rate_limit_only_the_minute_window_is_not_sent",
+            "CancelOrder not_sent",
+            "client-side rate limit for orders (10 per minute)",
+        ),
+    ],
+)
+def test_outcome_rate_limit_refusals_pin_the_message(case: str, info: str, message: str) -> None:
+    expected = _case("outcome_words.json", case)["expected"]
+    assert expected["error"] == "RateLimitError" and expected["requests"] == 0
+    assert expected["info"].startswith(info)
+    assert expected["message"] == message
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "cancel_gtt_is_not_counted_by_the_order_rate_limit",
+        "modify_oco_is_not_counted_by_the_order_rate_limit",
+        "cancel_oco_is_not_counted_by_the_order_rate_limit",
+        "request_place_iceberg_is_not_counted_by_the_order_rate_limit",
+    ],
+)
+def test_outcome_uncounted_writes_go_out_with_the_orders_window_full(case: str) -> None:
+    expected = _case("outcome_words.json", case)["expected"]
+    assert expected["error"] is None and expected["requests"] == 1
+    assert "message" not in expected
+    assert " accepted " in f" {expected['info']} "
+
+
+def test_outcome_message_is_only_on_client_side_refusals() -> None:
+    """``message`` is pinned only for client-side refusals (nothing sent), never a server 429."""
+    for case in _read("outcome_words.json")["cases"]:
+        expected = case["expected"]
+        client_side = expected["error"] == "RateLimitError" and expected["requests"] == 0
+        assert ("message" in expected) == client_side, case["name"]
+    server = _case("outcome_words.json", "server_429_is_rejected")["expected"]
+    assert server["error"] == "RateLimitError" and "message" not in server
+
+
+def test_outcome_a_cancel_is_sent_once_the_second_window_frees() -> None:
+    expected = _case("outcome_words.json", "cancel_after_the_second_window_frees_is_sent")[
+        "expected"
+    ]
+    assert expected["error"] is None and expected["requests"] == 1
 
 
 def test_script_master_parse_tie_and_trailing_column() -> None:
@@ -672,3 +743,34 @@ def test_inputs_match_ignores_last_digit_float_noise_only() -> None:
     assert not _inputs_match(stored, {**stored, "years": [0.25]})
     assert not _inputs_match(stored, {k: v for k, v in stored.items() if k != "model"})
     assert not _inputs_match({"strike": 90}, {"strike": 90.5})
+
+
+# --------------------------------------------------------------------------- rejection_texts.json
+
+
+def _rejection_cases() -> list[Any]:
+    document = _read("rejection_texts.json")
+    return [pytest.param(case, id=case["name"]) for case in document["cases"]]
+
+
+def test_rejection_texts_shape() -> None:
+    document = _read("rejection_texts.json")
+    assert set(document) == {"description", "cases"}
+    names = [case["name"] for case in document["cases"]]
+    assert len(names) == len(set(names)), "case names must be unique"
+    for case in document["cases"]:
+        assert set(case) == {"name", "text", "expected_kind"}, case["name"]
+        assert case["text"] is None or isinstance(case["text"], str), case["name"]
+        assert case["expected_kind"] in (None, "price_band"), case["name"]
+        # The kind follows the name: a negative sample never has one, every other case has.
+        negative = case["name"].startswith("negative_")
+        assert (case["expected_kind"] is None) == negative, case["name"]
+    texts = [case["text"] for case in document["cases"]]
+    assert "" in texts and None in texts  # the empty text and the absent one
+
+
+@pytest.mark.parametrize("case", _rejection_cases())
+def test_rejection_kind_reproduces_the_expected_kind(case: dict[str, Any]) -> None:
+    from tradesmart import rejection_kind
+
+    assert rejection_kind(case["text"]) == case["expected_kind"], case["name"]

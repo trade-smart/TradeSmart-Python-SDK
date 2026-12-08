@@ -132,6 +132,17 @@ Every check of the export (forbidden ids, secret-shaped values, internal paths, 
 test hosts) runs per profile, unchanged. No public file may name the repository's internal material, so
 keep such paths out of source folder names and comments as well.
 
+Where a language's package system needs the package at the repository root (Go modules), the profile
+exports the SDK folder flattened to the root instead: the package's own README and similar files become
+the root files, `repo-root/` replaces the shared ones, and any other collision is an export error.
+
+**A release tag never moves.** Where the package system pins a version's content forever the first time
+anyone fetches it (Go's module proxy and checksum database; a published version of any registry that
+forbids re-uploads behaves the same), the release is the tag or the upload itself, so run every gate on
+the exact commit before tagging it, protect release tags from deletion and moves, and fix a broken release
+with a new version (marking the broken one as withdrawn where the package system allows it, such as Go's
+`retract`), never by moving or deleting its tag.
+
 ## Shared environment variables and the saved login
 
 - The live suites of every SDK use the same `TRADESMART_*` variable names (credentials:

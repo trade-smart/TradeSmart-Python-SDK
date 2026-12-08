@@ -82,6 +82,36 @@ async def test_auth_ack_other_status_is_rejected(bad: str):
             await stream.connect()
 
 
+async def test_auth_reject_status_is_cleaned():
+    # The server's status word is shown in the message: control and bidi characters become spaces
+    # and a long value is cut to VALUE_LIMIT code points plus an ellipsis. exc.raw keeps the text.
+    async with MockWsServer() as srv:
+        srv.ok_status = "bad\u202eX"
+        stream = AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv))
+        with pytest.raises(AuthenticationError) as info:
+            await stream.connect()
+        assert str(info.value) == "WebSocket authentication rejected (s=bad X)"
+        assert info.value.raw["s"] == "bad\u202eX"
+
+    async with MockWsServer() as srv:
+        srv.ok_status = "x" * 600
+        stream = AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv))
+        with pytest.raises(AuthenticationError) as info:
+            await stream.connect()
+        assert str(info.value) == f"WebSocket authentication rejected (s={'x' * 500}…)"
+        assert info.value.raw["s"] == "x" * 600
+
+
+async def test_auth_reject_status_redacted_after_cleaning():
+    # ESC is not whitespace, so only the cleaned text reads "Bearer <secret>": redact it again.
+    async with MockWsServer() as srv:
+        srv.ok_status = "Bearer\x1bsecret-value-123"
+        stream = AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv))
+        with pytest.raises(AuthenticationError) as info:
+            await stream.connect()
+        assert str(info.value) == "WebSocket authentication rejected (s=Bearer ***)"
+
+
 async def test_heartbeat_sent():
     async with MockWsServer() as srv:
         async with AsyncTradeSmartStream("TEST123", "tok", config=cfg(srv)):

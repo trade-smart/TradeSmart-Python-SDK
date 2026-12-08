@@ -1,0 +1,130 @@
+{
+  "description": "Rejection-reason classifier (sdk-behaviour.md 4.2.2): rejection_kind(text) returns \"price_band\" when the text contains one of the markers LPP RANGE, BEYOND LPP LIMIT, CHECK CIRCUIT LIMIT, BEYOND CIRCUIT LIMITS, comparing with ASCII case folding only (a-z and A-Z are equal; every other character, a non-ASCII look-alike such as the dotless i included, matches only itself), else none (null; Go: the empty string). text null is the language's absent value (Python None, JavaScript null or undefined, a null reference; Go passes the empty string). The *_verbatim cases are texts observed in TradeSmart responses (account ids replaced by C-<id>). Every other positive case is a derived variant of an observed text, not an observed text itself: a letter-case change, or (nse_lpp_with_a_rejected_prefix, nse_lpp_without_code_or_period, marker_padded_with_whitespace) the observed text or marker with words or spaces added or removed around the marker. Every negative_* case must return none.",
+  "cases": [
+    {
+      "name": "nse_lpp_verbatim",
+      "text": "17070: The Price is out of the current LPP range.",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "nse_lpp_lower_case",
+      "text": "17070: the price is out of the current lpp range.",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "nse_lpp_with_a_rejected_prefix",
+      "text": "Rejected : 17070: The Price is out of the current LPP range.",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "nse_lpp_without_code_or_period",
+      "text": "The Price is out of the current LPP range",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "bse_lpp_verbatim",
+      "text": "SELL ORDER PRICE [0.10000000] IS BEYOND LPP LIMIT: [36.00000000]",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "bse_lpp_lower_case",
+      "text": "sell order price [0.10000000] is beyond lpp limit: [36.00000000]",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "bse_lpp_mixed_case",
+      "text": "Sell Order Price [0.10000000] Is Beyond Lpp Limit: [36.00000000]",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "rms_circuit_verbatim",
+      "text": "RED:RULE:{Check circuit limit including square off order}Current:INR 3,104.90 LowerCircuit:INR 3,105.00 UpperCircuit:INR 3,795.00:NSE.M&M-EQ for C-<id> [WEBCLIENT_A]",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "rms_circuit_upper_case",
+      "text": "RED:RULE:{CHECK CIRCUIT LIMIT INCLUDING SQUARE OFF ORDER}CURRENT:INR 3,104.90 LOWERCIRCUIT:INR 3,105.00 UPPERCIRCUIT:INR 3,795.00:NSE.M&M-EQ FOR C-<id> [WEBCLIENT_A]",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "uat_circuit_verbatim",
+      "text": "LIMIT PRICE: 89716.00000000 BEYOND CIRCUIT LIMITS, UPPER CIRCUIT = 79386.20000000 AND lOWER CIRCUIT = 64952.35000000",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "uat_circuit_lower_case",
+      "text": "limit price: 89716.00000000 beyond circuit limits, upper circuit = 79386.20000000 and lower circuit = 64952.35000000",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "marker_padded_with_whitespace",
+      "text": "  beyond lpp limit  ",
+      "expected_kind": "price_band"
+    },
+    {
+      "name": "negative_invalid_oi",
+      "text": "Invalid Oi",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_rms_turnover_limit",
+      "text": "RED:RULE:{Turnover limit}Current:INR 14,81,980.50 Set:INR 1,00,000.00 for C-<id> [WEBCLIENT_A]",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_rms_no_holdings",
+      "text": "RED:RULE:{No Holdings uploaded} for ITC-EQ",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_rms_single_order_value",
+      "text": "RED:RULE:{Single Order Value} Current: 5 Set: 1",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_order_rate_per_minute",
+      "text": "Invalid Input :  Order Recieved 201 in a current minute exceeds Limit 200 for user",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_price_freeze",
+      "text": "16308: The order is canceled due to price freeze.",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_stop_price_not_reasonable",
+      "text": "STOP PRICE IS NOT REASONABLE",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_synthetic_outside_the_circuit_limits",
+      "text": "Rejected : ORA:Price 100.05 is outside the circuit limits",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_single_word_lpp",
+      "text": "LPP",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_circuit_limit_without_check_or_beyond",
+      "text": "circuit limit",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_non_ascii_lookalike",
+      "text": "BEYOND LPP LıMıT",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_empty_string",
+      "text": "",
+      "expected_kind": null
+    },
+    {
+      "name": "negative_null",
+      "text": null,
+      "expected_kind": null
+    }
+  ]
+}

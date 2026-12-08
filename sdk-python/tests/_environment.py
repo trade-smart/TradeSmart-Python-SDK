@@ -66,9 +66,11 @@ def environment_config(
 ) -> ClientConfig:
     """The client configuration of the selected environment (see the module docstring).
 
-    ``order_rate_limit_per_minute`` is given only by the live-order matrix harness (the owner's
-    mock-only rate switch, ``tests/live_orders/mock_session.py``); ``None`` keeps the SDK
-    default. It is never read from the environment here."""
+    ``order_rate_limit_per_minute`` is given only by the live-order matrix harness: the run's
+    order rate, 600 by default or the owner's mock-only rate switch's N
+    (``tests/live_orders/mock_session.py``, ``gate.order_rate``), whatever the installed SDK's
+    default; ``None`` keeps the SDK default (every other suite). It is never read from the
+    environment here."""
     config = _selected_config(environ)
     if order_rate_limit_per_minute is None:
         return config

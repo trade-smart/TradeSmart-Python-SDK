@@ -44,10 +44,12 @@ pin down is described in `../sdk-behaviour.md`. The models they refer to are lis
 | `slice_plan.json` | Sliced orders (5.7): the largest slice from the lot size and freeze quantity (in units on every exchange, MCX included), `max_slice_quantity`, the remainder slice, the `max_slices` cap and every refusal before sending |
 | `chain_window.json` | Live option chain (9.9), level Required: the window of listed strikes around the centre (nearest listed strike, ties to the lower, `count` at or below and `count` above, edges, gaps counted in listed steps, `count` beyond the list) and the auto-recentre distance rule (at least 2 listed strikes) |
 | `chain_holders.json` | Touchline key holders (9.4, 9.9), level Required: per step of the client and live chains subscribing and releasing, the `t` / `u` keys sent and the keys whose ticks reach the client's handlers |
+| `rejection_texts.json` | The rejection-reason classifier (4.2.2): each observed price-band text (verbatim, account ids replaced by `C-<id>`) and case variants of it → `price_band`; every negative sample (other refusals, look-alikes, the empty text, an absent text) → none |
 
 `chain_window.json` and `chain_holders.json` are written by hand from `../sdk-behaviour.md` 9.9 (the
-rules they pin are the SDK's own design, not a computed value) and have their own shapes, not the
-`input` / `expected` pair below; see "Notes per file".
+rules they pin are the SDK's own design, not a computed value), and `rejection_texts.json` from 4.2.2
+(observed texts whose kind is set by hand, not computed by the SDK); they have their own shapes, not
+the `input` / `expected` pair below; see "Notes per file".
 
 ## File shape
 
@@ -120,7 +122,8 @@ in `../sdk-behaviour.md` sections 10.8 and 11.5.
 - **Script-master rows** are objects of strings keyed by the script-master column names.
 - **Errors**: `{"error": "<TypeName>"}`. The names are the Python exception classes
   (`ValueError`, `ConfigurationError`, `RequestValidationError`, `AuthenticationError`,
-  `RateLimitError`, `NotFoundError`, `ServerError`, `OrderRejectedError`, `APIError`,
+  `RateLimitError`, `NotFoundError`, `ServerError`, `OrderRejectedError`, `PriceBandError` (a
+  subtype of `OrderRejectedError`, 4.2.2; Java and .NET `PriceBandException`), `APIError`,
   `ResponseParseError`, `OrderStatusUnknownError`, `NetworkError`, `RequestTimeoutError`, `TypeError`, `KeyboardInterrupt`). `ValueError` means "invalid argument or data",
   `RequestValidationError` "request parameters rejected before sending" (the SDK's own error type,
   not a `ValueError`) and `ConfigurationError` "invalid client configuration": map each to your language's equivalent error, but keep the distinctions between the
@@ -183,6 +186,29 @@ Compare those keys as decimal numbers, like the values.
   `no data` reply is an empty list; `state_changing` marks `PlaceOrder`, `PlaceMultiOrder`,
   `ModifyOrder`, `CancelOrder`, `ExitSNOOrder`, `GenAcsTok` and the GTT, OCO and iceberg writes (never
   retried). Its success word is always `Ok`; the GTT, OCO and iceberg words are in `success_words.json`.
+  `PriceBandError` (4.2.2) is expected exactly where `OrderRejectedError` would be (rows 13 and 15)
+  and the endpoint is `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder` or `ExitSNOOrder` and the
+  `emsg` holds a price-band marker: the `price_band_*` cases (each observed text of
+  `rejection_texts.json` on each of the four, and at HTTP 500). The same text on `PlaceGTTOrder`,
+  `PlaceOCOOrder`, `PlaceIceBergOrder` or `CancelOrder` (`*_stays_order_rejected`), and every
+  negative sample on `PlaceOrder` (`not_price_band_*`), is plain `OrderRejectedError`: assert the
+  exact type, not only "an `OrderRejectedError`". At 404 and 429 the status rows come first
+  (`NotFoundError`, `RateLimitError`).
+- `rejection_texts.json`: `{"description", "cases"}`, each case `{name, text, expected_kind}`.
+  Call your classifier (`rejection_kind` / `rejectionKind` / `Rejections.kind` / `Rejections.Kind` /
+  `RejectionKind`) with `text` and compare the result with `expected_kind`: the string
+  `"price_band"`, or `null` for none (Go: the empty string `""`). `text` `null` is your language's
+  absent value (`None`, `null`, `undefined`, a `null` reference; Go has no absent string, so it
+  passes `""`). The classifier never throws. A case named `negative_*` has `expected_kind` `null`,
+  every other case `"price_band"`. The markers are ASCII and compare with **ASCII case folding
+  only** (`../sdk-behaviour.md` 4.2.2): map `a`-`z` to `A`-`Z`, leave every other character as it
+  is, then an ordinal substring search; never the language's Unicode or locale upper-casing or
+  case-insensitive comparison (Java `toUpperCase`, even with `Locale.ROOT`; .NET
+  `ToUpperInvariant` / `OrdinalIgnoreCase`; Go `strings.ToUpper` / `EqualFold`; JavaScript
+  `toUpperCase()`), which map the dotless `ı` to `I`. `negative_non_ascii_lookalike`
+  (`BEYOND LPP LıMıT`, UTF-8 in the file) pins it. The `*_verbatim` cases are observed texts; the
+  other positive cases are derived variants of them (letter case, words or spaces around the
+  marker), not observed texts.
 - `success_words.json`: classify `input.body` as a reply to `input.endpoint` with that endpoint's
   success words (`expect` object, `allow_empty` false, state-changing as the endpoint is). Compare
   `stat` exactly: no trimming, and a JSON boolean is not the string `"true"`; case is ignored only
@@ -237,11 +263,21 @@ Compare those keys as decimal numbers, like the values.
 - `read_payloads.json`, `outcome_words.json`, `transport_failures.json` and
   `script_master_freshness.json`: drive your real client (for `script_master_freshness.json`, its
   script-master download) with an in-memory HTTP transport (a mock handler) that records the request and answers as the
-  case says; no network. In `outcome_words.json` the limiter clock is frozen while the prior
-  orders and the call run, so the 11th order of the same instant is over the 10 per second
-  limit. `requests` counts the requests that reached the transport.
-- `request_names.json`: `rate_group` uses the Python group names: `place_order` is the orders
-  group of 3.4; `option_chain` is the fixed `GetOptionChain` group (5 per second, 60 per minute).
+  case says; no network. In `outcome_words.json` the limiter clock is frozen (it moves only to
+  `input.call_at` before the call), so the 11th order call of the same instant is over the 10 per
+  second limit; the refused call may be a place, a modify, a cancel or an exit (they share the orders
+  group of 3.4), while a GTT, OCO or iceberg write after the same prior orders is sent.
+  `input.order_rate_limit_per_minute` is the client's minute window (600, or lower so that the
+  prior orders fill the minute); the prior orders run at limiter time 0 and the call at
+  `input.call_at` seconds (0 unless the case moves it, so that only the minute window is full).
+  When both windows refuse, the message names the one with the longer wait (the per-second
+  window on a tie; 3.4). On a client-side `RateLimitError` (nothing sent), `expected.message` is
+  its exact message (for example `client-side rate limit for orders (10 per second)` or
+  `client-side rate limit for orders (10 per minute)`): assert it verbatim when present; the key
+  is absent for every other result, a server 429 included. `requests` counts the requests that reached the transport.
+- `request_names.json`: `rate_group` uses the Python group names: `orders` is the orders group of
+  3.4 (`PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder`, `CancelOrder`, `ExitSNOOrder`; named
+  `place_order` before 2026-12-05); `option_chain` is the fixed `GetOptionChain` group (5 per second, 60 per minute).
 - `chain_window.json`: `{"description", "cases", "recenter_cases"}`. Each item of `cases` is
   `{name, strikes, centre, count, expect}`: select the window from `strikes` (decimal strings,
   possibly unsorted and repeated; the listed strikes are their distinct values) around `centre`

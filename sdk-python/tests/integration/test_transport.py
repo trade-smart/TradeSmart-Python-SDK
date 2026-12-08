@@ -27,9 +27,7 @@ from tradesmart.models.base import TradeSmartModel
 
 BASE = "https://v2api.tradesmartonline.in/NorenWClientAPIv2"
 READ = EndpointSpec(name="Limits", parse=lambda b: b)
-ORDER = EndpointSpec(
-    name="PlaceOrder", parse=lambda b: b, state_changing=True, rate_group="place_order"
-)
+ORDER = EndpointSpec(name="PlaceOrder", parse=lambda b: b, state_changing=True, rate_group="orders")
 
 
 @respx.mock

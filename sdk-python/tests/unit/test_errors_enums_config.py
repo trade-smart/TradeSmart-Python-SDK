@@ -196,7 +196,7 @@ def test_order_rate_limit_per_second_is_validated(value: object) -> None:
 
 
 def test_order_rate_limit_per_minute_default():
-    assert ClientConfig().order_rate_limit_per_minute == 200
+    assert ClientConfig().order_rate_limit_per_minute == 600
 
 
 @pytest.mark.parametrize("value", [0, 601, True, 2.5, "200"])

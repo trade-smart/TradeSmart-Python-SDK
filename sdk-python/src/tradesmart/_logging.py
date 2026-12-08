@@ -8,23 +8,41 @@ from typing import Any
 
 LOGGER_NAME = "tradesmart"
 
+# Normalised forms: lower case with ``_`` and ``-`` removed, so ``secretKey``, ``SecretKey``,
+# ``SECRET_KEY`` and ``secret-key`` are the same key (see ``is_sensitive_key``).
 SENSITIVE_KEYS = frozenset(
     {
         "authorization",
-        "access_token",
         "accesstoken",
         "susertoken",
-        "refresh_token",
+        "refreshtoken",
         "checksum",
         "code",
-        "secret_key",
-        "app_key",
+        "secretkey",
+        "appkey",
         "password",
     }
 )
 
 _MASK = "***"
-_KEYS_ALT = "|".join(sorted(map(re.escape, SENSITIVE_KEYS)))
+
+
+def normalise_key(key: str) -> str:
+    """Lower case with ``_`` and ``-`` removed: the form ``SENSITIVE_KEYS`` holds."""
+    return key.lower().replace("_", "").replace("-", "")
+
+
+def is_sensitive_key(key: str) -> bool:
+    """True when ``key`` names a secret, in any case and with or without ``_`` or ``-``."""
+    return normalise_key(key) in SENSITIVE_KEYS
+
+
+def _key_source(name: str) -> str:
+    """A regex source for one normalised key, allowing ``_`` or ``-`` between its letters."""
+    return "[_-]?".join(name)  # the names are ASCII letters
+
+
+_KEYS_ALT = "|".join(_key_source(name) for name in sorted(SENSITIVE_KEYS))
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _JSON_RE = re.compile(
     rf"""(?P<q>["'])(?P<k>{_KEYS_ALT})(?P=q)\s*:\s*(?P<v>["'])[^"']*(?P=v)""",
@@ -43,7 +61,7 @@ def redact(value: Any) -> Any:
     """Return a copy of ``value`` with secrets masked; never mutates the input."""
     if isinstance(value, dict):
         return {
-            k: (_MASK if isinstance(k, str) and k.lower() in SENSITIVE_KEYS else redact(v))
+            k: (_MASK if isinstance(k, str) and is_sensitive_key(k) else redact(v))
             for k, v in value.items()
         }
     if isinstance(value, list):

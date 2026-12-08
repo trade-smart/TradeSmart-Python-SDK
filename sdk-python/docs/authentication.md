@@ -99,6 +99,12 @@ and only for a short time: if the login fails, run the
 command again. Without `--no-browser` the command falls back to the same prompt by itself when no
 redirect arrives within 120 seconds.
 
+**Callback checks:** the local callback answers only when the `Host` header names `127.0.0.1`,
+`localhost`, `[::1]` or the listen host (port optional); any other `Host` gets 400 `Bad request.`
+and one line in the terminal. A request with `Sec-Fetch-Mode` not `navigate` or `Sec-Fetch-Dest` not
+`document` is refused without using up the code. When the callback port is already in use, the
+command says so, does not open the browser and asks you to paste the code (or the whole address).
+
 **Another port:** pass `--port N`; the Redirect URL must then be `http://127.0.0.1:N/callback`.
 
 **Docker, from a clone of the SDK repository:** in its `sdk-python` folder, run (with your own

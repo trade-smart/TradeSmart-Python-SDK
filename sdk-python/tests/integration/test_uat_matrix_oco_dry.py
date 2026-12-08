@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from tests.integration.test_uat_matrix_gtt_dry import refuse_first_cancel
 from tests.integration.uat_family_rig import family_rig
 from tests.integration.uat_like import UatLikeMarket
 from tests.live_orders import mock_session, safety
@@ -442,6 +443,23 @@ def place_alert(rig: Any) -> str:
             if x.get("kind") == "oco_place" and x["type"] == "outcome"
         )
     )
+
+
+def test_a_fired_leg_cancel_refused_by_the_rate_limit_fails_and_is_left_for_the_teardown(
+    tmp_path: Path,
+) -> None:
+    with family_rig(tmp_path, market_type=FiringOcoMarket) as rig:
+        refuse_first_cancel(rig.session.client)
+        result = cases_oco.run_case(rig.run, cases_oco.FIRES_BUY)
+        assert result.verdict == batch.FAIL, result.reason
+        assert "not sent" in result.reason and "left for the teardown" in result.reason
+        assert not any(x["type"] == "stuck" for x in _ledger(rig))  # no stuck note
+        assert rig.session.guard.tripped("nse") is None
+        assert rig.market.cancels == []
+        [order_id] = result.order_ids
+        report = calls.teardown(rig.session)
+        assert report is not None and report.cancelled == [order_id]
+        assert rig.market.cancels == [order_id]  # exactly one CancelOrder reached the broker
 
 
 def test_a_far_oco_that_fires_is_check_the_account_with_a_list_of_fired_legs(

@@ -31,6 +31,7 @@ from tests.live_orders.uat_matrix.expect import Profile
 from tests.live_orders.uat_matrix.guard import STOP_REASON, Guard, StopRun
 from tests.live_orders.uat_matrix.ledger import LEDGER_NAME, Ledger
 from tests.live_orders.uat_matrix.pricing import PriceSnapshot
+from tests.live_orders.uat_matrix.sdk_under_test import PythonSdk
 from tradesmart.errors import RateLimitError, RequestValidationError
 from tradesmart.models.base import IST
 from tradesmart.testing import OfflineBroker, drills
@@ -996,6 +997,75 @@ def test_a_batch_cancel_not_sent_leaves_the_teardown_its_one_cancel(rig: Rig) ->
     report = calls.cancel_ours(rig.session)  # the teardown
     assert report.cancelled == result.order_ids
     assert all(s == "CANCELED" for s in rig.statuses().values())
+
+
+# -- order rate 600 (design §5.3): a cancel refused by the client-side rate limit ------------------
+
+
+def _rate_refusal(*, driver: bool, sent: bool = False) -> RateLimitError:
+    """The SDK's own refusal (no server answer), as the Python SDK raises it or as a driver
+    reports it (``sent`` false: nothing went out; ``sent`` true: a server answer)."""
+    if not driver:
+        return RateLimitError(
+            "client-side rate limit for orders (600 per minute)",
+            endpoint="CancelOrder",
+            http_status=None,
+        )
+    exc = RateLimitError(
+        "client-side rate limit for orders (600 per minute)",
+        endpoint="CancelOrder",
+        http_status=None if not sent else 429,
+    )
+    setattr(exc, "sent", sent)  # noqa: B010 - what DriverSdk sets on a driver's error
+    return exc
+
+
+class _RefusingSdk(PythonSdk):
+    """An SDK under test whose first cancel is refused with ``error`` (a fake driver)."""
+
+    def __init__(self, client: Any, error: RateLimitError) -> None:
+        super().__init__(client)
+        self.error: RateLimitError | None = error
+
+    def cancel_order(self, order_id: str) -> str:
+        error, self.error = self.error, None
+        if error is not None:
+            raise error
+        return super().cancel_order(order_id)
+
+
+@pytest.mark.parametrize("driver", [False, True], ids=["python", "driver"])
+def test_client_side_refusal_on_cancel_fails_case(rig: Rig, driver: bool) -> None:
+    """The pacers keep the SDK's windows unreached, so a client-side refusal of a cancel means
+    the pacing failed: the case is FAIL, the ledger records the cancel as not sent, and the
+    teardown sends that order's one cancel (exactly one CancelOrder reaches the broker)."""
+    rig.session.sdk = _RefusingSdk(rig.session.client, _rate_refusal(driver=driver))
+    [result] = batch.run_batch(rig.run, [_one("nse-b")])
+    assert result.verdict == batch.FAIL, result.reason
+    assert "rate limit" in result.reason and "pacing" in result.reason
+    cancel_call = next(c for c in result.record["calls"] if c["kind"] == "cancel")
+    assert cancel_call["verdict"] == "not sent"
+    [order_id] = result.order_ids
+    assert not rig.session.ledger.cancel_sent(order_id)  # the one cancel is still unused
+    assert rig.requests("CancelOrder") == 0
+    assert rig.session.guard.tripped("nse") is None
+    report = calls.cancel_ours(rig.session)  # the teardown
+    assert report.cancelled == [order_id]
+    assert rig.requests("CancelOrder") == 1
+    assert all(s == "CANCELED" for s in rig.statuses().values())
+
+
+def test_a_cancel_rate_refusal_that_reached_the_server_is_never_sent_again(rig: Rig) -> None:
+    """A driver's RateLimitError with ``sent`` true (a server answer) used the order's one
+    cancel: the teardown never sends a second CancelOrder for it."""
+    rig.session.sdk = _RefusingSdk(rig.session.client, _rate_refusal(driver=True, sent=True))
+    [result] = batch.run_batch(rig.run, [_one("nse-b")])
+    cancel_call = next(c for c in result.record["calls"] if c["kind"] == "cancel")
+    assert cancel_call["verdict"] == calls.REJECTED
+    [order_id] = result.order_ids
+    assert rig.session.ledger.cancel_sent(order_id)
+    calls.cancel_ours(rig.session)  # the teardown
+    assert rig.requests("CancelOrder") == 0  # never a second cancel
 
 
 # == Fix round 2 ===================================================================================

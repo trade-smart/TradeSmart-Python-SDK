@@ -23,6 +23,11 @@ coverage/
 target/
 .m2/
 
+# .NET (the .NET SDK; sdk-dotnet/.gitignore anchors the package's own bin/, obj/ and artifacts/)
+*.nupkg
+*.snupkg
+TestResults/
+
 # Secrets / local config — never commit credentials
 .env
 .env.*

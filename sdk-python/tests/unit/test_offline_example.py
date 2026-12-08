@@ -87,7 +87,7 @@ def test_testing_page_sections_are_short() -> None:
         "default_place",
         "sandbox",
         "offline_strategy_test.py",
-        "10 orders per second",  # the SDK's own order rate limit still applies
+        "10 order calls per second",  # the SDK's own order rate limit still applies
         "or call `broker.close()`",  # never rely on garbage collection to stop the server
         "keeps it alive",  # a client or stream keeps its broker alive (round-1 I4)
         "newest first, as the API sends them",  # candles (round-1 I1)
@@ -95,7 +95,7 @@ def test_testing_page_sections_are_short() -> None:
         "cover or bracket order",  # ExitSNOOrder (round-1 I3)
         "for 24 hours",  # the synthetic login (round-1 M1)
         "Quote fields you do\nnot set are 0",  # round-1 M3
-        "200 per minute",  # the order rate limit's minute window (round-1 M4)
+        "600 per minute",  # the order rate limit's minute window (round-1 M4)
     ],
 )
 def test_testing_page_states(needle: str) -> None:

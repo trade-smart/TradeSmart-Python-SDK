@@ -62,7 +62,7 @@ def test_order_rate_limit_wait_longer_than_cap_raises_and_sends_nothing() -> Non
         "TEST123", access_token="t", config=ClientConfig(order_rate_limit_max_wait=0)
     )
     # freeze the limiter clock: 11 calls must land in one 1 s window however slow the host is
-    limiter = client._transport._limiter.get("place_order")
+    limiter = client._transport._limiter.get("orders")
     assert limiter is not None
     limiter._clock = lambda: 1000.0
     for _ in range(10):
@@ -324,7 +324,7 @@ def test_client_order_rate_follows_order_rate_limit_per_second() -> None:
         order_rate_limit_per_second=30, order_rate_limit_max_wait=0, algo_id="ALGO1"
     )
     client = TradeSmart("TEST123", access_token="t", config=config)
-    limiter = client._transport._limiter.get("place_order")
+    limiter = client._transport._limiter.get("orders")
     assert limiter is not None
     limiter._clock = lambda: 1000.0
     for _ in range(30):

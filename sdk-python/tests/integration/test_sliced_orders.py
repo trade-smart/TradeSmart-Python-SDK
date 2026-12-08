@@ -21,6 +21,7 @@ from tradesmart import AsyncTradeSmart, SlicedOrderResult, TradeSmart
 from tradesmart.errors import (
     OrderRejectedError,
     OrderStatusUnknownError,
+    PriceBandError,
     RateLimitError,
     RequestValidationError,
 )
@@ -294,6 +295,25 @@ async def test_rejection_on_slice_two_stops_and_returns_the_partial_result(rig: 
     assert result.unsent_quantity == 2210
     assert result.slice_quantities == (1755, 1755, 455)
     assert isinstance(result.error, OrderRejectedError)
+    assert type(result.error) is OrderRejectedError  # not a price-band text
+
+
+async def test_price_band_slice_recorded(rig: Rig) -> None:
+    """A slice refused with an observed price-band text records ``PriceBandError`` (still an
+    ``OrderRejectedError``) as the result's error, and nothing more is sent (RF 5)."""
+    client = rig.client()
+    lpp = "17070: The Price is out of the current LPP range."
+    _arm_on_call(rig, client, 2, drills.reject(lpp))
+
+    result = await rig.sliced(client, **_order())
+
+    assert rig.quantities() == [1755, 1755]  # slice 2 refused, no third call, no retry
+    assert result.complete is False
+    assert result.order_ids == (rig.broker.orders[0].id,)
+    assert result.placed_quantity == 1755 and result.unsent_quantity == 2210
+    assert isinstance(result.error, PriceBandError)
+    assert isinstance(result.error, OrderRejectedError)
+    assert result.error.emsg == lpp
 
 
 async def test_ambiguous_slice_two_raises_with_the_partial_result(rig: Rig) -> None:
@@ -318,21 +338,21 @@ async def test_the_minute_window_stops_the_slices_and_returns_the_rate_limit_err
     rig: Rig,
 ) -> None:
     # The up-front room check passes, then another thread uses the slots (a race, simulated by a
-    # check that sees room). 199 other orders were sent 30 s ago (the same minute, not the same
-    # second): slice 1 is the 200th order of the minute, slice 2 would wait 30 s > 1 s.
+    # check that sees room). 599 other orders were sent 30 s ago (the same minute, not the same
+    # second): slice 1 is the 600th order of the minute, slice 2 would wait 30 s > 1 s.
     client = rig.client()
-    limiter = client._transport._limiter.get("place_order")
+    limiter = client._transport._limiter.get("orders")
     assert limiter is not None
     client._transport.order_room_wait = lambda n: 0.0  # type: ignore[method-assign]
     limiter._clock = lambda: 1000.0  # every slice at the same instant however slow the host
-    limiter._stamps.extend([970.0] * 199)
+    limiter._stamps.extend([970.0] * 599)
 
     result = await rig.sliced(client, **_order(quantity=3510))
 
     assert rig.quantities() == [1755]
     assert result.complete is False
     assert isinstance(result.error, RateLimitError)  # returned, never raised
-    assert "(200 per minute)" in str(result.error)
+    assert "client-side rate limit for orders (600 per minute)" in str(result.error)
     assert len(result.order_ids) == 1
     assert result.placed_quantity == 1755 and result.unsent_quantity == 1755
 
@@ -357,7 +377,7 @@ class _FakeTime:
 def _fake_time(client: Client) -> _FakeTime:
     """Run ``client``'s order limiter on a fake clock: its waits advance time, never block."""
     fake = _FakeTime()
-    limiter = client._transport._limiter.get("place_order")
+    limiter = client._transport._limiter.get("orders")
     assert limiter is not None
     limiter._clock = fake.clock
     client._transport._sleep = fake.asleep if isinstance(client, AsyncTradeSmart) else fake.sleep  # type: ignore[assignment]
@@ -421,15 +441,15 @@ _ITC_ORDER: dict[str, Any] = {
 
 
 async def _minute_rig(rig: Rig, **config: Any) -> tuple[Client, _FakeTime]:
-    """A client on a fake clock that has placed 198 orders (0.2 s apart): 2 slots left."""
-    client = rig.client(**config)
+    """A client on a fake clock that has placed 598 orders (15 a second): 2 slots left."""
+    client = rig.client(**{"order_rate_limit_per_second": 30, "algo_id": "ALGO1", **config})
     fake = _FakeTime(now=0.0)
     if isinstance(client, AsyncTradeSmart):
         client._transport.use_time(fake.clock, fake.asleep)
     else:
         client._transport.use_time(fake.clock, fake.sleep)
-    for i in range(198):
-        fake.now = i * 0.2
+    for i in range(598):
+        fake.now = i / 15  # the last at 39.8 s
         placed = client.place_order(**_ITC_ORDER)
         if inspect.isawaitable(placed):
             await placed
@@ -441,11 +461,11 @@ async def test_sliced_refused_when_minute_room_short(rig: Rig) -> None:
     fake.now = 40.0  # the oldest order leaves the minute at 60.0: 20 s away
     with pytest.raises(RateLimitError) as caught:
         await rig.sliced(client, **_order(quantity=3965))  # 3 slices, 2 slots
-    assert "client-side rate limit for place_order (200 per minute)" in str(caught.value)
+    assert "client-side rate limit for orders (600 per minute)" in str(caught.value)
     assert caught.value.retry_after == pytest.approx(20.0, abs=0.01)
     assert caught.value.retry_after > 1.0
     assert caught.value.endpoint == "PlaceOrder" and caught.value.http_status is None
-    assert len(rig.sent()) == 198  # no slice was sent
+    assert len(rig.sent()) == 598  # no slice was sent
 
 
 async def test_sliced_waits_when_room_frees_within_max_wait(rig: Rig) -> None:
@@ -453,7 +473,7 @@ async def test_sliced_waits_when_room_frees_within_max_wait(rig: Rig) -> None:
     fake.now = 59.5  # the first order leaves the minute 0.5 s later
     result = await rig.sliced(client, **_order(quantity=3965))
     assert result.complete and len(result.order_ids) == 3
-    assert len(rig.sent()) == 198 + 3
+    assert len(rig.sent()) == 598 + 3
 
 
 async def test_sliced_raise_mode_no_room(rig: Rig) -> None:
@@ -462,7 +482,7 @@ async def test_sliced_raise_mode_no_room(rig: Rig) -> None:
     with pytest.raises(RateLimitError) as caught:
         await rig.sliced(client, **_order(quantity=3965))
     assert caught.value.retry_after == pytest.approx(0.5, abs=0.01)
-    assert len(rig.sent()) == 198
+    assert len(rig.sent()) == 598
 
 
 async def test_sliced_more_than_per_minute_is_refused_as_configuration(rig: Rig) -> None:
@@ -475,6 +495,31 @@ async def test_sliced_more_than_per_minute_is_refused_as_configuration(rig: Rig)
         await rig.sliced(client, **_order(quantity=3965))
     assert "nothing was sent" in str(caught.value)
     assert rig.sent() == []
+
+
+async def test_up_front_room_counts_cancels(rig: Rig) -> None:
+    # Cancels share the orders window (contract §3.4): 590 cancels leave 10 slots of 600, so
+    # a 20-slice order is refused before its first slice.
+    rig.broker.set_reply("CancelOrder", {"stat": "Ok", "result": "26120500000001"})
+    client = rig.client()
+    fake = _FakeTime(now=0.0)
+    if isinstance(client, AsyncTradeSmart):
+        client._transport.use_time(fake.clock, fake.asleep)
+    else:
+        client._transport.use_time(fake.clock, fake.sleep)
+    for i in range(590):  # 10 a second, each second's 10 within its first half
+        fake.now = i // 10 + (i % 10) * 0.05
+        cancelled = client.cancel_order("26120500000001")
+        if inspect.isawaitable(cancelled):
+            await cancelled
+    fake.now = 58.5  # 10 cancels must leave the minute; the 10th leaves at 60.45: 1.95 s > 1 s
+    with pytest.raises(RateLimitError) as caught:
+        await rig.sliced(client, **_order(quantity=20 * 1755))
+    assert "client-side rate limit for orders (600 per minute)" in str(caught.value)
+    assert caught.value.retry_after == pytest.approx(1.95, abs=0.01)
+    assert caught.value.endpoint == "PlaceOrder"
+    assert len(rig.sent("CancelOrder")) == 590
+    assert rig.sent() == []  # no slice was sent
 
 
 # --- an interruption mid-loop: noted, logged, re-raised; nothing more sent (I1) -------------

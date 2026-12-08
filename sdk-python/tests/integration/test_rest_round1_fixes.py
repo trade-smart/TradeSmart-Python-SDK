@@ -404,11 +404,11 @@ def _exhaust(client: Any, group: str) -> None:
 
 def test_client_side_rate_limit_names_the_endpoint() -> None:
     client = _sync(_Recorder(), config=RAISE)
-    _exhaust(client, "place_order")
+    _exhaust(client, "orders")
     with pytest.raises(RateLimitError) as info:
         client.place_order(**PLACE_KW)
     assert info.value.endpoint == "PlaceOrder"
-    assert "place_order" in str(info.value)
+    assert "client-side rate limit for orders" in str(info.value)
 
 
 async def test_async_client_side_rate_limit_names_the_endpoint() -> None:

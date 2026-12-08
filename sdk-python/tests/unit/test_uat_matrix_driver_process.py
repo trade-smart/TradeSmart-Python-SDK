@@ -439,7 +439,7 @@ def test_a_rejection_raises_the_python_error_with_its_fields(tmp_path: Path) -> 
     assert exc.endpoint == "PlaceOrder"
     assert len(fake.requests()) == 1
     assert hooks.stops == []
-    seen = hooks.responses.last("PlaceOrder")
+    seen = hooks.responses.last("PlaceOrder", key=PLACE_KWARGS["tag"])
     assert seen is not None and seen["body"] == raw
 
 
@@ -1251,13 +1251,13 @@ def test_the_response_log_keeps_a_driver_body() -> None:
     mark = log.mark()
     log.record("PlaceOrder", 200, {"stat": "Ok", "uid": ACCOUNT, "susertoken": "x"},
                request={"method": "place_order", "args": {"tag": "t"}})  # fmt: skip
-    seen = log.last("PlaceOrder", since=mark)
+    seen = log.last("PlaceOrder", key="t", since=mark)
     assert seen == {
         "http_status": 200,
         "body": {"stat": "Ok"},
         "request": {"method": "place_order", "args": {"tag": "t"}},
     }
-    assert log.last("CancelOrder", since=mark) is None
+    assert log.last("CancelOrder", key="t", since=mark) is None
 
 
 def test_the_driver_process_module_never_runs_on_import() -> None:

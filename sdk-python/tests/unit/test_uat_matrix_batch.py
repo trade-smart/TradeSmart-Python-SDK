@@ -239,49 +239,89 @@ def test_the_pacer_stays_under_the_sdk_order_limits() -> None:
     for _ in range(30):
         pacer.wait()
         stamps.append(clock.now)
-    assert (batch.PACE_PER_SECOND, batch.ORDER_PLACES_PER_MINUTE) == (9, 180)
+    assert (batch.PACE_PER_SECOND, batch.ORDER_CALLS_PER_MINUTE) == (9, 540)
     assert all(sum(1 for s in stamps if start <= s < start + 1.0) <= 9 for start in stamps)
 
 
-def test_the_pacer_keeps_the_minute_window() -> None:
-    clock = Clock()
-    pacer = batch.Pacer(per_second=1000, per_minute=5, clock=clock.clock, sleep=clock.sleep)
-    for _ in range(6):
-        pacer.wait()
-    assert clock.now >= 60.0
-
-
-def test_the_181st_place_in_a_minute_waits_for_the_first_to_expire() -> None:
+def test_the_place_pacer_leaves_the_minute_to_the_order_pacer() -> None:
+    """Order rate 600 design §5.3: the minute counts every order call, so it lives in the
+    session's order pacer (every place, modify, cancel, exit and GTT / OCO write waits on it);
+    the run's place pacer keeps the places' per-second pace only (181 places: no minute wait)."""
     clock = Clock()
     pacer = batch.Pacer(clock=clock.clock, sleep=clock.sleep)
-    for _ in range(180):
+    for _ in range(181):
         pacer.wait()
-    assert clock.now < 60.0  # 180 places at 9/s take 20 s
-    pacer.wait()
-    assert clock.now >= 60.0 - 1e-6  # the first stamp (t=0) expires at 60 s
+    assert clock.now < 21.0  # 181 places at 9/s
 
 
-def test_modifies_do_not_count_in_the_minute_window() -> None:
+def test_minute_pacer_counts_cancels() -> None:
+    """300 places and 240 cancels in a minute pass (540, ``pace_per_minute(600)``); the next
+    order call of any kind waits until the first stamp leaves the window."""
+    from tests.live_orders.uat_matrix.order_pacer import ORDER_CALLS_PER_MINUTE, OrderPacer
+
+    assert ORDER_CALLS_PER_MINUTE == batch.pace_per_minute(600) == 540
     clock = Clock()
-    pacer = batch.Pacer(clock=clock.clock, sleep=clock.sleep)
-    for _ in range(180):
-        pacer.wait()
-    start = clock.now
-    for _ in range(50):
-        pacer.wait(place=False)  # D3: only the per-second window
-    assert clock.now - start < 10.0  # 50 at 9/s, no minute wait
-    pacer.wait()  # a place still waits for the minute window
+    pacer = OrderPacer(per_second=10, clock=clock.clock, sleep=clock.sleep)
+    assert pacer.per_minute == 540  # the default: every order call of the run
+    for _ in range(300):
+        pacer.wait()  # places
+    for _ in range(240):
+        pacer.wait()  # cancels
+    assert clock.now < 60.0  # 540 calls at 10/s take 54 s
+    pacer.wait()  # a modify, a cancel or a place: the 541st call
+    assert clock.now >= 60.0 - 1e-6  # the first stamp (t=0) leaves the minute at 60 s
+
+
+def test_a_weight_above_the_minute_waits_for_an_empty_minute() -> None:
+    from tests.live_orders.uat_matrix.order_pacer import OrderPacer
+
+    clock = Clock()
+    pacer = OrderPacer(per_second=100, per_minute=5, clock=clock.clock, sleep=clock.sleep)
+    pacer.wait(3)
+    pacer.wait(6)  # a sliced place of six slices: more than the minute holds
     assert clock.now >= 60.0 - 1e-6
 
 
-def test_non_place_calls_still_hold_the_per_second_window() -> None:
+def test_every_order_call_waits_on_the_minute_window(tmp_path: Path) -> None:
+    """Places, a modify, a cancel and an exit all count in the session's minute: with room for
+    four, the fifth order call (a cancel) waits until the first leaves the minute."""
+    from tests.live_orders.uat_matrix import calls
+    from tests.live_orders.uat_matrix.order_pacer import OrderPacer
+    from tests.unit.test_uat_matrix_safety import NSE, PLAN, MatrixClient, _order, _session
+
+    client = MatrixClient(place=["1001", "1002"])
+    session = _session(client, tmp_path)
+    session.order_pacer = OrderPacer(
+        per_second=100, per_minute=4, clock=session.clock, sleep=session.sleep
+    )
+    session.guard.reserve(NSE.case_id, 2)
+    start = session.clock()
+    calls.place(session, PLAN, NSE)
+    calls.place(session, PLAN, NSE)
+    row = _order("1001", "OPEN", session.ledger.tag_of("1001") or "")
+    calls.modify(session, "1001", NSE, before=row, price=Decimal("359.00"))
+    calls.cancel(session, "1001", NSE)
+    assert session.clock() - start < 1.0
+    calls.exit(session, "1002", "B", NSE)
+    assert session.clock() - start >= 60.0 - 1e-6  # the first place's stamp left the minute
+
+
+def test_waiting_for_room_counts_nothing() -> None:
+    """The burst waits for room in the minute before its quote, counting nothing; the place
+    call then counts once (``wait``), so the minute never holds a call twice."""
+    from tests.live_orders.uat_matrix.order_pacer import OrderPacer
+
     clock = Clock()
-    pacer = batch.Pacer(clock=clock.clock, sleep=clock.sleep)
-    stamps = []
-    for _ in range(30):
-        pacer.wait(place=False)
-        stamps.append(clock.now)
-    assert all(sum(1 for s in stamps if start <= s < start + 1.0) <= 9 for start in stamps)
+    pacer = OrderPacer(per_second=100, per_minute=2, clock=clock.clock, sleep=clock.sleep)
+    pacer.wait()
+    pacer.wait()
+    pacer.wait_for_room()  # the minute is full: waits until the first stamp leaves it
+    assert clock.now >= 60.0 - 1e-6
+    at = clock.now
+    pacer.wait_for_room()  # room already: no wait, and nothing counted
+    pacer.wait()
+    pacer.wait()  # both fit the minute of two: neither room wait counted a call
+    assert clock.now == at
 
 
 # -- plans -----------------------------------------------------------------------------------------
@@ -586,6 +626,33 @@ def test_a_single_place_refused_by_the_client_limit_is_unsent(tmp_path: Path) ->
     assert not _resumed_session(MatrixClient(), tmp_path, session.run_id).ledger.unfinished(
         NSE.case_id
     )
+
+
+@pytest.mark.parametrize("error_name", ["OrderRejectedError", "PriceBandError"])
+def test_a_price_band_error_gets_the_verdict_of_an_order_rejection(
+    tmp_path: Path, error_name: str
+) -> None:
+    """The SDK's ``PriceBandError`` (typed refusals, 2026-12-05) is an ``APIError`` like
+    ``OrderRejectedError``: the place is ``REJECTED`` (a server answer, so sent), and the LPP
+    text is still an environment limit, neutral to the circuit breaker."""
+    import tradesmart.errors
+    from tests.live_orders.uat_matrix import calls
+    from tests.unit.test_uat_matrix_safety import NSE, PLAN, MatrixClient, _session
+
+    lpp = "17070: The Price is out of the current LPP range."
+    cls = getattr(tradesmart.errors, error_name)
+    refusal = cls(f"PlaceOrder failed: {lpp}", endpoint="PlaceOrder", http_status=200, emsg=lpp,
+                  raw={"stat": "Not_Ok", "emsg": lpp})  # fmt: skip
+    session = _session(MatrixClient(place=[refusal]), tmp_path)
+    session.guard.reserve(NSE.case_id, 1)
+
+    outcome = calls.place(session, PLAN, NSE)
+
+    assert outcome.verdict == calls.REJECTED
+    assert outcome.error is not None and outcome.error["exception"] == error_name
+    assert outcome.error["emsg"] == lpp and outcome.error["stat"] == "Not_Ok"
+    assert not batch.outcome_unsent(outcome)
+    assert session.environment_refusal(batch._message(outcome)) == "LPP band"
 
 
 @pytest.mark.parametrize(

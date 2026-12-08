@@ -49,6 +49,25 @@ SKIPPED_ANYWHERE = frozenset(
     }
 )
 
+# The .NET SDK's build output and test results (lower-case folder names) and its packages (file
+# names, fnmatch, lower-case): gitignored in ``sdk-dotnet/``. Never public below ``sdk-dotnet/``
+# (so the walked tree of the layout guards leaves them out), and never public at any depth in a
+# .NET export (``PROFILE_NEVER_PUBLIC_NAMES``). The other profiles' rules elsewhere are unchanged.
+DOTNET_SDK_FOLDER = "sdk-dotnet"
+DOTNET_BUILD_OUTPUT = frozenset({"bin", "obj", "artifacts", "testresults"})
+DOTNET_PACKAGES = ("*.nupkg", "*.snupkg")
+
+# The Go SDK's build and test output: its binaries (`bin/`, lower-case folder name), its coverage
+# profile and its test binaries (file names, fnmatch, lower-case); gitignored in ``sdk-go/``. Never
+# public below ``sdk-go/`` (the walked tree), never public at any depth in a Go export. The Go
+# profile is flattened (``GO_SDK_FOLDER`` becomes the export root) and refuses a folder named in
+# ``GO_REFUSED_FOLDERS`` below ``sdk-go/``: an ``internal`` package would be left out by the
+# root-only rule, ``dist`` and ``build`` are never public, so the module would not build.
+GO_SDK_FOLDER = "sdk-go"
+GO_BUILD_OUTPUT = frozenset({"bin"})
+GO_BUILD_FILES = ("coverage.out", "*.test")
+GO_REFUSED_FOLDERS = frozenset({"internal", "dist", "build"})
+
 # File names (any depth, any case) that exist in the internal checkout only: agent instructions.
 INTERNAL_ONLY_FILES = frozenset({"CLAUDE.md", "CLAUDE.local.md"})
 
@@ -88,11 +107,13 @@ INTERNAL_ONLY_TESTS = (
 # the shared material (root files, ``specifications/``, ``docs/``, the shared issue templates),
 # its own ``sdk-<profile>/`` folder, and its own workflows; every other ``sdk-*`` folder and every
 # workflow it does not list stay out. A workflow that no profile lists is exported nowhere.
-PROFILES = ("python", "javascript", "java")
+PROFILES = ("python", "javascript", "java", "dotnet", "go")
 PROFILE_WORKFLOWS = {
     "python": frozenset({"python-ci.yml", "release.yml", "install-check.yml"}),
     "javascript": frozenset({"javascript-ci.yml", "javascript-release.yml"}),
     "java": frozenset({"java-ci.yml", "java-release.yml"}),
+    "dotnet": frozenset({"dotnet-ci.yml", "dotnet-release.yml"}),
+    "go": frozenset({"go-ci.yml", "go-release.yml"}),
 }
 WORKFLOW_DIR = ".github/workflows/"
 
@@ -102,33 +123,70 @@ PROFILE_REPO_URL = {
     "python": "https://github.com/trade-smart/TradeSmart-Python-SDK",
     "javascript": "https://github.com/trade-smart/TradeSmart-JavaScript-SDK",
     "java": "https://github.com/trade-smart/TradeSmart-Java-SDK",
+    "dotnet": "https://github.com/trade-smart/TradeSmart-DotNet-SDK",
+    "go": "https://github.com/trade-smart/TradeSmart-Go-SDK",
 }
 
 # Names (lower-case, any depth) and file-name patterns that a profile adds to the never-public
 # names above. The Python profile adds none (its file list is unchanged). The Java profile adds
 # Maven's build output and repository folders and every jar except the Maven Wrapper's own
-# (``PROFILE_ALLOWED_JAR_FOLDER``; the export also pins that jar's bytes).
+# (``PROFILE_ALLOWED_JAR_FOLDER``; the export also pins that jar's bytes). The .NET profile adds
+# ``bin``, ``obj``, ``artifacts``, ``TestResults``, ``*.nupkg`` and ``*.snupkg``. The Go profile
+# adds ``bin``, ``coverage.out`` and ``*.test``.
 PROFILE_NEVER_PUBLIC_NAMES = {
     "python": frozenset(),
     "javascript": frozenset({"node_modules", "coverage"}),
     "java": frozenset({"target", ".m2"}),
+    "dotnet": DOTNET_BUILD_OUTPUT,
+    "go": GO_BUILD_OUTPUT,
 }
-PROFILE_NEVER_PUBLIC_FILES = {"python": (), "javascript": ("*.tgz",), "java": ("*.jar",)}
+PROFILE_NEVER_PUBLIC_FILES = {
+    "python": (),
+    "javascript": ("*.tgz",),
+    "java": ("*.jar",),
+    "dotnet": DOTNET_PACKAGES,
+    "go": GO_BUILD_FILES,
+}
 # The one folder (lower-case) whose jars a profile still exports: the Maven Wrapper's.
-PROFILE_ALLOWED_JAR_FOLDER = {"python": None, "javascript": None, "java": "sdk-java/.mvn/wrapper"}
+PROFILE_ALLOWED_JAR_FOLDER = {
+    "python": None,
+    "javascript": None,
+    "java": "sdk-java/.mvn/wrapper",
+    "dotnet": None,
+    "go": None,
+}
 
 # The files of ``sdk-<profile>/repo-root/`` are placed at the root of that profile's export,
-# replacing the root file of the same name. The JavaScript and Java profiles have such a folder;
-# the Python profile keeps the internal root files (the root README is the Python public README).
+# replacing the root file of the same name. The JavaScript, Java, .NET and Go profiles have such a
+# folder; the Python profile keeps the internal root files (the root README is the Python public
+# README).
 PROFILE_ROOT_FOLDER = {
     "python": None,
     "javascript": "sdk-javascript/repo-root/",
     "java": "sdk-java/repo-root/",
+    "dotnet": "sdk-dotnet/repo-root/",
+    "go": "sdk-go/repo-root/",
 }
 # Profiles whose root folder also ships as itself (its SDK's tests read it there: the Java docs
-# tests). The JavaScript folder ships only at the placed paths (its tests fall back to the root).
+# tests, the .NET signup-link tests). The JavaScript folder ships only at the placed paths (its
+# tests fall back to the root).
 # A kept folder's pages link relative to the root, so the link check reads them where they land.
-PROFILE_ROOT_FOLDER_KEPT = frozenset({"java"})
+PROFILE_ROOT_FOLDER_KEPT = frozenset({"java", "dotnet"})
+
+# Profiles whose SDK folder is flattened to the export root (``sdk-go/go.mod`` → ``go.mod``): a Go
+# module must sit at its repository's root. Its root folder (``sdk-go/repo-root/``) is placed at the
+# root as for the other profiles and is not exported again.
+PROFILE_FLATTENED = {"go": "sdk-go/"}
+# Shared root files that the flattened module's own file of the same name replaces (the module's
+# README is the repository page and the pkg.go.dev page; its CONTRIBUTING, CHANGELOG and NOTICE
+# are the module's own).
+PROFILE_MODULE_ROOT_FILES = {
+    "go": frozenset({"README.md", "CONTRIBUTING.md", "CHANGELOG.md", "NOTICE"})
+}
+# The module's own files that the root folder's file of the same name replaces: the monorepo
+# compose file and ignore rules (``..:/repo``, paths anchored below ``sdk-go/``) have public
+# versions in ``repo-root/`` (``.:/repo``, anchored at the root).
+PROFILE_ROOT_FOLDER_OVER_MODULE = {"go": frozenset({"compose.yaml", ".gitignore"})}
 
 # Public files allowed to name the patterns, by repo-relative posix glob (fnmatch): ignore rules
 # are not references; internal-only tests are not exported; this module and the layout guard
@@ -147,8 +205,13 @@ OPEN_ITEM_FILES = frozenset(
     {".md", ".py", ".toml", ".yml", ".yaml", ".txt", ".sh", ".json", ".ps1"}
     | {".ts", ".js", ".mjs", ".cjs"}
     | {".java", ".xml", ".properties"}
+    | {".cs", ".csproj", ".props", ".targets", ".slnx"}
+    | {".go", ".mod"}
 )
 _OPEN_ITEM_ROW = re.compile(r"^\|\s*(F\d{1,3})\s*\|", re.M)
+# .NET fixed-point number formats in C# source (``ToString("F3")``, ``$"{x:F5}"``): not open-item
+# ids. Only these exact shapes, only in ``.cs`` files.
+_CSHARP_NUMBER_FORMAT = re.compile(r'(?<=")F\d{1,3}(?=")|(?<=:)F\d{1,3}(?=\})')
 
 # Other brokers may be named only in the migration guides (spelled in pieces so that this file
 # does not name them itself).
@@ -196,6 +259,16 @@ def is_public(rel: str) -> bool:
     if parts[0] in _ROOT_ONLY_CF or parts[-1] in _INTERNAL_FILES_CF:
         return False
     if any(part in _ANYWHERE_CF or part.endswith(".egg-info") for part in parts):
+        return False
+    if parts[0] == DOTNET_SDK_FOLDER and (
+        any(part in DOTNET_BUILD_OUTPUT for part in parts[1:])
+        or any(fnmatch.fnmatchcase(parts[-1], pattern) for pattern in DOTNET_PACKAGES)
+    ):
+        return False
+    if parts[0] == GO_SDK_FOLDER and (
+        any(part in GO_BUILD_OUTPUT for part in parts[1:])
+        or any(fnmatch.fnmatchcase(parts[-1], pattern) for pattern in GO_BUILD_FILES)
+    ):
         return False
     return not any(fnmatch.fnmatchcase(parts[-1], pattern) for pattern in LOCAL_FILE_PATTERNS)
 
@@ -293,6 +366,8 @@ def undefined_open_items(rel: str, text: str, defined: set[str]) -> list[str]:
     path = PurePosixPath(rel)
     if path.suffix not in OPEN_ITEM_FILES and path.name != "Dockerfile":
         return []
+    if path.suffix == ".cs":
+        text = _CSHARP_NUMBER_FORMAT.sub("", text)
     return [f"{rel}: {item}" for item in sorted(open_item_ids(text) - defined)]
 
 

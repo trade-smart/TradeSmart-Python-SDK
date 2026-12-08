@@ -9,6 +9,12 @@ from typing import TypeVar
 
 import httpx
 
+from tradesmart._transport.limits import (
+    DEADLINE_FACTOR,
+    MAX_RESPONSE_BYTES,
+    BodyLimitError,
+    aread_body,
+)
 from tradesmart._transport.outcome import (
     SendProgress,
     is_order_call,
@@ -22,6 +28,7 @@ from tradesmart._transport.sync_http import (
     NOT_SENT_ERRORS,
     closed_error,
     finish_response,
+    limit_error,
     log_payload,
     log_response,
     map_transport_error,
@@ -30,6 +37,7 @@ from tradesmart._transport.sync_http import (
     pool_limits,
     prepare_request,
     request_headers,
+    response_text,
 )
 from tradesmart.config import ClientConfig, header_user_agent
 from tradesmart.endpoints.base import Call
@@ -56,6 +64,7 @@ class AsyncTransport:
             else httpx.AsyncClient(limits=pool_limits(config), follow_redirects=False)
         )
         self._sleep = sleep
+        self._clock: Callable[[], float] = time.monotonic  # the response deadline's clock
         self._limiter = self._build_limiter(time.monotonic)
         self._policy = RetryPolicy(config.max_retries, config.backoff_base, config.backoff_cap)
         self._timeout = httpx.Timeout(config.read_timeout, connect=config.connect_timeout)
@@ -67,9 +76,9 @@ class AsyncTransport:
         config = self._config
         return RateLimiterRegistry(
             config.rate_limit_mode,
-            max_wait={"place_order": config.order_rate_limit_max_wait},
+            max_wait={"orders": config.order_rate_limit_max_wait},
             limits={
-                "place_order": (
+                "orders": (
                     (config.order_rate_limit_per_second, 1.0),
                     (config.order_rate_limit_per_minute, 60.0),
                 )
@@ -80,13 +89,15 @@ class AsyncTransport:
     def use_time(
         self, clock: Callable[[], float], sleep: Callable[[float], Awaitable[None]]
     ) -> None:
-        """Internal test hook: rebuild the rate limiters on ``clock`` and wait with ``sleep``."""
+        """Internal test hook: rebuild the rate limiters on ``clock``, time the response deadline
+        with it and wait with ``sleep``."""
         self._sleep = sleep
+        self._clock = clock
         self._limiter = self._build_limiter(clock)
 
     def order_room_wait(self, n: int) -> float:
-        """Seconds until ``n`` more PlaceOrder calls fit the per-minute window (``0.0``: now)."""
-        return self._limiter.wait_for("place_order", n, 60.0)
+        """Seconds until ``n`` more order calls fit the per-minute window (``0.0``: now)."""
+        return self._limiter.wait_for("orders", n, 60.0)
 
     @property
     def http_client(self) -> httpx.AsyncClient:
@@ -148,23 +159,37 @@ class AsyncTransport:
         )
         started = time.perf_counter()
         progress.sent = True
-        response = await self._send(call, request, progress, started)
-        log_response(spec, response, (time.perf_counter() - started) * 1000)
-        return finish_response(spec, response)
+        response, text = await self._send(call, request, progress, started)
+        log_response(spec, response, text, (time.perf_counter() - started) * 1000)
+        return finish_response(spec, response, text)
 
     async def _send(
         self, call: Call[T], request: httpx.Request, progress: SendProgress, started: float
-    ) -> httpx.Response:
-        """Send ``request``; a failure is mapped and raised outside the handler.
+    ) -> tuple[httpx.Response, str]:
+        """Send ``request`` and read its body (capped, within the total deadline); a failure
+        is mapped and raised outside the handler.
 
         Raising outside the ``except`` leaves no ``__context__``: the httpx error holds the
         request (the bearer token in its headers, the GenAcsTok code in its body).
         """
         spec = call.spec
         error: TradeSmartError
+        deadline = self._clock() + DEADLINE_FACTOR * self._config.read_timeout
         try:
             # never re-send a request elsewhere (also injected clients)
-            return await self._client.send(request, follow_redirects=False)
+            response = await self._client.send(request, stream=True, follow_redirects=False)
+            try:
+                body = await aread_body(
+                    response.aiter_bytes(),
+                    max_bytes=MAX_RESPONSE_BYTES,
+                    deadline=deadline,
+                    clock=self._clock,
+                )
+            finally:
+                await response.aclose()
+            return response, response_text(response, body)
+        except BodyLimitError as exc:
+            error = limit_error(exc.kind, spec, progress)
         except httpx.RequestError as exc:  # TransportError, DecodingError, TooManyRedirects
             progress.sent = not isinstance(exc, NOT_SENT_ERRORS)
             error = map_transport_error(exc, spec)

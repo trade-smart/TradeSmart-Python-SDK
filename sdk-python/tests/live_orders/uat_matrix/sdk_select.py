@@ -6,7 +6,7 @@
 - an unknown name (or an empty item): refused (``Refusal``), naming the known ones.
 
 The registry maps a name to a factory ``(client, environ) -> SdkUnderTest``. It holds ``python``
-(in process), then ``javascript`` and ``java`` (driver processes,
+(in process), then ``javascript``, ``java``, ``dotnet`` and ``go`` (driver processes,
 ``specifications/live-driver.md``). Reading the variable never starts anything: a factory runs only
 once every harness gate has passed (``gate.matrix_session``).
 
@@ -30,6 +30,25 @@ stdout, the protocol; a crash report under the results folder). ``build_java`` r
 to start it when the build is missing, stale against ``src/`` or ``pom.xml``, names a jar that is
 not there, or puts the resolver service file on the classpath (``java_build_refusal``; each
 refusal names the command to run), then builds ``DriverSdk`` exactly as for JavaScript.
+
+The .NET driver is the console app ``sdk-dotnet/tests/TradeSmart.LiveDriver``, built in Release
+(``tests/TradeSmart.LiveDriver/bin/Release/net10.0/TradeSmart.LiveDriver.dll``) and started as
+``dotnet <that dll>``. ``build_dotnet`` refuses to start it when its environment holds a .NET host
+variable that loads foreign code or redirects the host's output (``DOTNET_STARTUP_HOOKS``, the
+``CORECLR_*`` profiler variables, ``DOTNET_ADDITIONAL_DEPS``, ``COREHOST_TRACEFILE``:
+``DOTNET_OPTION_VARIABLES`` and ``DOTNET_OPTION_PREFIXES``), or when the dll or a root build file
+(``Directory.Build.props``, ``Directory.Packages.props``, ``global.json``) is missing, or any file
+under ``sdk-dotnet/src`` or ``tests/TradeSmart.LiveDriver``, or a root build file, is newer than
+the dll (``bin/`` and ``obj/`` folders are build outputs, never sources: a build writes some of
+them after the dll), naming the build command (``dotnet_build_refusal``; a ``--no-incremental``
+build, which always rewrites the dll), then builds ``DriverSdk`` exactly as for JavaScript.
+
+The Go driver is the static binary ``sdk-go/bin/livedriver`` (``CGO_ENABLED=0``, built from
+``sdk-go/tests/livedriver`` with the ``livedriver`` build tag; the live-testing image needs no Go
+toolchain), started as that path alone. ``build_go`` refuses to start it when the binary is missing
+or not executable, or any ``*.go`` file, ``go.mod`` or ``go.sum`` under ``sdk-go/`` outside ``bin/``
+is newer than it, naming the build command (``go_build_refusal``), then builds ``DriverSdk``
+exactly as for JavaScript.
 """
 
 from __future__ import annotations
@@ -102,6 +121,78 @@ JAVA_OPTION_VARIABLES: tuple[str, str, str] = (
 JAVA_BUILD_COMMAND = "docker compose run --rm dev ./mvnw -o -B -Pdriver clean test-compile"
 # Fills the sdk-java Maven cache (the ``sdk-java_m2`` volume; with network), from sdk-java/.
 JAVA_DEPS_COMMAND = "docker compose run --rm deps"
+
+# The .NET SDK's folder (a Python name only; not the runtime's own ``DOTNET_ROOT`` variable).
+DOTNET_ROOT = REPO / "sdk-dotnet"
+DOTNET_NAME = "dotnet"
+DOTNET_DRIVER_PROJECT = Path("tests", "TradeSmart.LiveDriver")
+# The driver's Release build output (framework-dependent: started with ``dotnet <dll>``).
+DOTNET_DRIVER_DLL = Path(
+    DOTNET_DRIVER_PROJECT, "bin", "Release", "net10.0", "TradeSmart.LiveDriver.dll"
+)
+# The folders whose files the driver is built from (the SDK's projects, the driver project).
+DOTNET_SOURCES: tuple[Path, Path] = (Path("src"), DOTNET_DRIVER_PROJECT)
+# The build files at the sdk-dotnet root that every project's build reads (the counterpart of
+# Java's pom.xml): each must exist, and one newer than the dll makes the build stale.
+DOTNET_BUILD_FILES: tuple[Path, Path, Path] = (
+    Path("Directory.Build.props"),
+    Path("Directory.Packages.props"),
+    Path("global.json"),
+)
+# Build output folders, at any depth: never sources (a build writes some of them after the dll).
+DOTNET_OUTPUT_FOLDERS = frozenset({"bin", "obj"})
+# Variables the .NET host or runtime reads that load foreign code into the driver process (startup
+# hooks, a profiler, additional dependencies) or redirect the host's output (a trace file); such
+# code or output could reach stdout (the protocol), so the .NET driver refuses to start with one in
+# its environment. ``DOTNET_OPTION_PREFIXES`` adds every name that starts with one of its entries:
+# every ``CORECLR_*`` name (the platform-suffixed profiler paths such as
+# ``CORECLR_PROFILER_PATH_64``, the .NET 7+ notification profilers
+# ``CORECLR_ENABLE_NOTIFICATION_PROFILERS`` and ``CORECLR_NOTIFICATION_PROFILERS*``, and whatever a
+# later runtime adds; the driver needs none).
+DOTNET_OPTION_VARIABLES: tuple[str, ...] = (
+    "DOTNET_STARTUP_HOOKS",
+    "CORECLR_ENABLE_PROFILING",
+    "CORECLR_PROFILER",
+    "CORECLR_PROFILER_PATH",
+    "DOTNET_ADDITIONAL_DEPS",
+    "COREHOST_TRACEFILE",
+)
+DOTNET_OPTION_PREFIXES: tuple[str, ...] = ("CORECLR_",)
+# Builds the driver (and the SDK it references), from sdk-dotnet/; the packages come from the NuGet
+# volume that the sdk-dotnet project's ``deps`` service fills. ``--no-incremental`` (as Java's
+# ``clean``): an incremental build does not rewrite the driver dll after an implementation-only
+# change in a referenced project (projects reference each other through reference assemblies),
+# so the freshness check would keep refusing a build that is current.
+DOTNET_BUILD_COMMAND = (
+    "docker compose run --rm dev dotnet build tests/TradeSmart.LiveDriver -c Release --no-restore"
+    " --no-incremental"
+)
+
+GO_ROOT = REPO / "sdk-go"
+GO_NAME = "go"
+# The driver binary, static (``CGO_ENABLED=0``): the live-testing image needs no Go toolchain.
+GO_DRIVER_BINARY = Path("bin", "livedriver")
+# The build output folder at the sdk-go root: never sources.
+GO_OUTPUT_FOLDER = "bin"
+# The files the binary is built from (any depth under sdk-go/, outside ``bin/``).
+GO_SOURCE_NAMES = frozenset({"go.mod", "go.sum"})
+GO_SOURCE_SUFFIX = ".go"
+# Builds the driver binary, from sdk-go/; the modules come from the sdk-go module cache volume.
+GO_BUILD_COMMAND = (
+    'docker compose run --rm dev sh -c "CGO_ENABLED=0 go build -tags livedriver -trimpath -o '
+    'bin/livedriver ./tests/livedriver"'
+)
+
+
+def _dotnet_option_variables(environ: Mapping[str, str]) -> list[str]:
+    """The refused .NET host variables present in ``environ`` (names only, never values): the
+    names of ``DOTNET_OPTION_VARIABLES`` in that order, then the prefixed names, sorted."""
+    named = [name for name in DOTNET_OPTION_VARIABLES if name in environ]
+    prefixed = sorted(
+        name for name in environ if name not in named and name.startswith(DOTNET_OPTION_PREFIXES)
+    )
+    return [*named, *prefixed]
+
 
 Factory = Callable[[TradeSmart, Mapping[str, str]], SdkUnderTest]
 
@@ -338,6 +429,138 @@ def build_java(
     return _driver_sdk(command, JAVA_NAME, client, environ, results_root)
 
 
+def dotnet_build_refusal(dotnet_root: Path = DOTNET_ROOT) -> str | None:
+    """Why the .NET driver build cannot be used, or ``None``:
+
+    - the driver dll (``tests/TradeSmart.LiveDriver/bin/Release/net10.0/TradeSmart.LiveDriver.dll``)
+      or a root build file (``DOTNET_BUILD_FILES``: ``Directory.Build.props``,
+      ``Directory.Packages.props``, ``global.json``) missing;
+    - any file under ``src/`` or ``tests/TradeSmart.LiveDriver/``, or a root build file, newer than
+      the dll (the build is older than the sources: it would test other code); files in ``bin/``
+      and ``obj/`` folders are build outputs and never count;
+    - a file that cannot be examined (an ``OSError`` is a refusal, never a traceback).
+
+    Every reason names the build command (from ``sdk-dotnet/``)."""
+    built = dotnet_root / DOTNET_DRIVER_DLL
+    build_files = [dotnet_root / name for name in DOTNET_BUILD_FILES]
+    how = f"run `{DOTNET_BUILD_COMMAND}` from sdk-dotnet/, then start the matrix again"
+    newest: tuple[int, Path] | None = None
+    try:
+        for needed in (built, *build_files):
+            if not needed.is_file():
+                return f"the .NET driver is not built ({needed} is missing); {how}"
+        built_at = built.stat().st_mtime_ns
+        sources = [
+            source
+            for folder in DOTNET_SOURCES
+            for source in (dotnet_root / folder).rglob("*")
+            if not DOTNET_OUTPUT_FOLDERS.intersection(source.relative_to(dotnet_root).parts[:-1])
+        ]
+        for source in [*build_files, *sources]:
+            if source.is_file():
+                changed = source.stat().st_mtime_ns
+                if changed > built_at and (newest is None or changed > newest[0]):
+                    newest = (changed, source)
+    except OSError as exc:
+        return (
+            f"a file of the .NET SDK cannot be examined ({type(exc).__name__}); the driver build "
+            f"under {dotnet_root} cannot be checked against src/, "
+            f"{DOTNET_DRIVER_PROJECT.as_posix()}/ and the root build files; {how}"
+        )
+    if newest is None:
+        return None
+    changed = newest[1].relative_to(dotnet_root).as_posix()
+    return (
+        f"the .NET driver build ({built}) is older than its sources ({changed} changed after "
+        f"it): {how}"
+    )
+
+
+def build_dotnet(
+    client: TradeSmart,
+    environ: Mapping[str, str],
+    *,
+    dotnet_root: Path = DOTNET_ROOT,
+    results_root: Path | None = None,
+) -> SdkUnderTest:
+    """The .NET SDK under test: a ``DriverSdk`` on ``dotnet <the driver dll>``, started as for
+    JavaScript (see the module docstring). Refuses (``Refusal``) before any process starts when
+    the environment it would pass to the driver holds a .NET host variable that loads foreign code
+    or redirects the host's output (``DOTNET_OPTION_VARIABLES``, ``DOTNET_OPTION_PREFIXES``: such
+    code or output could reach stdout, the protocol channel), or when the driver build is missing
+    or stale (``dotnet_build_refusal``)."""
+    found = _dotnet_option_variables(environ)
+    if found:
+        raise Refusal(
+            f"{found[0]} is set; the .NET driver never runs with it (it loads foreign code into "
+            "the driver or redirects the host's output, which could write to stdout, the "
+            "protocol): unset it in the shell that starts the matrix; refusing"
+        )
+    reason = dotnet_build_refusal(dotnet_root)
+    if reason is not None:
+        raise Refusal(f"{reason}; refusing")
+    command = ["dotnet", str(dotnet_root / DOTNET_DRIVER_DLL)]
+    return _driver_sdk(command, DOTNET_NAME, client, environ, results_root)
+
+
+def go_build_refusal(go_root: Path = GO_ROOT) -> str | None:
+    """Why the Go driver binary cannot be used, or ``None``:
+
+    - the binary (``bin/livedriver``) missing (or not a file), or not executable;
+    - any ``*.go`` file, ``go.mod`` or ``go.sum`` under ``sdk-go/`` outside ``bin/`` newer than
+      the binary (the build is older than the sources: it would test other code);
+    - a file that cannot be examined (an ``OSError`` is a refusal, never a traceback).
+
+    Every reason names the build command (from ``sdk-go/``)."""
+    built = go_root / GO_DRIVER_BINARY
+    how = f"run `{GO_BUILD_COMMAND}` from sdk-go/, then start the matrix again"
+    newest: tuple[int, Path] | None = None
+    try:
+        if not built.is_file():
+            return f"the Go driver is not built ({built} is missing); {how}"
+        if not os.access(built, os.X_OK):
+            return f"the Go driver binary ({built}) is not executable; {how}"
+        built_at = built.stat().st_mtime_ns
+        for source in go_root.rglob("*"):
+            relative = source.relative_to(go_root)
+            if relative.parts[0] == GO_OUTPUT_FOLDER:
+                continue
+            if source.name not in GO_SOURCE_NAMES and source.suffix != GO_SOURCE_SUFFIX:
+                continue
+            if source.is_file():
+                changed = source.stat().st_mtime_ns
+                if changed > built_at and (newest is None or changed > newest[0]):
+                    newest = (changed, source)
+    except OSError as exc:
+        return (
+            f"a file of the Go SDK cannot be examined ({type(exc).__name__}); the driver build "
+            f"under {go_root} cannot be checked against its sources; {how}"
+        )
+    if newest is None:
+        return None
+    changed = newest[1].relative_to(go_root).as_posix()
+    return (
+        f"the Go driver build ({built}) is older than its sources ({changed} changed after it): "
+        f"{how}"
+    )
+
+
+def build_go(
+    client: TradeSmart,
+    environ: Mapping[str, str],
+    *,
+    go_root: Path = GO_ROOT,
+    results_root: Path | None = None,
+) -> SdkUnderTest:
+    """The Go SDK under test: a ``DriverSdk`` on the static driver binary, started as for
+    JavaScript (see the module docstring). Refuses (``Refusal``) before any process starts when
+    the binary is missing or stale (``go_build_refusal``)."""
+    reason = go_build_refusal(go_root)
+    if reason is not None:
+        raise Refusal(f"{reason}; refusing")
+    return _driver_sdk([str(go_root / GO_DRIVER_BINARY)], GO_NAME, client, environ, results_root)
+
+
 def _python(client: TradeSmart, environ: Mapping[str, str]) -> SdkUnderTest:
     return PythonSdk(client)
 
@@ -350,8 +573,22 @@ def _java(client: TradeSmart, environ: Mapping[str, str]) -> SdkUnderTest:
     return build_java(client, environ, java_root=JAVA_ROOT)
 
 
+def _dotnet(client: TradeSmart, environ: Mapping[str, str]) -> SdkUnderTest:
+    return build_dotnet(client, environ, dotnet_root=DOTNET_ROOT)
+
+
+def _go(client: TradeSmart, environ: Mapping[str, str]) -> SdkUnderTest:
+    return build_go(client, environ, go_root=GO_ROOT)
+
+
 # One ordered registry; the order is the order of ``all``.
-REGISTRY: dict[str, Factory] = {DEFAULT: _python, JS_NAME: _javascript, JAVA_NAME: _java}
+REGISTRY: dict[str, Factory] = {
+    DEFAULT: _python,
+    JS_NAME: _javascript,
+    JAVA_NAME: _java,
+    DOTNET_NAME: _dotnet,
+    GO_NAME: _go,
+}
 
 
 def selected_sdks(environ: Mapping[str, str]) -> list[str]:

@@ -4,7 +4,8 @@ import pytest
 
 from tests.conftest import fixture
 from tradesmart._client_core import STATE_CHANGING_ENDPOINTS, build_raw_call
-from tradesmart._transport.codec import encode_jdata, parse_response
+from tradesmart._text import EMSG_LIMIT
+from tradesmart._transport.codec import encode_jdata, failure_message, parse_response
 from tradesmart.errors import (
     APIError,
     AuthenticationError,
@@ -544,3 +545,25 @@ def test_build_raw_call_nested_none_is_type_error_naming_top_key_only():
             expect="object",
         )
     assert "x" in str(ei.value) and "secret" not in str(ei.value) and "S3CR3T" not in str(ei.value)
+
+
+@pytest.mark.parametrize(
+    "emsg",
+    [
+        "Bearer\x1bsecret-value-123",  # ESC is not whitespace: only cleaning makes it "Bearer "
+        "Bearer\u202esecret-value-123",
+        "\x00Bearer\x85secret-value-123 tail",
+    ],
+)
+def test_failure_message_redacts_again_after_cleaning(emsg: str) -> None:
+    message = failure_message("PlaceOrder", emsg)
+    assert "secret-value-123" not in message
+    assert "Bearer ***" in message
+
+
+def test_failure_message_cut_after_the_second_redaction() -> None:
+    # Unredacted, the cleaned text runs past the limit and the cut keeps part of the secret;
+    # masked before the cut, it fits whole and nothing is cut.
+    emsg = "x" * (EMSG_LIMIT - 12) + "Bearer\x1bsecret-value-123"
+    message = failure_message("PlaceOrder", emsg)
+    assert message == "PlaceOrder failed: " + "x" * (EMSG_LIMIT - 12) + "Bearer ***"

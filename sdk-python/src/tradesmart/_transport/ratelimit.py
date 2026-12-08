@@ -12,7 +12,7 @@ from typing import Literal
 from tradesmart.errors import RateLimitError
 
 RATE_LIMITS: dict[str, tuple[tuple[int, float], ...]] = {
-    "place_order": ((10, 1.0), (200, 60.0)),
+    "orders": ((10, 1.0), (600, 60.0)),
     "quotes": ((100, 1.0), (1000, 60.0)),
     "tpseries": ((100, 1.0), (1000, 60.0)),
     # GetOptionChain (sdk-behaviour 2.3): fixed, no ClientConfig field raises it.
@@ -21,7 +21,7 @@ RATE_LIMITS: dict[str, tuple[tuple[int, float], ...]] = {
 
 
 def describe_window(window: tuple[int, float] | None) -> str:
-    """`` (200 per minute)`` / `` (10 per second)`` for a limiter window, ``""`` when unknown."""
+    """`` (600 per minute)`` / `` (10 per second)`` for a limiter window, ``""`` when unknown."""
     if window is None:
         return ""
     count, seconds = window
@@ -140,7 +140,7 @@ class RateLimiterRegistry:
     ) -> RateLimitError:
         """``endpoint`` is the endpoint name (e.g. ``PlaceOrder``), like every other
         ``APIError``; the group and the window that refused appear only in the message,
-        e.g. ``client-side rate limit for place_order (200 per minute)``."""
+        e.g. ``client-side rate limit for orders (600 per minute)``."""
         return RateLimitError(
             f"client-side rate limit for {group}{describe_window(window)}",
             endpoint=endpoint or group,

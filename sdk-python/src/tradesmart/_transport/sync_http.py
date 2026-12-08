@@ -20,6 +20,13 @@ from tradesmart._transport.codec import (
     encode_request_body,
     parse_response,
 )
+from tradesmart._transport.limits import (
+    DEADLINE_FACTOR,
+    MAX_RESPONSE_BYTES,
+    BodyLimitError,
+    LimitKind,
+    read_body,
+)
 from tradesmart._transport.outcome import (
     SendProgress,
     is_order_call,
@@ -190,14 +197,39 @@ def too_deep_error(spec: EndpointSpec[Any], status_code: int) -> TradeSmartError
     )
 
 
-def finish_response(spec: EndpointSpec[T], response: httpx.Response) -> T:
-    """Classify and parse ``response`` (the body is parsed whatever the HTTP status)."""
+def limit_error(
+    kind: LimitKind, spec: EndpointSpec[Any], progress: SendProgress
+) -> TradeSmartError:
+    """A reply past its size cap or deadline (``kind``).
+
+    State-changing: the request was sent, so the outcome is unknown. A read past the deadline
+    is a timeout (retried like one); a read over the cap is a network error, never retried:
+    the same reply would come back.
+    """
+    if spec.state_changing:
+        return OrderStatusUnknownError(
+            spec.name,
+            f"{kind} after the request was sent; check {check_hint(spec.name)} before retrying",
+        )
+    if kind == "ResponseTooLarge":
+        progress.retryable = False
+        return NetworkError(f"{spec.name}: network error ({kind})")
+    return RequestTimeoutError(f"{spec.name}: request timed out")
+
+
+def response_text(response: httpx.Response, body: bytes) -> str:
+    """``body`` decoded like httpx's ``Response.text`` (``charset`` header, else UTF-8)."""
+    return body.decode(response.encoding or "utf-8", errors="replace")
+
+
+def finish_response(spec: EndpointSpec[T], response: httpx.Response, text: str) -> T:
+    """Classify and parse ``text``, the body of ``response`` (parsed whatever the HTTP status)."""
     try:
         try:
             body = parse_response(
                 endpoint=spec.name,
                 status_code=response.status_code,
-                text=response.text,
+                text=text,
                 expect=spec.expect,
                 allow_empty=spec.allow_empty,
                 state_changing=spec.state_changing,
@@ -215,12 +247,12 @@ def finish_response(spec: EndpointSpec[T], response: httpx.Response) -> T:
     raise too_deep_error(spec, response.status_code) from None
 
 
-def log_response(spec: EndpointSpec[Any], response: httpx.Response, ms: float) -> None:
+def log_response(spec: EndpointSpec[Any], response: httpx.Response, text: str, ms: float) -> None:
     if not _log.isEnabledFor(logging.DEBUG):
         return
     stat = None
     with contextlib.suppress(ValueError, RecursionError):
-        data = json.loads(response.text)
+        data = json.loads(text)
         if isinstance(data, dict):
             stat = data.get("stat")
     _log.debug("POST %s -> HTTP %s stat=%s in %.0f ms", spec.path, response.status_code, stat, ms)
@@ -251,6 +283,7 @@ class SyncTransport:
             else httpx.Client(limits=pool_limits(config), follow_redirects=False)
         )
         self._sleep = sleep
+        self._clock: Callable[[], float] = time.monotonic  # the response deadline's clock
         self._limiter = self._build_limiter(time.monotonic)
         self._policy = RetryPolicy(config.max_retries, config.backoff_base, config.backoff_cap)
         self._timeout = httpx.Timeout(config.read_timeout, connect=config.connect_timeout)
@@ -262,9 +295,9 @@ class SyncTransport:
         config = self._config
         return RateLimiterRegistry(
             config.rate_limit_mode,
-            max_wait={"place_order": config.order_rate_limit_max_wait},
+            max_wait={"orders": config.order_rate_limit_max_wait},
             limits={
-                "place_order": (
+                "orders": (
                     (config.order_rate_limit_per_second, 1.0),
                     (config.order_rate_limit_per_minute, 60.0),
                 )
@@ -273,13 +306,15 @@ class SyncTransport:
         )
 
     def use_time(self, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
-        """Internal test hook: rebuild the rate limiters on ``clock`` and wait with ``sleep``."""
+        """Internal test hook: rebuild the rate limiters on ``clock``, time the response deadline
+        with it and wait with ``sleep``."""
         self._sleep = sleep
+        self._clock = clock
         self._limiter = self._build_limiter(clock)
 
     def order_room_wait(self, n: int) -> float:
-        """Seconds until ``n`` more PlaceOrder calls fit the per-minute window (``0.0``: now)."""
-        return self._limiter.wait_for("place_order", n, 60.0)
+        """Seconds until ``n`` more order calls fit the per-minute window (``0.0``: now)."""
+        return self._limiter.wait_for("orders", n, 60.0)
 
     @property
     def http_client(self) -> httpx.Client:
@@ -340,22 +375,36 @@ class SyncTransport:
         )
         started = time.perf_counter()
         progress.sent = True
-        response = self._send(request, spec, progress)
-        log_response(spec, response, (time.perf_counter() - started) * 1000)
-        return finish_response(spec, response)
+        response, text = self._send(request, spec, progress)
+        log_response(spec, response, text, (time.perf_counter() - started) * 1000)
+        return finish_response(spec, response, text)
 
     def _send(
         self, request: httpx.Request, spec: EndpointSpec[Any], progress: SendProgress
-    ) -> httpx.Response:
-        """Send ``request``; a failure is mapped and raised outside the handler.
+    ) -> tuple[httpx.Response, str]:
+        """Send ``request`` and read its body (capped, within the total deadline); a failure
+        is mapped and raised outside the handler.
 
         Raising outside the ``except`` leaves no ``__context__``: the httpx error holds the
         request (the bearer token in its headers, the GenAcsTok code in its body).
         """
         error: TradeSmartError
+        deadline = self._clock() + DEADLINE_FACTOR * self._config.read_timeout
         try:
             # never re-send a request elsewhere (also injected clients)
-            return self._client.send(request, follow_redirects=False)
+            response = self._client.send(request, stream=True, follow_redirects=False)
+            try:
+                body = read_body(
+                    response.iter_bytes(),
+                    max_bytes=MAX_RESPONSE_BYTES,
+                    deadline=deadline,
+                    clock=self._clock,
+                )
+            finally:
+                response.close()
+            return response, response_text(response, body)
+        except BodyLimitError as exc:
+            error = limit_error(exc.kind, spec, progress)
         except httpx.RequestError as exc:  # TransportError, DecodingError, TooManyRedirects
             progress.sent = not isinstance(exc, NOT_SENT_ERRORS)
             error = map_transport_error(exc, spec)

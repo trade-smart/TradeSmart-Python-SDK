@@ -584,7 +584,7 @@ def _modify_step(ctx: _Ctx, step: Step) -> None:
     changes = target.changes() | ({"tag": tag} if tag is not None else {})
     entry["changes"] = changes
     before = _updates(ctx)
-    ctx.placed.run.pacer.wait(place=False)  # modifies share the per-second pace only (D3)
+    ctx.placed.run.pacer.wait()  # a modify shares the places' per-second pace
     ctx.placed.row = ctx.row  # before= for an ambiguous outcome: the latest row
     outcome = ctx.placed.modify(**changes)
     entry.update(verdict=outcome.verdict, words=_message(outcome))
@@ -668,7 +668,7 @@ def _cancel_step(ctx: _Ctx) -> bool:
         ctx.row = row
         return True
     before = _updates(ctx)
-    placed.run.pacer.wait(place=False)
+    placed.run.pacer.wait()
     outcome = calls.cancel(placed.run.session, order_id, placed.ref)
     placed.calls.append(outcome)
     entry.update(verdict=outcome.verdict, words=_message(outcome))
@@ -711,7 +711,7 @@ def _after_cancel(ctx: _Ctx) -> None:
     target = replace(state, price=price)
     entry["changes"] = target.changes()
     before = _history_or_none(ctx)  # the entries so far: what the modify adds is judged
-    ctx.placed.run.pacer.wait(place=False)
+    ctx.placed.run.pacer.wait()
     ctx.placed.row = ctx.row
     outcome = ctx.placed.modify(**target.changes())
     entry.update(verdict=outcome.verdict, words=_message(outcome))

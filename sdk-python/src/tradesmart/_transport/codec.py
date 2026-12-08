@@ -8,12 +8,15 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from tradesmart._logging import redact
+from tradesmart._rejections import PRICE_BAND, PRICE_BAND_ENDPOINTS, rejection_kind
+from tradesmart._text import EMSG_LIMIT, redact_and_clean
 from tradesmart.errors import (
     APIError,
     AuthenticationError,
     NotFoundError,
     OrderRejectedError,
     OrderStatusUnknownError,
+    PriceBandError,
     RateLimitError,
     RequestValidationError,
     ResponseParseError,
@@ -147,7 +150,7 @@ def encode_request_body(payload: Mapping[str, WireValue]) -> bytes:
 def failure_message(endpoint: str, emsg: str | None) -> str:
     """``<Endpoint> failed: <emsg>``, or a fixed text when ``emsg`` is missing or blank."""
     if emsg is not None and emsg.strip():
-        return f"{endpoint} failed: {emsg}"
+        return f"{endpoint} failed: {redact_and_clean(emsg, EMSG_LIMIT)}"
     return f"{endpoint} failed (no error message from the server)"
 
 
@@ -393,6 +396,15 @@ def _reason(data: dict[str, Any], keys: tuple[str, ...]) -> str | None:
     return texts[0] if texts else None
 
 
+def _rejection(endpoint: str, emsg: str | None) -> type[OrderRejectedError]:
+    """The error class of a refused state-changing call: ``PriceBandError`` for an observed
+    price-band text on one of the four order calls (contract 4.2.2), else
+    ``OrderRejectedError``."""
+    if endpoint in PRICE_BAND_ENDPOINTS and rejection_kind(emsg) == PRICE_BAND:
+        return PriceBandError
+    return OrderRejectedError
+
+
 def _classify_not_ok(
     data: dict[str, Any],
     *,
@@ -413,11 +425,11 @@ def _classify_not_ok(
         cls = RateLimitError
     elif status_code >= 500:
         # A JSON Not_Ok is a definitive answer: the order was not accepted.
-        cls = OrderRejectedError if state_changing else ServerError
+        cls = _rejection(endpoint, emsg) if state_changing else ServerError
     elif status_code == 404:
         cls = NotFoundError
     elif state_changing:
-        cls = OrderRejectedError
+        cls = _rejection(endpoint, emsg)
     else:
         cls = APIError
 

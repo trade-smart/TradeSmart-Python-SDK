@@ -62,7 +62,7 @@ from tradesmart._transport.codec import (
     encode_request_body,
     parse_response,
 )
-from tradesmart._transport.ratelimit import RATE_LIMITS, RateLimiter
+from tradesmart._transport.ratelimit import RateLimiter
 from tradesmart._transport.retry import RetryPolicy
 from tradesmart._transport.sync_http import apply_retry_after
 from tradesmart._version import __version__
@@ -521,7 +521,7 @@ def _nok(
     )
 
 
-def _not_ok(emsg: str) -> str:
+def _not_ok(emsg: str | None) -> str:
     return json.dumps({"stat": "Not_Ok", "emsg": emsg, "request_time": "10:00:00 01-01-2026"})
 
 
@@ -643,6 +643,89 @@ def _not_ok_cases() -> list[Any]:
         _nok("redirect_307_empty_body_state_changing_is_unknown", 307, "", **place),
         _nok("redirect_302_html_read_is_a_parse_error", 302, "<html>Found</html>"),
         _nok("redirect_301_not_ok_read", 301, _not_ok("Moved")),
+        *_price_band_cases(),
+    ]
+    return cases
+
+
+# The four order endpoints whose price-band refusal is a PriceBandError (sdk-behaviour.md 4.2.2),
+# with the shape each expects; and the snake-case name used in the case names.
+_PRICE_BAND_CALLS = (
+    ("PlaceOrder", "object", "place_order"),
+    ("ModifyOrder", "object", "modify_order"),
+    ("ExitSNOOrder", "object", "exit_sno_order"),
+    ("PlaceMultiOrder", "list", "place_multi_order"),
+)
+
+
+def _rejection_samples() -> tuple[list[tuple[str, str]], list[tuple[str, str | None]]]:
+    """``(positive, negative)`` samples of the hand-written ``rejection_texts.json``: the
+    ``*_verbatim`` cases (the observed texts) and the ``negative_*`` cases, as ``(name, text)``."""
+    document = json.loads((OUT_DIR / "rejection_texts.json").read_text(encoding="utf-8"))
+    positive = [
+        (case["name"].removesuffix("_verbatim"), case["text"])
+        for case in document["cases"]
+        if case["name"].endswith("_verbatim")
+    ]
+    negative = [
+        (case["name"].removeprefix("negative_"), case["text"])
+        for case in document["cases"]
+        if case["name"].startswith("negative_")
+    ]
+    assert len(positive) == 4 and negative, "rejection_texts.json: samples missing"
+    return positive, negative
+
+
+def _price_band_cases() -> list[Any]:
+    """Each observed price-band text as the ``Not_Ok`` emsg of the four order endpoints
+    (PriceBandError), of the GTT and OCO places, an iceberg place and CancelOrder
+    (OrderRejectedError); each negative sample on PlaceOrder (OrderRejectedError); the status
+    rows that come first (5xx: still PriceBandError, row 13; 404, 429: their own classes)."""
+    positive, negative = _rejection_samples()
+    cases: list[Any] = []
+    for sample, text in positive:
+        for endpoint, expect, call in _PRICE_BAND_CALLS:
+            cases.append(
+                _nok(
+                    f"price_band_{sample}_on_{call}",
+                    200,
+                    _not_ok(text),
+                    endpoint=endpoint,
+                    expect=expect,
+                    state_changing=True,
+                )
+            )
+    lpp = dict(positive)["nse_lpp"]
+    for endpoint, call in (
+        ("PlaceGTTOrder", "place_gtt_order"),
+        ("PlaceOCOOrder", "place_oco_order"),
+        ("PlaceIceBergOrder", "place_iceberg_order"),
+        ("CancelOrder", "cancel_order"),
+    ):
+        cases.append(
+            _nok(
+                f"price_band_text_on_{call}_stays_order_rejected",
+                200,
+                _not_ok(lpp),
+                endpoint=endpoint,
+                state_changing=True,
+            )
+        )
+    for sample, text in negative:
+        cases.append(
+            _nok(
+                f"not_price_band_{sample}_on_place_order",
+                200,
+                _not_ok(text),
+                endpoint="PlaceOrder",
+                state_changing=True,
+            )
+        )
+    place = {"endpoint": "PlaceOrder", "state_changing": True}
+    cases += [
+        _nok("price_band_on_http_500_place_order", 500, _not_ok(lpp), **place),
+        _nok("price_band_on_http_404_place_order_is_not_found", 404, _not_ok(lpp), **place),
+        _nok("price_band_on_http_429_place_order_is_rate_limit", 429, _not_ok(lpp), **place),
     ]
     return cases
 
@@ -1782,6 +1865,14 @@ def _config_cases() -> list[Any]:
             "order_rate_limit_per_minute_600_is_allowed",
             {
                 "overrides": {"order_rate_limit_per_minute": 600},
+                "fields": ["order_rate_limit_per_minute"],
+            },
+        ),
+        (
+            # an account still on the old server limit lowers the default (sdk-behaviour 3.4)
+            "order_rate_limit_per_minute_200_is_allowed",
+            {
+                "overrides": {"order_rate_limit_per_minute": 200},
                 "fields": ["order_rate_limit_per_minute"],
             },
         ),
@@ -3056,32 +3147,44 @@ def eval_outcome(i: dict[str, Any]) -> dict[str, Any]:
         token=token,
         rate_limit_mode=i["rate_limit_mode"],
         order_rate_limit_max_wait=i["order_rate_limit_max_wait"],
+        order_rate_limit_per_minute=i["order_rate_limit_per_minute"],
     )
-    # A frozen limiter clock: the prior orders and the call share one instant (so a case
-    # must never need a wait the cap allows: the frozen clock would never let it end).
-    client._transport._limiter._limiters["place_order"] = RateLimiter(
-        RATE_LIMITS["place_order"], clock=lambda: 0.0
+    # A frozen limiter clock: the prior orders share one instant (0), and the call runs
+    # call_at seconds later (so a case must never need a wait the cap allows: the frozen
+    # clock would never let it end).
+    config = client.config
+    now = [0.0]
+    client._transport._limiter._limiters["orders"] = RateLimiter(
+        ((config.order_rate_limit_per_second, 1.0), (config.order_rate_limit_per_minute, 60.0)),
+        clock=lambda: now[0],
     )
     for _ in range(i["prior_orders"]):
         client.place_order(**_LIMIT_BUY)
+    now[0] = float(i["call_at"])
     before = len(sent)
     if i["closed"]:
         client.close()
     error: str | None = None
+    message: str | None = None
     with _captured("tradesmart.orders") as records:
         try:
             _invoke(client, i["call"], invalid=i["invalid_parameters"])
         except (Exception, KeyboardInterrupt) as exc:
             error = type(exc).__name__
+            if isinstance(exc, RateLimitError) and exc.http_status is None:
+                message = str(exc)  # a client-side refusal's exact text (sdk-behaviour 3.4)
     info = [r.getMessage() for r in records if r.levelno == logging.INFO]
     warning = [r.getMessage() for r in records if r.levelno == logging.WARNING]
     assert len(info) <= 1 and len(warning) <= 1, (info, warning)
-    return {
+    result: dict[str, Any] = {
         "error": error,
         "info": re.sub(r" in \d+ ms$", "", info[0]) if info else None,
         "warning": warning[0] if warning else None,
         "requests": len(sent) - before,
     }
+    if message is not None:
+        result["message"] = message
+    return result
 
 
 def _outcome_cases() -> list[Any]:
@@ -3092,7 +3195,9 @@ def _outcome_cases() -> list[Any]:
             "closed": False,
             "rate_limit_mode": "wait",
             "order_rate_limit_max_wait": 1.0,
+            "order_rate_limit_per_minute": 600,
             "prior_orders": 0,
+            "call_at": 0,
             "invalid_parameters": False,
             # the prior orders get an Ok ack each; the call gets these replies in turn
             "replies": list(replies),
@@ -3144,6 +3249,86 @@ def _outcome_cases() -> list[Any]:
             {"body": _ACK},
             prior_orders=10,
             order_rate_limit_max_wait=0.5,
+        ),
+        # modify, cancel and exit share the orders limit with place (sdk-behaviour 3.4)
+        case(
+            "cancel_client_rate_limit_is_not_sent",
+            {"body": '{"stat":"Ok","request_time":"10:00:00 10-11-2026"}'},
+            call="cancel_order",
+            rate_limit_mode="raise",
+            prior_orders=10,
+        ),
+        case(
+            "modify_client_rate_limit_is_not_sent",
+            {"body": _ACK},
+            call="modify_order",
+            rate_limit_mode="raise",
+            prior_orders=10,
+        ),
+        case(
+            "exit_client_rate_limit_is_not_sent",
+            {"body": _ACK},
+            call="exit_order",
+            rate_limit_mode="raise",
+            prior_orders=10,
+        ),
+        case(
+            # both windows refuse (10 orders in the same instant, 10 per second and 10 per
+            # minute): the message names the longer wait, the minute (60 s against 1 s)
+            "cancel_client_rate_limit_minute_window_is_not_sent",
+            {"body": '{"stat":"Ok","request_time":"10:00:00 10-11-2026"}'},
+            call="cancel_order",
+            rate_limit_mode="raise",
+            order_rate_limit_per_minute=10,
+            prior_orders=10,
+        ),
+        case(
+            # only the minute window refuses: the call runs 30 s after the 10 orders
+            "cancel_client_rate_limit_only_the_minute_window_is_not_sent",
+            {"body": '{"stat":"Ok","request_time":"10:00:00 10-11-2026"}'},
+            call="cancel_order",
+            rate_limit_mode="raise",
+            order_rate_limit_per_minute=10,
+            prior_orders=10,
+            call_at=30,
+        ),
+        case(
+            # the minute has room 30 s later at 600 a minute: the cancel is sent
+            "cancel_after_the_second_window_frees_is_sent",
+            {"body": '{"stat":"Ok","request_time":"10:00:00 10-11-2026"}'},
+            call="cancel_order",
+            rate_limit_mode="raise",
+            prior_orders=10,
+            call_at=30,
+        ),
+        # GTT, OCO and iceberg writes are outside the orders group: sent after 10 orders
+        case(
+            "cancel_gtt_is_not_counted_by_the_order_rate_limit",
+            {"body": gtt_ack("OI deleted")},
+            call="cancel_gtt",
+            rate_limit_mode="raise",
+            prior_orders=10,
+        ),
+        case(
+            "modify_oco_is_not_counted_by_the_order_rate_limit",
+            {"body": oco_ack("OI replaced")},
+            call="modify_oco",
+            rate_limit_mode="raise",
+            prior_orders=10,
+        ),
+        case(
+            "cancel_oco_is_not_counted_by_the_order_rate_limit",
+            {"body": oco_ack("OI deleted")},
+            call="cancel_oco",
+            rate_limit_mode="raise",
+            prior_orders=10,
+        ),
+        case(
+            "request_place_iceberg_is_not_counted_by_the_order_rate_limit",
+            {"body": '{"stat":"true","aq_id":"26111200000020"}'},
+            call="request_place_iceberg",
+            rate_limit_mode="raise",
+            prior_orders=10,
         ),
         case("invalid_parameters_log_nothing", {"body": _ACK}, invalid_parameters=True),
         case(
@@ -4332,10 +4517,11 @@ def _stream_backlog_cases() -> list[Any]:
 
 _GREEKS_TOL = {"abs": 1e-9, "rel": 1e-9}
 
-# Vector files written by hand from sdk-behaviour.md 9.9 (their own shapes): this script never
-# writes them, and they are not in FILES. The conformance tests read this list, so it is the one
-# place that names them.
-HAND_WRITTEN = frozenset({"chain_window.json", "chain_holders.json"})
+# Vector files written by hand (their own shapes): from sdk-behaviour.md 9.9 (the chain files) and
+# 4.2.2 (``rejection_texts.json``: observed texts whose kind is set by hand, never computed by the
+# SDK). This script never writes them, and they are not in FILES. The conformance tests read this
+# list, so it is the one place that names them.
+HAND_WRITTEN = frozenset({"chain_window.json", "chain_holders.json", "rejection_texts.json"})
 
 FILES: dict[str, dict[str, Any]] = {
     "checksum.json": {
@@ -4356,6 +4542,8 @@ FILES: dict[str, dict[str, Any]] = {
             'for API errors: "<Endpoint> failed: <emsg>", "<Endpoint> failed (no error message '
             'from the server)" or "<Endpoint> failed: HTTP <status>"). Error type names: '
             "AuthenticationError, RateLimitError, NotFoundError, ServerError, OrderRejectedError, "
+            "PriceBandError (an OrderRejectedError of PlaceOrder, PlaceMultiOrder, ModifyOrder or "
+            "ExitSNOOrder whose emsg has a price-band marker, sdk-behaviour.md 4.2.2), "
             "APIError (plain), ResponseParseError, OrderStatusUnknownError. state_changing is true "
             "for PlaceOrder, PlaceMultiOrder, ModifyOrder, CancelOrder, ExitSNOOrder, "
             "GenAcsTok and the GTT and iceberg writes. The success word here is always 'Ok' "
@@ -4737,8 +4925,8 @@ FILES: dict[str, dict[str, Any]] = {
             "case-insensitively and are "
             "rewritten to that spelling, every other name is sent as given. "
             "expected.state_changing is the caller's flag or a state-changing name; "
-            "expected.rate_group is place_order (the orders group), quotes, tpseries, option_chain "
-            "or null; "
+            "expected.rate_group is orders (PlaceOrder, PlaceMultiOrder, ModifyOrder, CancelOrder "
+            "and ExitSNOOrder), quotes, tpseries, option_chain or null; "
             "allow_empty is always false; expected.success_stats is the sorted list of "
             "success words (['Ok'] except the GTT, OCO and iceberg writes; the GTT and OCO "
             "words compare ignoring letter case, see success_words.json) and "
@@ -4771,8 +4959,14 @@ FILES: dict[str, dict[str, Any]] = {
             "request_order_book_state_changing (not an order endpoint) or limits (a read). "
             "input.token is valid, none or expired (an AccessToken past its expiry); closed "
             "closes the client first; prior_orders accepted orders are placed first in the "
-            "same instant (so an 11th order exceeds the 10 per second limit; their lines are "
-            "not shown; order_rate_limit_max_wait is the configured wait cap); replies answer "
+            "same instant (so an 11th order call, a place, modify, cancel or exit, exceeds the "
+            "10 per second limit, while a GTT, OCO or iceberg write is not counted; their lines "
+            "are not shown; order_rate_limit_max_wait is the configured wait cap and "
+            "order_rate_limit_per_minute the configured minute window, 600 unless the case "
+            "lowers it so that the prior orders fill the minute; the prior orders run at limiter "
+            "time 0 and the call at limiter time call_at seconds, 0 unless given; when both "
+            "windows refuse, the message names the one with the longer wait, the per-second "
+            "window on a tie); replies answer "
             "the call's requests in turn: {status, body} or "
             "{failure: kind} (kinds as in transport_failures.json). expected.info is the "
             "INFO line without its time ('<Endpoint> <word> order_id=<id>', id '-' when none; "
@@ -4783,7 +4977,10 @@ FILES: dict[str, dict[str, Any]] = {
             "writes, "
             "orders() otherwise), both null when not logged; expected.error is "
             "the error type raised (null when the call returned) and expected.requests how "
-            "many requests reached the transport."
+            "many requests reached the transport. expected.message, present only on a "
+            "client-side RateLimitError (nothing sent, http_status null; never on a server "
+            "429), is its exact message: 'client-side rate limit for orders (10 per second)' "
+            "or '(<N> per minute)', the group orders whatever the call."
         ),
         "source": "tradesmart._transport.outcome via tradesmart.TradeSmart (in-memory transport)",
         "tolerance": {},
@@ -5082,6 +5279,19 @@ def _self_checks(documents: dict[str, dict[str, Any]]) -> None:
             assert expected.get("error") == "OrderStatusUnknownError", name
         elif name.endswith("_is_rejected") or "_is_rejected_" in name:
             assert expected.get("error") == "OrderRejectedError", name
+    # Typed refusals (owner 2026-12-05): a price-band text on the four order endpoints only.
+    for case in documents["not_ok_classification.json"]["cases"]:
+        name, error = case["name"], case["expected"].get("error")
+        if name.startswith("not_price_band_") or name.endswith("_stays_order_rejected"):
+            assert error == "OrderRejectedError", name
+        elif name.endswith("_is_not_found"):
+            assert error == "NotFoundError", name
+        elif name.endswith("_is_rate_limit"):
+            assert error == "RateLimitError", name
+        elif name.startswith("price_band_"):
+            assert error == "PriceBandError", name
+        else:
+            assert error != "PriceBandError", name
 
 
 def main() -> int:

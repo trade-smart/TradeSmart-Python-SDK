@@ -325,7 +325,7 @@ are `<family>-<role>-<product>-<prctyp>-<ret>-<side>[-<variant>]` (for example
 | `test_m5_cobo.py` | `m_cobo` | M5 cover and bracket orders, `exit_order` | 21 (2) | where the account enables them |
 | `test_amo.py` | `m_amo` | M6 after-market orders: placed, modified, cancelled | 19 (2) | outside market hours only |
 | `test_sliced.py` | `m_sliced` | M7 sliced orders (freeze slicing, IOC, SELL, MCX, disclosed quantity per slice) | 8 (2) | |
-| `test_burst.py` | `m_burst` | M8 burst and pacing: 50 orders (full), 650 at the run's 180-per-minute pace (stress) | 2 (0) | |
+| `test_burst.py` | `m_burst` | M8 burst and pacing: 50 orders (full), 650 at the burst's 180-per-minute pace (stress) | 2 (0) | |
 | `test_views.py` | `m_views` | M9 order book, history, trades and the order stream agree (sync and async) | 20 (5) | |
 | `tests/live/test_live_uat_margin.py` | `m_margin` | M10 `order_margin` (read-only; runs with `-m live`) | 283 (8) | |
 | `test_tags.py` | `m_tags` | M11 tags and `&` encoding | 9 (2) | |
@@ -432,7 +432,7 @@ refusal is an environment limit of that case only; prices use the contract's tic
   after every state-changing call), `positions.jsonl` (what the run's fills left open),
   `contracts.json` (the day's instruments) and one JSON record per case. No account id is written.
   Every order carries the tag `sdkuat-<run>-<sdk><key>-<n>` (`<sdk>` is one letter: `p` Python, `j`
-  JavaScript; at most 30 characters, 22 by default; tags written before the SDK code, `sdkuat-<run>-<key>-<n>`,
+  JavaScript, `v` Java, `n` .NET; at most 30 characters, 22 by default; tags written before the SDK code, `sdkuat-<run>-<key>-<n>`,
   are still read by the matrix and the cleanup tool). `TRADESMART_LIVE_SDKS` (unset: `python`; `all`; or a
   comma list) selects the SDKs, one session each, run serially; only the eleven state-changing calls
   (the eight order and GTT calls and, since driver protocol 2, the three OCO calls) go through the SDK, every read stays on the Python client, and family M9 skips for other SDKs.
@@ -480,8 +480,8 @@ refusal is an environment limit of that case only; prices use the contract's tic
 
 ### Safety rules of the matrix
 
-- No per-run or per-day order cap on UAT. Kept: the SDK's own pacing (10 orders per second, 200
-  per minute, the client defaults; never raised), a declared place-call count per case (a bug guard), at most 50 of
+- No per-run or per-day order cap on UAT. Kept: the SDK's own pacing (10 order calls per second,
+  600 per minute, place, modify, cancel and exit counted; never raised), a declared place-call count per case (a bug guard), at most 50 of
   the run's orders open at once, per-segment circuit breakers (one stuck order, one CHECK THE
   ACCOUNT, or three unexpected rejections in a row: the segment's remaining cases skip), the STOP
   file.
@@ -489,12 +489,21 @@ refusal is an environment limit of that case only; prices use the contract's tic
   cancel and exit against 10 per second (first smoke run, 2026-11-13), so every state-changing
   call of the matrix (a sliced place counts its slices; the GTT writes too) waits on one
   session-wide pacer: at most 6 in any rolling second (at 8 one `ALGO_CHK` refusal was still seen).
-- **Places per minute.** Production refused an order once 200 had been received in the current minute ("Order Recieved 202 in a
-  current minute exceeds Limit 200 for user", mock session 14 Nov 2026; the docs say 600; asked of
-  TradeSmart), so every place of the run (each slice of a sliced order, every burst order) also
-  waits on the run's pacer: at most 180 in any rolling 60 s, under the SDK's 200. Modify, cancel
-  and exit count only in the per-second window. A run of about 700 orders spends at least about
-  4 minutes placing. Offline dry runs keep the SDK's 200 and run on a simulated clock.
+  The default never makes the matrix faster per second; only the mock-only rate switch
+  (`TRADESMART_LIVE_MOCK_ORDER_RATE`) raises it, up to 9 (and places from 9 to the same pace).
+- **Order calls per minute.** TradeSmart's limit is 600 per minute per user since 2026-12-05,
+  modifies and cancellations included (before: 200; production refused the 201st place of a
+  minute, "Order Recieved 201 in a current minute exceeds Limit 200 for user", 2026-12-05). The
+  run's clients use 600 (`mock_session.DEFAULT_ORDER_RATE`; with the switch its N), and every
+  order call of the run (each slice of a sliced order, every modify, cancel and exit, the GTT, OCO
+  and iceberg writes too) waits on the same session pacer's minute: at most 540 in any rolling
+  60 s (90 % of the rate). At 6 a second the minute is not reached by default. `run.json` records
+  the run's rate (`order_rate_per_minute`) and per-second pace (`order_calls_per_second`); a
+  resume needs both the same, so a run started with the switch never resumes without it (nor
+  the other way round). A cancel, modify or exit the SDK under test refuses with its own rate
+  limit (`RateLimitError`, nothing sent) means the pacing failed: the case is `FAIL`, the ledger
+  records the call `not sent`, and the teardown may send that order's one cancel. Offline dry
+  runs use 600 and run on a simulated clock.
 - **Option far prices** sit 4 % from the last price (`far_buy` / `far_sell` with `option=True`,
   the deep sliced option price too), inside the exchange's LPP band; other instruments keep 10 %
   (deep: 20 %). On UAT a far option that fills is `record` as before; in mock mode it is a failure.
@@ -525,7 +534,9 @@ refusal is an environment limit of that case only; prices use the contract's tic
   ACCOUNT for that tag, its segment's breaker trips, and that order gets no further call.
 - **One CancelOrder per order per session.** An order still open after its one cancel is listed
   as stuck and its segment trips; the session teardown does not cancel it again. The maintainers'
-  cleanup tool (below) may send one more cancel per invocation.
+  cleanup tool (below) keeps the same rule in total, across invocations: it never sends a second cancel to an
+  order whose earlier cancel reached the server (that order is only listed), and re-sends one only when the
+  earlier cancel was refused client-side and never sent.
 - **Fills** go one at a time per instrument, at any hour on UAT (a BUY a closed market leaves
   unfilled is recorded). On UAT a closing SELL at the last
   price does not fill (listed with the live-verified facts in section 15 of the behaviour
@@ -551,15 +562,17 @@ refusal is an environment limit of that case only; prices use the contract's tic
   that sticks open trips its segment for the rest of the run.
 - **First MCX run:** watch it. The far BUYs on GOLD, GOLDM and GOLDPETAL must rest (`OPEN`); the
   code does not compare the price unit with the quote unit (`prcftr` is recorded per order).
-- **Burst and stress** measure the client at the cap: every burst place waits on the run's pacer
-  (180 per minute) and the order pacer (6 per second), and the SDK's own limits (10/s, 200/min)
-  must never be exceeded nor refuse an order (an SDK `RateLimitError` or an HTTP 429 fails the
-  case); the case records the most places started in any second and minute (`max N/min`). The
-  stress case (650 orders) passes when its places reached the run's 180 per minute; when the
-  waves' settle and cancel pauses (and the ledger's flush to disk, about 3-12 ms per line on a
-  Windows bind mount) kept them under it, it records "180/min pace not reached (max N/min)". An
-  LPP-band or order-rate refusal in a burst stops it as an environment limit (above). Stress has
-  not been run since this change.
+- **Burst and stress** measure the client at the cap: every burst place and cancel waits on the
+  order pacer (6 per second, 540 per minute), and the SDK's own limits (10/s; 600/min, cancels
+  counted) must never be exceeded nor refuse an order call (an SDK `RateLimitError` on a place or
+  a cancel, or an HTTP 429, fails the case); the case records the most places started in any
+  second and minute (`max N/min`), and every cancel's timestamps (`cancel_stamps`). Each burst
+  order is a place and a cancel, so the burst's pace is 180 places per minute at 6 a second (270
+  at the switch's 9). The stress case (650 orders) passes when its places reached that pace;
+  when the waves' settle and cancel pauses (and the ledger's flush to disk, about 3-12 ms per
+  line on a Windows bind mount) kept them under it, it records "180/min pace not reached (max
+  N/min)". An LPP-band or order-rate refusal (`exceeds Limit`, any number) in a burst stops it as
+  an environment limit (above). Stress has not been run since this change.
 
 ### After the run
 
@@ -567,7 +580,7 @@ refusal is an environment limit of that case only; prices use the contract's tic
   calls), and a **hard kill** skips the teardown entirely: in both cases, and whenever the run
   lists a stuck or CHECK THE ACCOUNT order, run the maintainers' internal cleanup tool (not part
   of this repository) with the run id, dry run first. It reads the run's ledger, cancels each
-  pending GTT and then each open order of the run once per invocation, lists the ones with an
+  pending GTT and then each open order of the run (never one whose earlier cancel reached the server), lists the ones with an
   unknown outcome instead of cancelling them (unless explicitly confirmed), lists the positions
   the run left, and never places, modifies or exits an order. It refuses while the run may still
   be running (a ledger line of the run in the last 10 minutes and no teardown note after it; a
@@ -793,10 +806,18 @@ hold secrets or personal data (`uid`, `actid`, `pan`, any `*token*` except the i
 `environment` (the `TRADESMART_ENV` name, `production` when unset), each test line `uat_mode`; the
 lifecycle tests add `lifecycle: true`, the stream statuses and whether the three views agree.
 
-The raw bodies of `PlaceOrder`, `ModifyOrder`, `CancelOrder` and the GTT writes (`PlaceGTTOrder`,
-`ModifyGTTOrder`, `CancelGTTOrder`) are captured by an httpx
-response hook attached to the client's HTTP client (test-only; the hook only keeps a reference
-and reads the body after the SDK has read it). A body is attributed to a call only if it was
-recorded after that call started (the log position is noted before each place, modify and
-cancel), so an earlier test's body is never reported as this one's. `raw_bodies_recorded` in
-each line says whether the hook was attached.
+The raw bodies of the order endpoints (`PlaceOrder`, `ModifyOrder`, `CancelOrder`, `ExitSNOOrder`,
+the GTT writes `PlaceGTTOrder`, `ModifyGTTOrder`, `CancelGTTOrder` and the OCO writes
+`PlaceOCOOrder`, `ModifyOCOOrder`, `CancelOCOOrder`) are captured by an httpx response hook
+attached to the client's HTTP client (test-only; the hook only keeps a reference and reads the
+body after the SDK has read it), or, for another SDK's driver, recorded from the driver's reply
+(`raw`) together with the call's arguments. `ResponseLog.last(endpoint, key=..., since=mark)`
+attributes a body to a call only when both hold: it was recorded after that call started (`mark()`
+is noted before each place, modify and cancel), so an earlier test's body is never reported as
+this one's; and its recorded request names that call (`key`, required; `CALL_KEYS` in `safety.py`):
+the tag of a place (`remarks` / `tag`; a GTT or OCO place too, which has no alert id yet), the
+order id of a modify, cancel or exit (`norenordno` / `order_id`), the alert id of a GTT or OCO
+modify or cancel (`al_id` / `alert_id`). A call that got no answer of its own (a write whose
+connect timed out) therefore never carries a concurrent call's body, and a blank key, an unknown
+request or a body without `jData` is never attributed. `raw_bodies_recorded` in each line says
+whether the hook was attached.

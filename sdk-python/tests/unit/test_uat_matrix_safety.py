@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from tests.live_orders import mock_session
 from tests.live_orders.safety import CHECK_THE_ACCOUNT, Refusal
 from tests.live_orders.uat_matrix import calls, gate
 from tests.live_orders.uat_matrix.calls import CaseRef
@@ -94,7 +95,10 @@ class MatrixClient:
         self.cancel_result = cancel
         self.exit_result = exit_
         self.sliced_result = sliced
-        self.config = ClientConfig(base_url=base_url)
+        # The harness client carries the run's order rate (``gate.order_rate``: 600 by default).
+        self.config = ClientConfig(
+            base_url=base_url, order_rate_limit_per_minute=mock_session.DEFAULT_ORDER_RATE
+        )
         self.on_call = on_call
         self.calls: list[tuple[str, Any]] = []
         # The UAT preflight (``safety.uat_preflight``): every limit at the minimum by default.

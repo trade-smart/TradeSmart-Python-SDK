@@ -71,9 +71,10 @@ from tests.live_orders.safety import (
 from tests.live_orders.uat_matrix import batch, calls, family
 from tests.live_orders.uat_matrix.batch import BatchItem, CaseResult, MatrixRun, Placed
 from tests.live_orders.uat_matrix.cases import FULL, RECORD, REJECT, REST, SMOKE, Case
+from tests.live_orders.uat_matrix.cases_gtt import CANCEL_NOT_SENT
 from tests.live_orders.uat_matrix.contracts import Contract
 from tests.live_orders.uat_matrix.gate import MatrixSession
-from tests.live_orders.uat_matrix.ledger import Ledger, is_ours, read_book
+from tests.live_orders.uat_matrix.ledger import NOT_SENT, Ledger, is_ours, read_book
 from tests.live_orders.uat_matrix.pricing import PriceSnapshot
 from tradesmart.models.base import IST
 
@@ -628,6 +629,17 @@ def mock_cleanup(run: MatrixRun) -> CaseResult:
         problems.append(f"AMO order(s) {', '.join(left)} of the run still open after the cancel")
     if problems:
         return _cleanup_check(run, problems, notes)
+    not_sent = notes.get(CANCEL_NOT_SENT)
+    if not_sent:  # order rate 600 design §5.3: FAIL, the teardown sends their one cancel
+        _note_final(session, [i for i in ids if i not in not_sent])
+        return _cleanup_finish(
+            run,
+            batch.FAIL,
+            f"CancelOrder not sent for AMO(s) {', '.join(not_sent)} of the run (refused "
+            "client-side); left for the teardown",
+            notes,
+            order_ids=cancelled,
+        )
     _note_final(session, ids)
     return _cleanup_finish(
         run,
@@ -675,6 +687,9 @@ def _cancel_open_amos(
             continue
         if outcome.check_the_account:
             problems.append(f"AMO {order_id}: cancel outcome unknown")
+        elif outcome.verdict == NOT_SENT:  # refused client-side: never waited for nor noted
+            waiting.remove(order_id)  # left open; the teardown sends its one cancel
+            notes.setdefault(CANCEL_NOT_SENT, []).append(order_id)
         elif outcome.verdict in (calls.ACKNOWLEDGED, calls.RESOLVED):
             cancelled.append(order_id)
     return cancelled, waiting

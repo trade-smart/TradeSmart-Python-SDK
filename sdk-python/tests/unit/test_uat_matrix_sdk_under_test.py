@@ -176,3 +176,57 @@ def test_the_java_run_id_and_tags_carry_v_and_still_fit(tmp_path: Path) -> None:
     longest = Ledger(tmp_path / "long.jsonl", "12345678901v", sdk_code="v")  # a 12-character run id
     for _ in range(1, 10):
         assert len(longest.new_tag("case-a")) <= TAG_MAX
+
+
+# -- the .NET SDK's code --------------------------------------------------------------------------
+
+
+def test_dotnet_has_the_code_n_and_every_code_is_still_one_unique_letter() -> None:
+    assert SDK_CODES["dotnet"] == "n"
+    assert SDK_CODES["python"] == "p" and SDK_CODES["javascript"] == "j"  # unchanged
+    assert SDK_CODES["java"] == "v"  # unchanged
+    assert list(SDK_CODES)[:4] == ["python", "javascript", "java", "dotnet"]
+    codes = list(SDK_CODES.values())
+    assert len(codes) == len(set(codes))
+    assert all(len(code) == 1 and code.islower() and code.isalpha() for code in codes)
+
+
+def test_the_dotnet_run_id_and_tags_carry_n_and_still_fit(tmp_path: Path) -> None:
+    assert gate.sdk_run_id("1116abcd", "dotnet") == "1116abcdn"
+    assert gate.group_run_ids("1116abcd")[:4] == ["1116abcd", "1116abcdj", "1116abcdv", "1116abcdn"]
+    dotnet = Ledger(tmp_path / "dotnet.jsonl", "1116abcdn", sdk_code="n")
+    tag = dotnet.new_tag("case-a")
+    assert tag == "sdkuat-1116abcdn-n001-1" and len(tag) == 23 <= TAG_MAX
+    longest = Ledger(tmp_path / "long.jsonl", "12345678901n", sdk_code="n")  # a 12-character run id
+    for _ in range(1, 10):
+        assert len(longest.new_tag("case-a")) <= TAG_MAX
+
+
+# -- the Go SDK's code ----------------------------------------------------------------------------
+
+
+def test_go_has_the_code_g_and_every_code_is_still_one_unique_letter() -> None:
+    assert SDK_CODES["go"] == "g"
+    assert SDK_CODES["python"] == "p" and SDK_CODES["javascript"] == "j"  # unchanged
+    assert SDK_CODES["java"] == "v" and SDK_CODES["dotnet"] == "n"  # unchanged
+    assert list(SDK_CODES) == ["python", "javascript", "java", "dotnet", "go"]
+    codes = list(SDK_CODES.values())
+    assert len(codes) == len(set(codes))
+    assert all(len(code) == 1 and code.islower() and code.isalpha() for code in codes)
+
+
+def test_the_go_run_id_and_tags_carry_g_and_still_fit(tmp_path: Path) -> None:
+    assert gate.sdk_run_id("1116abcd", "go") == "1116abcdg"
+    assert gate.group_run_ids("1116abcd") == [
+        "1116abcd",
+        "1116abcdj",
+        "1116abcdv",
+        "1116abcdn",
+        "1116abcdg",
+    ]
+    go = Ledger(tmp_path / "go.jsonl", "1116abcdg", sdk_code="g")
+    tag = go.new_tag("case-a")
+    assert tag == "sdkuat-1116abcdg-g001-1" and len(tag) == 23 <= TAG_MAX
+    longest = Ledger(tmp_path / "long.jsonl", "12345678901g", sdk_code="g")  # a 12-character run id
+    for _ in range(1, 10):
+        assert len(longest.new_tag("case-a")) <= TAG_MAX

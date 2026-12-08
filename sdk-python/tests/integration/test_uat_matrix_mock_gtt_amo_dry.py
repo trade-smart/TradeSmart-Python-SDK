@@ -14,6 +14,7 @@ stands in for the production host.
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -22,7 +23,7 @@ from typing import Any
 import pytest
 
 from tests.integration.test_uat_matrix_amo_dry import AmoMarket
-from tests.integration.test_uat_matrix_gtt_dry import GttMarket
+from tests.integration.test_uat_matrix_gtt_dry import GttMarket, refuse_first_cancel
 from tests.integration.uat_family_rig import family_rig
 from tests.integration.uat_t7_rig import add_mcx
 from tests.live_orders import mock_session, safety
@@ -431,6 +432,28 @@ def test_the_amo_mock_cleanup_cancels_only_the_runs_amo_and_confirms_it_final(
         assert record["case_id"] == cases_amo.MOCK_CLEANUP.id
         assert record["notes"]["amos_cancelled"] == [ours]
         assert cases_amo.left_open(rig.session) == []
+
+
+def test_an_amo_cancel_refused_by_the_rate_limit_fails_and_is_left_for_the_teardown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Order rate 600 design §5.3: the SDK's own rate limit refused the cleanup's cancel (not
+    sent): FAIL, nothing waited for or noted left open, and the teardown sends its one cancel."""
+    with family_rig(tmp_path, market_type=AmoMarket, now=SAT_10) as rig:
+        _mock_on(rig, monkeypatch, gtt=False, amo=True)
+        ours = _place_amo(rig)
+        refuse_first_cancel(rig.session.client)
+        result = cases_amo.mock_cleanup(rig.run)
+        assert result.verdict == batch.FAIL, result.reason
+        assert "not sent" in result.reason and "left for the teardown" in result.reason
+        assert ours in result.reason
+        lines = [json.loads(x) for x in rig.session.ledger.path.read_text("utf-8").splitlines()]
+        assert not any(x["type"] in ("stuck", "amo_left_open") for x in lines)
+        assert rig.session.guard.tripped("nse") is None
+        assert rig.market.cancels == []
+        report = calls.teardown(rig.session)
+        assert report is not None and report.cancelled == [ours]
+        assert rig.market.cancels == [ours]  # exactly one CancelOrder reached the broker
 
 
 def test_amo_left_behind_is_check_the_account(

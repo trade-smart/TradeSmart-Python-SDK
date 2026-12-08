@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,11 +20,13 @@ from pathlib import Path
 from typing import Any
 
 from tests.integration.uat_like import UatLikeMarket, hold_every_stock
+from tests.live_orders import mock_session
 from tests.live_orders.uat_matrix import batch, gate
 from tests.live_orders.uat_matrix.contracts import Contracts
 from tests.live_orders.uat_matrix.expect import Profile
 from tests.live_orders.uat_matrix.guard import Guard
 from tests.live_orders.uat_matrix.ledger import LEDGER_NAME, Ledger
+from tests.live_orders.uat_matrix.order_pacer import OrderPacer
 from tradesmart.models.base import IST
 from tradesmart.testing import OfflineBroker
 
@@ -33,6 +36,9 @@ EXPIRY = TODAY + timedelta(days=14)
 RUN_ID = "1113fam0"
 ACCOUNT = "UAT01"
 RUNG_STEPS = {"atm": 0, "itm1": -1, "itm2": -2, "otm1": 1, "otm2": 2}  # strikes from ATM
+
+
+_REAL_TIME: tuple[Callable[[], float], Callable[[float], None]] = (time.monotonic, time.sleep)
 
 
 class FakeTime:
@@ -172,21 +178,33 @@ def family_rig(
     uat: bool = False,
     simulated_order_clock: bool = True,
     pace_per_minute: int | None = None,
-    order_rate: int = 200,
+    rate_switch: int | None = None,
     sdk: Callable[[OfflineBroker, UatLikeMarket], Any] | None = None,
     **market_options: Any,
 ) -> Iterator[Rig]:
     """``sdk``: builds the SDK under test from the broker and market (a driver process, say);
     ``None`` is the Python SDK on the rig's client. A driver is bound to the session (its notes,
-    stops and raw bodies) and closed with the rig."""
+    stops and raw bodies) and closed with the rig.
+
+    The run's order rate is the default 600 (``mock_session.DEFAULT_ORDER_RATE``); with
+    ``rate_switch`` N the session is a mock-session run with the owner's rate switch at N (its
+    per-second pace from N). ``pace_per_minute`` replaces the session order pacer's minute (every
+    order call of the run, cancels counted; default ``batch.pace_per_minute`` of the rate)."""
     t = FakeTime()
+    order_rate = rate_switch if rate_switch is not None else mock_session.DEFAULT_ORDER_RATE
+    switch = {}
+    if rate_switch is not None:  # the switch exists in mock mode only
+        switch = {
+            mock_session.RATE_ENV: mock_session.RATE_PHRASE.format(rate=rate_switch, day=TODAY)
+        }
     with OfflineBroker(ACCOUNT) as broker:
         market = market_type(broker, **market_options)
         add_instruments(market)
         hold_every_stock(market)  # CNC SELL cases need holdings (a test may clear them)
         client = market.install(broker.client(order_rate_limit_per_minute=order_rate))
-        # D8: the SDK order limiter (200/min) runs on the rig's fake time (no real waiting);
-        # a test that measures real-time pacing (the burst cases) passes simulated_order_clock=False
+        # D8: the SDK order limiter runs on the rig's fake time (no real waiting); a test that
+        # measures real-time pacing passes simulated_order_clock=False (the harness pacers then
+        # run on real time too, below)
         if simulated_order_clock:
             client._transport.use_time(t.clock, t.sleep)
         run_dir = tmp_path / run_id
@@ -203,10 +221,21 @@ def family_rig(
             sleep=t.sleep,
             clock=t.clock,
             uat=uat,
-            mock=order_rate != 200,  # the rate switch exists in mock mode only
-            mock_date=TODAY if order_rate != 200 else None,
+            mock=bool(switch),
+            mock_date=TODAY if switch else None,
+            mock_environ=switch,
             order_rate=order_rate,
             sdk=under_test,
+        )
+        # The harness's pacers run on the SDK order limiter's clock, as live: the rig's fake
+        # time, or real time with ``simulated_order_clock=False`` (a pacer on fake time would not
+        # pace the real-time SDK at all: the cancel workers would burst into its 10/s window).
+        pacer_clock, pacer_sleep = (t.clock, t.sleep) if simulated_order_clock else _REAL_TIME
+        session.order_pacer = OrderPacer(
+            per_second=session.order_pacer.per_second,
+            per_minute=pace_per_minute or session.order_pacer.per_minute,
+            clock=pacer_clock,
+            sleep=pacer_sleep,
         )
         bind = getattr(under_test, "bind", None)
         if callable(bind):
@@ -221,13 +250,11 @@ def family_rig(
             profile=profile if profile is not None else Profile(None, None, None),
             now=lambda: now,
         )
-        if pace_per_minute is None:  # the run's pace from its order rate (200 -> 180)
-            pace_per_minute = batch.pace_per_minute(order_rate)
+        assert run.pacer.per_second == batch.place_calls_per_second(
+            order_rate, switched=session.rate_switched
+        )
         run.pacer = batch.Pacer(
-            clock=t.clock,
-            sleep=t.sleep,
-            per_second=batch.place_calls_per_second(order_rate),
-            per_minute=pace_per_minute,
+            clock=pacer_clock, sleep=pacer_sleep, per_second=run.pacer.per_second
         )
         try:
             yield Rig(broker, market, session, run, tmp_path)

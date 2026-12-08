@@ -11,8 +11,12 @@
 - refused whenever ``TRADESMART_LIVE_ORDER_FUNDED`` is set, to any value (``"0"`` and ``""`` too);
 - the owner's order-rate switch (``mock_session.RATE_ENV``, mock-session design §9 R1) only in
   mock-session mode and only as its exact phrase for today: the run's ``order_rate``
-  (``order_rate``; the harness client must carry it, a driver gets it, ``run.json`` records it);
-  set in any other mode or to any other text, the run is refused before any API call;
+  (``order_rate``; the harness client must carry it, a driver gets it) and its per-second pace
+  (``order_call_pace``); set in any other mode or to any other text, the run is refused before
+  any API call. Without it the run's rate is 600 (``mock_session.DEFAULT_ORDER_RATE``) at today's
+  per-second pace (6 order calls a second). ``run.json`` records both (``RATE_FIELD``,
+  ``PACE_FIELD``), and a resume needs the same rate and the same pace (order rate 600 design
+  §5.3: a run started with the switch never resumes without it, nor the other way round);
 - the matrix runs only when selected explicitly (``explicitly_selected``): ``-m`` names
   ``uat_matrix`` positively (``-m "live_orders and uat_matrix"``, not under ``not``), or a path
   argument points inside ``tests/live_orders/uat_matrix``; otherwise its items are deselected,
@@ -64,7 +68,12 @@ from tests.live_orders.safety import CHECK_THE_ACCOUNT, Refusal, ResponseLog
 from tests.live_orders.uat_matrix import calls, expect
 from tests.live_orders.uat_matrix.guard import Guard, StopRun
 from tests.live_orders.uat_matrix.ledger import LEDGER_NAME, Ledger, check_open_orders
-from tests.live_orders.uat_matrix.order_pacer import OrderPacer, order_calls_per_second
+from tests.live_orders.uat_matrix.order_pacer import (
+    ORDER_CALLS_PER_SECOND,
+    OrderPacer,
+    order_calls_per_second,
+    pace_per_minute,
+)
 from tests.live_orders.uat_matrix.positions import POSITIONS_NAME
 from tests.live_orders.uat_matrix.quote_pacer import QuotePacer
 from tests.live_orders.uat_matrix.run_group import RunGroup
@@ -82,7 +91,11 @@ TIERS = (SMOKE, FULL, STRESS)
 RESULTS_ROOT = safety.RESULTS_FILE.parent / "uat-matrix"
 STOP_FILE_NAME = "STOP"
 RUN_FILE_NAME = "run.json"
-RATE_FIELD = "order_rate_per_minute"  # run.json: the rate switch's N (absent: 200)
+RATE_FIELD = "order_rate_per_minute"  # run.json: the run's order rate
+# run.json: the session order pacer's calls per second (every run file since order rate 600;
+# a file without it is read by the old rules, ``_resume``)
+PACE_FIELD = "order_calls_per_second"
+OLD_DEFAULT_ORDER_RATE = 200  # the run's rate before order rate 600, when the switch was unset
 _RUN_ID = re.compile(r"[a-z0-9]{4,12}")
 
 
@@ -310,11 +323,21 @@ def configured_base_url(environ: Mapping[str, str]) -> str:
 def order_rate(environ: Mapping[str, str], *, today: date | None = None) -> int:
     """The ``order_rate_limit_per_minute`` the run's clients are built with: the owner's
     mock-only switch (``mock_session.rate_switch`` for ``today``, the IST date; default now),
-    else the SDK default 200. The gate refuses a switch outside mock mode or with any other
-    text (``gate_refusal``); a client with another rate is refused (``matrix_session``)."""
+    else 600 (``mock_session.DEFAULT_ORDER_RATE``). The gate refuses a switch outside mock mode
+    or with any other text (``gate_refusal``); a client with another rate is refused
+    (``matrix_session``)."""
     if not mock_session.requested(environ):
         return mock_session.DEFAULT_ORDER_RATE
     return mock_session.order_rate(environ, today if today is not None else today_ist())
+
+
+def order_call_pace(environ: Mapping[str, str], rate: int, *, mock: bool) -> int:
+    """The session order pacer's calls per second for a run at ``rate``: the owner's switch
+    decides it, not the rate (order rate 600 design §5.3): 6 without the switch, the switch's
+    ``order_calls_per_second(N, switched=True)`` with it (mock mode only; the gate checked its
+    phrase)."""
+    switched = mock and mock_session.RATE_ENV in environ
+    return order_calls_per_second(rate, switched=switched)
 
 
 def collection_refusal(
@@ -419,6 +442,7 @@ def _resume(
     day: date,
     mock_date: date | None = None,
     order_rate: int = mock_session.DEFAULT_ORDER_RATE,
+    pace: int = ORDER_CALLS_PER_SECOND,
 ) -> None:
     if not _RUN_ID.fullmatch(run_id):
         raise Refusal(
@@ -449,13 +473,30 @@ def _resume(
             f"{RUN_ID_ENV}={run_id}: that run was {was} and this one is {now}; a mock-session "
             "run resumes only with the same mock switch date; refusing"
         )
-    # The R1 addendum: a resume carries the run file's order rate (a run file without it: 200).
-    recorded_rate = data.get(RATE_FIELD, mock_session.DEFAULT_ORDER_RATE)
+    # The R1 addendum: a resume carries the run file's order rate and its per-second pace (the
+    # switch decides the pace, so a run started with it never resumes without it, nor the other
+    # way round). A run file without the pace field is from before order rate 600 (design
+    # §5.3): read by the old rules, its rate the old default 200 when absent (only a switched
+    # run recorded it) and its pace the old formula, so it is refused at today's 600 / 6.
+    if PACE_FIELD in data:
+        recorded_rate = data.get(RATE_FIELD, mock_session.DEFAULT_ORDER_RATE)
+        recorded_pace = data[PACE_FIELD]
+    else:
+        recorded_rate = data.get(RATE_FIELD, OLD_DEFAULT_ORDER_RATE)
+        switched = RATE_FIELD in data
+        recorded_pace = order_calls_per_second(recorded_rate, switched=switched)
     if recorded_rate != order_rate:
         raise Refusal(
             f"{RUN_ID_ENV}={run_id}: that run's order rate was {recorded_rate} a minute and this "
             f"one's is {order_rate} ({mock_session.RATE_ENV}); a run resumes only with the same "
             "order rate; refusing"
+        )
+    if recorded_pace != pace:
+        raise Refusal(
+            f"{RUN_ID_ENV}={run_id}: that run was paced at {recorded_pace} order calls a second, "
+            f"this one would be paced at {pace} a second (the owner's switch "
+            f"{mock_session.RATE_ENV} decides it); a run resumes only with the same pace; "
+            "refusing"
         )
 
 
@@ -586,13 +627,15 @@ def _resume_for(
     day: date,
     mock_date: date | None,
     order_rate: int = mock_session.DEFAULT_ORDER_RATE,
+    pace: int = ORDER_CALLS_PER_SECOND,
 ) -> tuple[str, bool]:
     """(run id, resumed) of SDK ``name`` under ``TRADESMART_UAT_RUN_ID=base``: its own run
-    (``sdk_run_id``) resumes when it exists (same trading day, same mode, same SDK); an SDK
+    (``sdk_run_id``) resumes when it exists (same trading day, same mode, same SDK, same order
+    rate and per-second pace); an SDK
     the earlier process never reached starts its own run fresh, once another SDK's run of the
     group passes the same resume checks; with neither, refused as before."""
     if not _RUN_ID.fullmatch(base):
-        _resume(root, base, day, mock_date, order_rate)  # refuses with the run-id rule
+        _resume(root, base, day, mock_date, order_rate, pace)  # refuses with the run-id rule
     own = sdk_run_id(base, name)
     if not _RUN_ID.fullmatch(own):
         raise Refusal(
@@ -601,16 +644,16 @@ def _resume_for(
         )
     _check_group_id(root, base)
     if (root / own / RUN_FILE_NAME).exists():
-        _resume(root, own, day, mock_date, order_rate)
+        _resume(root, own, day, mock_date, order_rate, pace)
         _check_run_sdk(root / own, name, base)
         return own, True
     for other in SDK_CODES:
         sibling = sdk_run_id(base, other)
         if sibling != own and (root / sibling / RUN_FILE_NAME).exists():
-            _resume(root, sibling, day, mock_date, order_rate)
+            _resume(root, sibling, day, mock_date, order_rate, pace)
             _check_run_sdk(root / sibling, other, base)  # the SDK its id is for, this group
             return own, False
-    _resume(root, own, day, mock_date, order_rate)  # no run of the group: refused
+    _resume(root, own, day, mock_date, order_rate, pace)  # no run of the group: refused
     raise Refusal(f"{RUN_ID_ENV}={base}: no run to resume; refusing")  # pragma: no cover
 
 
@@ -720,9 +763,10 @@ class MatrixSession:
     mock_gtt: bool = False
     mock_amo: bool = False
     # The run's ``order_rate_limit_per_minute`` (design §9 R1): the owner's mock-only switch
-    # (``mock_session.rate_switch``), else the SDK default 200. The harness client carries it
-    # (``matrix_session`` refuses another), a driver gets it in its environment, and the run's
-    # place pacer runs at ``batch.pace_per_minute`` of it (200 -> 180, 600 -> 540).
+    # (``mock_session.rate_switch``), else 600 (``mock_session.DEFAULT_ORDER_RATE``). The harness
+    # client carries it (``matrix_session`` refuses another), a driver gets it in its environment
+    # with the switch, and the order pacer's minute runs at ``pace_per_minute`` of it (600 ->
+    # 540), counting every order call.
     order_rate: int = mock_session.DEFAULT_ORDER_RATE
     today: Callable[[], date] = today_ist
     # The SDK whose eight state-changing calls the run exercises (``sdk_under_test``); reads stay
@@ -735,7 +779,8 @@ class MatrixSession:
     group_id: str = ""
     # Why the SDK under test's run was stopped (``sdk_stopped``: a driver failed), else ``None``.
     sdk_stop: str | None = None
-    # Every state-changing call of the run (place, modify, cancel, exit, GTT writes): 8/s.
+    # Every state-changing call of the run (place, modify, cancel, exit, GTT / OCO writes): 6 a
+    # second (the switch's pace with it) and ``pace_per_minute(order_rate)`` a minute.
     order_pacer: OrderPacer = field(init=False, repr=False)
     # Every quote read of the run on UAT (110 a minute, 8 a second; ``uat_quote_pacer``).
     quote_pacer: QuotePacer = field(init=False, repr=False)
@@ -767,8 +812,13 @@ class MatrixSession:
                 f"the ledger's sdk_code {self.ledger.sdk_code!r} is not the code of the SDK under "
                 f"test ({self.sdk.name}: {self.sdk.code!r})"
             )
+        # Order rate 600 design §5.3: the per-second pace follows the owner's switch, never the
+        # rate alone (the default 600 keeps today's 6/s); the minute counts every order call.
         self.order_pacer = OrderPacer(
-            per_second=order_calls_per_second(rate), clock=self.clock, sleep=self.sleep
+            per_second=order_calls_per_second(rate, switched=self.rate_switched),
+            per_minute=pace_per_minute(rate),
+            clock=self.clock,
+            sleep=self.sleep,
         )
         self.quote_pacer = QuotePacer(clock=self.clock, sleep=self.sleep)
 
@@ -929,7 +979,8 @@ def matrix_session(
     lock: Path | None = None
     if RUN_ID_ENV in environ:
         base = environ[RUN_ID_ENV].strip()
-        run_id, resumed = _resume_for(root, base, name, day, mock_date, rate)
+        pace = order_call_pace(environ, rate, mock=mock_date is not None)
+        run_id, resumed = _resume_for(root, base, name, day, mock_date, rate, pace)
         if resumed:
             lock = acquire_run_lock(root / run_id, environ)  # before any API call
     elif group is not None and group.base_id is not None:
@@ -1052,11 +1103,12 @@ def _start_run(
     fields: dict[str, str] = {}
     if mock_date is not None:
         fields = {"environment": mock_session.ENVIRONMENT, "mock_session": mock_date.isoformat()}
-    # The owner's rate switch is on (the gate passed it: mock mode, exact phrase): recorded.
-    # Unset, the run file is what it always was.
-    rate_field: dict[str, int] = {}
-    if mock and mock_session.RATE_ENV in environ:
-        rate_field = {RATE_FIELD: order_rate}
+    # The run's order rate and per-second pace (the owner's switch decides the pace; the gate
+    # passed it: mock mode, exact phrase): recorded in every new run file, for the resume rule.
+    rate_field: dict[str, int] = {
+        RATE_FIELD: order_rate,
+        PACE_FIELD: order_call_pace(environ, order_rate, mock=mock),
+    }
     run_dir = root / run_id
     if not resumed:
         _create_run_dir(run_dir)
@@ -1101,7 +1153,10 @@ def _start_run(
     )
     if group is not None:  # one pacing budget for every SDK of the run
         session.order_pacer, session.quote_pacer = group.pacers(
-            clock, sleep, per_second=order_calls_per_second(order_rate)
+            clock,
+            sleep,
+            per_second=session.order_pacer.per_second,
+            per_minute=pace_per_minute(order_rate),
         )
     bind = getattr(sdk, "bind", None)
     if callable(bind):  # a driver process reports its notes, stops and raw bodies here

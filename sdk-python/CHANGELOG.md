@@ -4,6 +4,83 @@ All notable changes to the `tradesmart` Python SDK are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] — 2026-12-08
+
+Default `User-Agent`: `tradesmart-python/2.3.0`. A minor release: the client-side order rate limit
+follows TradeSmart's new limit of 600 order calls per user per minute, modifications and
+cancellations included; and typed price-band refusals (`PriceBandError`, `rejection_kind`).
+
+### Added
+
+- **`PriceBandError` and `rejection_kind()`.** A `place_order`, `modify_order` or `exit_order`
+  (and `PlaceMultiOrder` through `request()`) refused with an observed price-band text now raises
+  `PriceBandError`, a subtype of `OrderRejectedError` with the same fields, so existing
+  `except OrderRejectedError` code still catches it: the exchange's LPP band (`... out of the
+  current LPP range`, `... IS BEYOND LPP LIMIT`) or a circuit limit (`RED:RULE:{Check circuit
+  limit ...}`, `... BEYOND CIRCUIT LIMITS ...`), ASCII letter case ignored. A `place_sliced_order` slice
+  refused this way records it as the result's `error`. GTT, OCO, iceberg and cancel refusals stay
+  `OrderRejectedError`; nothing is retried. `tradesmart.rejection_kind(text)` returns
+  `"price_band"` for such a text, else `None`, for an order-book `reject_reason` or any message.
+
+### Security
+
+Hardening from a security review of the SDK:
+
+- **Log redaction (R1).** Keys are matched in any letter case with `_` and `-` removed, so `secretKey`,
+  `appKey`, `refreshToken` and `SECRET-KEY` are hidden too (set: authorization, accesstoken,
+  susertoken, refreshtoken, checksum, code, secretkey, appkey, password), also in the nested `raw` of
+  models.
+- **Server text cleaned (R2).** Control and bidi characters in the failure message
+  `<endpoint> failed: <emsg>` (also GenAcsTok) become spaces, and the message is cut at 2000
+  characters plus `…`; the error's `emsg` attribute stays raw. The login command cleans the account
+  name, user id, the account-mismatch line and the `Login failed:` line; it cuts the account name,
+  user id and account-mismatch line at 500 characters (the `Login failed:` line is cleaned, not cut).
+- **Response size and total time (R3).** A REST body is read in chunks with a cap of 32 MiB and a
+  total deadline of 6 × `read_timeout` (60 s at the default 10 s), counted from the send. A read
+  call past the deadline raises `RequestTimeoutError` (retried like any read timeout); over the cap
+  it raises `NetworkError` naming `ResponseTooLarge` (not retried). An order call in either case
+  raises `OrderStatusUnknownError`, never retried. Known limit: the deadline is checked as body
+  chunks arrive, so a server that sends its response headers very slowly (each piece within
+  `read_timeout`) is bounded only by `read_timeout` per read.
+- **Script master limits (R4).** The download is capped at 256 MiB within 5 minutes; a zip member
+  declared over 512 MiB is refused before unpacking, and a zip that lies about its member size is
+  refused as "script master response is not a valid zip file" (`ResponseParseError`).
+- **Login callback (R5).** It answers only when the `Host` header names `127.0.0.1`, `localhost`,
+  `[::1]` or the listen host (port optional), else 400 `Bad request.`; a request with
+  `Sec-Fetch-Mode` not `navigate` or `Sec-Fetch-Dest` not `document` is refused without using up the
+  code. When the callback port is already in use the command says so, does not open the browser and
+  asks for the code to be pasted.
+- **Stream authentication reject text (P1).** The `AuthenticationError` message
+  `WebSocket authentication rejected (s=...)` now cleans the server's status text (control and bidi
+  characters become spaces) and cuts it at 500 characters plus `…`.
+- **Redacted again after cleaning.** The failure message and the stream reject text are redacted,
+  cleaned, redacted a second time and only then cut, so a secret that reads as one only once a
+  control character became a space (`Bearer<ESC>token`) is hidden too, as in the Java SDK.
+
+### Changed
+
+- **`order_rate_limit_per_minute` defaults to 600** (was 200). TradeSmart now allows 600 order
+  calls per user per minute (the documented figure; production enforced 200 until TradeSmart's
+  change of 5 Dec 2026). The range is unchanged (1 to 600, never below
+  `order_rate_limit_per_second`); an account still on a lower limit can lower it, for example
+  `ClientConfig(order_rate_limit_per_minute=200)`.
+- **`modify_order`, `cancel_order` and `exit_order` now count toward the order rate limit**, with
+  `place_order` (every `place_sliced_order` slice) and `PlaceMultiOrder`, in both windows: 10 per
+  second by default (`order_rate_limit_per_second`) and 600 per minute. TradeSmart counts
+  modifications and cancellations in its limit too. `request()` with `ModifyOrder`, `CancelOrder`
+  or `ExitSNOOrder` (any letter case) counts the same way. GTT, OCO and iceberg calls are still not
+  counted.
+- **A cancel can now wait or raise `RateLimitError`.** In a heavy burst a `cancel_order` (or
+  `modify_order`, `exit_order`) waits up to `order_rate_limit_max_wait` (1 s) for a free slot, or
+  raises `RateLimitError` (with `retry_after`) in `"raise"` mode or when the wait would be longer;
+  nothing is sent then, so sending it again later is safe. Code that cancels in a hurry should
+  catch it.
+- `place_sliced_order`'s up-front check of the minute's room counts the modifies, cancels and exits
+  already sent in the rolling 60 s.
+- The rate limit message names the group `orders` instead of `place_order`, whatever the call:
+  `client-side rate limit for orders (600 per minute)` or `(10 per second)`. Only the message text
+  changes; the error type and its fields (`endpoint`, `retry_after`, `http_status`) do not.
+
 ## [2.2.0] — 2026-11-30
 
 Default `User-Agent`: `tradesmart-python/2.2.0`. A minor release: the live option chain and the LPP

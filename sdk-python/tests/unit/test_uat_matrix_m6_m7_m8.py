@@ -351,14 +351,42 @@ def test_pacing_faster_than_ten_per_second_is_reported() -> None:
 
 
 def test_the_burst_judges_the_sdks_defaults_and_the_runs_pace() -> None:
-    assert cases_burst.LIMITS == ((10, 1.0), (200, 60.0))  # the SDK's 10/s and 200/min (F33)
-    assert cases_burst.RUN_PACE == 180  # the run's pacer, under the SDK's 200
+    assert cases_burst.LIMITS == ((10, 1.0), (600, 60.0))  # the SDK's 10/s and 600/min
+    assert cases_burst.RUN_PACE == 540  # every order call of the run, under the SDK's 600
+    # each burst order is a place and a cancel through the 6/s order pacer: 6 * 60 / 2 places
+    assert cases_burst.BURST_PACE == 180
 
 
 def test_pacing_over_the_minute_window_is_reported() -> None:
-    problems = cases_burst.pacing_problems(_stamps(0.2995, 250))  # 201 starts in 59.9 s
-    assert problems and "200" in problems[0]
-    assert cases_burst.pacing_problems(_stamps(0.3005, 250)) == []
+    problems = cases_burst.pacing_problems(_stamps(0.0999, 650))  # 601 starts in 59.95 s
+    assert problems and "600" in problems[0]
+    assert cases_burst.pacing_problems(_stamps(0.1001, 650)) == []
+
+
+def test_burst_pacing_counts_cancels_in_the_minute() -> None:
+    """Order i + 600 must return at least 60 s after order call i started, cancels counted: 300
+    places and 301 cancels within a minute break the SDK's 600, though each alone keeps it."""
+    places = _stamps(0.0999, 300)  # 0.0 .. 29.87 s
+    cancels = [(s + 29.97, r + 29.97) for s, r in _stamps(0.0999, 301)]  # 29.97 .. 59.97 s
+    assert cases_burst.pacing_problems(places) == []
+    assert cases_burst.pacing_problems(cancels) == []
+    problems = cases_burst.burst_pacing_problems(places, cancels)
+    assert len(problems) == 1 and "601 order calls" in problems[0] and "600" in problems[0]
+    assert cases_burst.burst_pacing_problems(places, cancels[:300]) == []
+
+
+def test_burst_pacing_counts_cancels_in_the_second() -> None:
+    """The SDK counts cancels in its 10 a second too (order rate 600 design §5.3): places and
+    cancels at about 7 a second each keep it alone, together they break it."""
+    fast = _stamps(0.05, 30)
+    assert cases_burst.burst_pacing_problems(fast, [])  # 20 places a second: over 10/s
+    assert cases_burst.burst_pacing_problems(_stamps(0.1, 50), []) == []
+    places = _stamps(0.15, 10)
+    cancels = [(s + 0.05, r + 0.05) for s, r in _stamps(0.15, 10)]
+    assert cases_burst.burst_pacing_problems(places, []) == []
+    assert cases_burst.burst_pacing_problems([], cancels) == []
+    problems = cases_burst.burst_pacing_problems(places, cancels)
+    assert len(problems) == 1 and "11 order calls" in problems[0] and "10 per 1 s" in problems[0]
 
 
 def test_the_limiter_is_engaged_per_window_when_the_burst_reaches_it() -> None:

@@ -106,7 +106,7 @@ def test_sl_market_wire_and_flags() -> None:
         disclosed_quantity=0,
         amo=True,
     )
-    assert call.spec.state_changing is True and call.spec.rate_group == "place_order"
+    assert call.spec.state_changing is True and call.spec.rate_group == "orders"
     assert call.payload["prc"] == "0" and call.payload["trgprc"] == "99.5"
     assert call.payload["dscqty"] == "0" and call.payload["amo"] == "Yes"
 
@@ -166,7 +166,7 @@ def test_modify_wire_order() -> None:
         "remarks",
         "ordersource",
     ]
-    assert call.spec.state_changing is True and call.spec.rate_group is None
+    assert call.spec.state_changing is True and call.spec.rate_group == "orders"
 
 
 _LIMIT_KW: dict[str, Any] = {**BASE_KW, "order_type": OrderType.LIMIT, "price": 10}

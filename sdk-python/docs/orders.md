@@ -122,6 +122,44 @@ cancel"), while MCX refuses it in the reply. Always confirm the final status in 
 > is pending). Until then every MCX API order is rejected with a message like
 > "CTCLID not assigned" (`OrderRejectedError`, or `REJECTED` with that `rejreason`).
 
+### Price-band refusals
+
+When `place_order`, `modify_order` or `exit_order` (and `PlaceMultiOrder` through `request()`) is
+refused because the price is outside the allowed band, the SDK raises `PriceBandError`, a subtype
+of `OrderRejectedError`: code that catches `OrderRejectedError` still catches it. TradeSmart sends
+no error code for this, so the SDK recognises the texts seen in its responses (ASCII letter case
+ignored): the exchange's LPP band (`... out of the current LPP range`, `... IS BEYOND LPP LIMIT`)
+and the circuit limits (`RED:RULE:{Check circuit limit ...}`, `... BEYOND CIRCUIT LIMITS ...`).
+Any other refusal stays `OrderRejectedError`, and the GTT, OCO and cancel calls never raise
+`PriceBandError`. Like every refusal it is definitive: nothing was placed and nothing is retried.
+*Illustrative — places a real order:*
+
+```python
+from tradesmart import OrderRejectedError, PriceBandError
+
+try:
+    order_id = client.place_order(
+        exchange="NFO", tradingsymbol="NIFTY26DEC26000CE", quantity=65, transaction_type="SELL",
+        product="M", order_type="LIMIT", price="0.10",
+    )
+except PriceBandError as exc:  # LPP band or circuit limit: re-price before sending again
+    print("price band:", exc.emsg)
+except OrderRejectedError as exc:  # any other refusal (margin, market closed, ...)
+    print("rejected:", exc.emsg)
+```
+
+The same text can also arrive after the order was acknowledged, as the `reject_reason` of a
+`REJECTED` order in the book. `rejection_kind(text)` classifies it: `"price_band"` for a
+price-band text, else `None` (also for `None` or an empty text). *Illustrative:*
+
+```python
+from tradesmart import OrderStatus, rejection_kind
+
+for order in client.orders():
+    if order.status == OrderStatus.REJECTED and rejection_kind(order.reject_reason) == "price_band":
+        print(order.order_id, "refused for its price:", order.reject_reason)
+```
+
 ### Cover and bracket orders
 
 - Cover order: `product="CO"` and `book_loss_price` (the stop-loss leg).
@@ -325,7 +363,8 @@ except OrderStatusUnknownError:
 
 Rules that keep you out of duplicate orders:
 
-1. Never wrap an order call in your own retry loop.
+1. Never wrap an order call in your own retry loop (a client-side `RateLimitError` is the one safe
+   resend: nothing was sent).
 2. After `OrderStatusUnknownError`, look for the tag **before** deciding anything. Found: the
    order exists — follow it. Not found: look again a little later; place a new order only when
    you are sure the first one does not exist (and give it a **new** tag).
@@ -336,22 +375,31 @@ Rules that keep you out of duplicate orders:
 
 ## Rate limits
 
-TradeSmart documents `PlaceOrder` (and `PlaceMultiOrder`) at 30 per second and 600 per minute, but
+TradeSmart documents orders at 30 per second and 600 per minute, but
 most client accounts are limited to **10 orders per second**; a higher rate needs
 an exchange-approved strategy with an algo ID, which TradeSmart checks on its side. The SDK
 enforces 10 per second by default, per client instance, so use one client per account and process.
 If your account is approved for more, set `ClientConfig(order_rate_limit_per_second=..., algo_id=...)`
 (1 to 30): a rate above 10 without `algo_id` raises `ConfigurationError` when the config is built.
 
-Production also enforces a per-minute cap: it refused an order once 200 had been received in the
-current minute (message "Order Recieved 202 in a current minute exceeds Limit 200 for user"), so
-the SDK defaults `order_rate_limit_per_minute` to **200** per rolling 60 seconds (integer 1 to 600,
-never below the per-second rate). With 200 orders already in the minute, `place_order` waits when the
-oldest slot frees within `order_rate_limit_max_wait`, otherwise (and always in `"raise"` mode) it
-raises `RateLimitError` (`retry_after` is the seconds until a slot frees; the message names the
-window, for example `client-side rate limit for place_order (200 per minute)`) and nothing is sent.
-Raise the setting only if TradeSmart confirms a higher limit for your account.
-According to TradeSmart, modify, cancel and the other order endpoints have no rate limit.
+TradeSmart also enforces a per-minute cap of **600 order calls per user**, and it counts
+**modifications and cancellations too**. The SDK therefore counts `place_order`, `modify_order`,
+`cancel_order` and `exit_order` (and every slice of `place_sliced_order`) together, in both the
+per-second and the per-minute window: `order_rate_limit_per_minute` defaults to **600** per rolling
+60 seconds (integer 1 to 600, never below the per-second rate). With 600 order calls already in the
+minute, the next one waits when the oldest slot frees within `order_rate_limit_max_wait`, otherwise
+(and always in `"raise"` mode) it raises `RateLimitError` (`retry_after` is the seconds until a
+slot frees; the message names the window, for example
+`client-side rate limit for orders (600 per minute)` or `(10 per second)`) and nothing is sent. If
+your account is still on a lower limit (the server refuses with "... exceeds Limit 200 for user"),
+lower the setting, for example `ClientConfig(order_rate_limit_per_minute=200)`. GTT, OCO and iceberg
+calls are not counted.
+
+**A cancel can wait or be refused.** Because cancels share the count, a `cancel_order` (or
+`modify_order`, `exit_order`) in a heavy burst can wait up to `order_rate_limit_max_wait` or raise
+`RateLimitError` without being sent. Code that cancels in a hurry, such as a risk exit, should catch
+`RateLimitError` on a cancel and send it again after `exc.retry_after` seconds: nothing was sent, so
+sending it again is safe.
 
 - In the default `"wait"` mode an order waits for a free slot for at most
   `ClientConfig.order_rate_limit_max_wait` (**1 second** by default). If it would have to wait
@@ -449,9 +497,9 @@ download before your first order.
 - `ConfigurationError`: more slices than `order_rate_limit_per_second` while
   `rate_limit_mode="raise"`, or while `order_rate_limit_max_wait` is below 1.0: the order rate
   limit would stop such an order part-way every time (see **Rate limit** below); more slices than
-  `order_rate_limit_per_minute` (default 200).
+  `order_rate_limit_per_minute` (default 600).
 - `RateLimitError` (raised, nothing was sent): the current minute has no room for all the slices
-  because other orders were sent in the last 60 seconds, and `rate_limit_mode="raise"` or the wait
+  because other order calls (places, modifies, cancels, exits) were sent in the last 60 seconds, and `rate_limit_mode="raise"` or the wait
   (`exc.retry_after` seconds) is above `order_rate_limit_max_wait`.
 - The error of a failed `security_info()` read (for example `NetworkError`, or
   `ResponseParseError` for a freeze quantity that is not an integer).
@@ -482,13 +530,13 @@ The summary line on the `tradesmart.orders` logger is INFO when every slice was 
 WARNING when the call stopped, ended unknown or was interrupted.
 
 **Rate limit.** Slices are paced by the order rate limit ([Rate limits](#rate-limits): 10 orders
-per second by default, 200 per minute). With the default settings (`"wait"` mode,
+per second by default, 600 per minute, shared with modifies, cancels and exits). With the default settings (`"wait"` mode,
 `order_rate_limit_max_wait` 1 second) a 25-slice order goes out in about 2 seconds. Settings
 that cannot wait out the 1-second window, `rate_limit_mode="raise"` or an
 `order_rate_limit_max_wait` below 1.0, would stop every order of more than
 `order_rate_limit_per_second` slices part-way, so `place_sliced_order` refuses such an order up
 front with `ConfigurationError` and sends nothing. The per-minute window is checked up front too:
-when other orders were sent in the last minute and there is no room for every slice, the call
+when other order calls were sent in the last minute and there is no room for every slice, the call
 raises `RateLimitError` (`exc.retry_after` is how long until they fit) before sending anything,
 unless the room frees within `order_rate_limit_max_wait`. Only a race with another thread sending
 orders at the same moment can still stop an order part-way: that slice is not sent, and the call

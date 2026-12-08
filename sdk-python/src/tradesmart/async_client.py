@@ -296,7 +296,8 @@ class AsyncTradeSmart:
         when ``rate_limit_mode="raise"`` or an ``order_rate_limit_max_wait`` below 1.0 would
         stop more slices than ``order_rate_limit_per_second`` part-way, or more slices than
         ``order_rate_limit_per_minute``), or ``RateLimitError`` (with ``retry_after``) when the
-        current minute has no room for all the slices, before any order is sent.
+        current minute has no room for all the slices (modifies, cancels and exits share it),
+        before any order is sent.
         Sending stops at the first failure: a definite one is returned as
         ``SlicedOrderResult(complete=False, error=...)``; an ambiguous one raises
         ``OrderStatusUnknownError`` with ``.sliced_result`` (check ``orders()`` before sending
@@ -376,6 +377,9 @@ class AsyncTradeSmart:
         A ``stat: Ok`` acknowledgement is an acceptance; the id is the ack's ``norenordno``,
         else its ``result``, else ``order_id``.
         ``algo_id`` overrides ``ClientConfig.algo_id`` for this call, as in ``place_order``.
+
+        Counted by the order rate limit like a place: it can wait (up to
+        ``order_rate_limit_max_wait``) or raise ``RateLimitError``, and then nothing is sent.
         """
         call = modify_order_call(
             self.client_id,
@@ -398,12 +402,20 @@ class AsyncTradeSmart:
         return modify_ack_order_id(ack, order_id)
 
     async def cancel_order(self, order_id: str) -> str:
-        """Cancel an open order and return ``order_id`` (never retried)."""
+        """Cancel an open order and return ``order_id`` (never retried).
+
+        Counted by the order rate limit like a place: it can wait (up to
+        ``order_rate_limit_max_wait``) or raise ``RateLimitError``, and then nothing is sent.
+        """
         await self._transport.execute(cancel_order_call(self.client_id, order_id))
         return order_id
 
     async def exit_order(self, order_id: str, product: Product | str) -> str:
-        """Exit a cover (``CO``) or bracket (``BO``) order and return ``order_id``."""
+        """Exit a cover (``CO``) or bracket (``BO``) order and return ``order_id``.
+
+        Counted by the order rate limit like a place: it can wait (up to
+        ``order_rate_limit_max_wait``) or raise ``RateLimitError``, and then nothing is sent.
+        """
         await self._transport.execute(exit_sno_order_call(self.client_id, order_id, product))
         return order_id
 

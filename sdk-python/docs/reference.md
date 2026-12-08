@@ -202,10 +202,12 @@ there the order exists, so follow it and do not resend; if it is not, check agai
 order book may lag) before you consider a new order. *Illustrative:*
 
 ```python
-from tradesmart import OrderRejectedError, OrderStatusUnknownError, TradeSmartError
+from tradesmart import OrderRejectedError, OrderStatusUnknownError, PriceBandError, TradeSmartError
 
 try:
     order_id = client.place_order(**order, tag=tag)
+except PriceBandError as exc:  # price outside the LPP band or a circuit limit: re-price
+    print("price band:", exc.emsg)
 except OrderRejectedError as exc:  # stat=Not_Ok from the OMS, e.g. "Rejected : ..."
     print("rejected:", exc.emsg)
 except OrderStatusUnknownError:  # may have been placed: find it by its tag, don't resend
@@ -472,6 +474,7 @@ TradeSmartError
 │   ├── NotFoundError
 │   ├── ServerError
 │   └── OrderRejectedError
+│       └── PriceBandError
 └── ResponseParseError
 ```
 
@@ -491,6 +494,7 @@ TradeSmartError
 | `NotFoundError` | HTTP 404 that is not a "no data" result (and script-master 404). | as `APIError` |
 | `ServerError` | HTTP 5xx on read endpoints (including non-JSON gateway pages and a JSON `stat: Not_Ok`). On state-changing endpoints a JSON `Not_Ok` on 5xx is `OrderRejectedError` and a non-JSON 5xx is `OrderStatusUnknownError`. | as `APIError` |
 | `OrderRejectedError` | `stat: Not_Ok` from `PlaceOrder` / `ModifyOrder` / `CancelOrder` / `ExitSNOOrder` / `PlaceGTTOrder` / `ModifyGTTOrder` / `CancelGTTOrder` / `PlaceOCOOrder` / `ModifyOCOOrder` / `CancelOCOOrder` (also `Invalid Oi` on a GTT or OCO modify or cancel) (and `PlaceMultiOrder` through `request()`; an iceberg write answering `false` through `request()`) (e.g. `Rejected : ...`), also on HTTP 5xx (`http_status` set), unless it is an authentication, rate-limit or 404 error. | as `APIError` |
+| `PriceBandError` | An `OrderRejectedError` of `PlaceOrder` / `ModifyOrder` / `ExitSNOOrder` (and `PlaceMultiOrder` through `request()`) whose `emsg` holds an observed price-band text: the exchange's LPP band (`... out of the current LPP range`, `... IS BEYOND LPP LIMIT`) or a circuit limit (`RED:RULE:{Check circuit limit ...}`, `... BEYOND CIRCUIT LIMITS ...`), ASCII letter case ignored (`rejection_kind`). Never raised by the GTT, OCO, iceberg or cancel calls. | as `APIError` |
 | `ResponseParseError` | On read endpoints: body is not JSON (and status is not 401/403/429/5xx) or has an unexpected shape; on any read endpoint: a value fails model validation. (State-changing endpoints raise `OrderStatusUnknownError` for unexpected bodies; `GenAcsTok` raises `AuthenticationError`.) | `message`, `endpoint`, `http_status`, `body` (first 2,000 chars, secrets masked) |
 
 Outside the hierarchy: `instruments()` / `download_instruments()` raise `ValueError` for an unknown exchange; the
@@ -505,7 +509,9 @@ parsed, whatever the HTTP status. `stat: "Ok"` is success. For `stat: "Not_Ok"` 
 checks is: "no data" on a list endpoint → empty list; HTTP 401/403 or an authentication `emsg`
 → `AuthenticationError`; 429 → `RateLimitError`; ≥ 500 → `ServerError` (`OrderRejectedError` on a
 state-changing endpoint); 404 → `NotFoundError`;
-state-changing endpoint → `OrderRejectedError`; otherwise `APIError`.
+state-changing endpoint → `OrderRejectedError`; otherwise `APIError`. Where the result is
+`OrderRejectedError` (also at ≥ 500), a price-band text in `emsg` on `PlaceOrder`,
+`PlaceMultiOrder`, `ModifyOrder` or `ExitSNOOrder` makes it `PriceBandError`.
 
 **"No data" handling.** On list endpoints — `orders()`, `order_history()`, `trades()`,
 `positions()`, `holdings()`, `search_instruments()`, `option_chain()`, `historical_data()`,
@@ -539,7 +545,7 @@ one per client instance:
 
 | Group | Endpoints | Per second | Per minute |
 |---|---|---|---|
-| `place_order` | `PlaceOrder` (+ `PlaceMultiOrder` via `request()`) | `order_rate_limit_per_second` (default 10; up to 30 with `algo_id`) | `order_rate_limit_per_minute` (default 200; up to 600) |
+| `orders` | `PlaceOrder`, `ModifyOrder`, `CancelOrder`, `ExitSNOOrder` (+ `PlaceMultiOrder` via `request()`), one shared count | `order_rate_limit_per_second` (default 10; up to 30 with `algo_id`) | `order_rate_limit_per_minute` (default 600, the most) |
 | `quotes` | `GetQuotes` (+ `GetQuotesMultiple` via `request()`) | 100 | 1,000 |
 | `tpseries` | `TPSeries` | 100 | 1,000 |
 | `option_chain` | `GetOptionChain` (`option_chain()`, the first call of `option_chain_snapshot()`, and `request("GetOptionChain", ...)`) | 5 | 60 |
@@ -554,12 +560,13 @@ The order rate is set by `ClientConfig.order_rate_limit_per_second` (see
 and [Orders](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/orders.md#rate-limits)).
 
 `ClientConfig.rate_limit_mode`:
-- `"wait"` (default): the call sleeps (or `await`s) until a slot frees. An order
-  (`place_order` group) never waits longer than `ClientConfig.order_rate_limit_max_wait`
+- `"wait"` (default): the call sleeps (or `await`s) until a slot frees. An order call
+  (`orders` group: place, modify, cancel, exit) never waits longer than `ClientConfig.order_rate_limit_max_wait`
   (default 1 s): if a longer wait would be needed it raises `RateLimitError` (with
   `retry_after`) and nothing is sent, so a stale order is never placed late. Reads still wait.
 - `"raise"`: the call raises `RateLimitError` immediately (`endpoint` = the endpoint name, e.g.
-  `"PlaceOrder"`, `"GetQuotes"`, `"TPSeries"`; the group name is in the message;
+  `"PlaceOrder"`, `"CancelOrder"`, `"GetQuotes"`, `"TPSeries"`; the group name is in the message,
+  e.g. `client-side rate limit for orders (600 per minute)`;
   `http_status=None`, `retry_after` = seconds until a slot frees).
 
 Two client instances do not share a limiter: use one client per account and process.
@@ -634,11 +641,11 @@ logging.getLogger("tradesmart").setLevel(logging.DEBUG)  # per-request lines
 | `backoff_base` | `0.5` | Base of the exponential retry delay, seconds. |
 | `backoff_cap` | `8.0` | Maximum retry delay, seconds (also caps `Retry-After`). |
 | `rate_limit_mode` | `"wait"` | `"wait"` or `"raise"` when a client-side rate limit is reached. |
-| `order_rate_limit_max_wait` | `1.0` | Longest an order waits for the client-side rate limit in `"wait"` mode (`>= 0`); a longer wait raises `RateLimitError` and nothing is sent. |
-| `order_rate_limit_per_second` | `10` | Orders per second the client sends (integer 1 to 30). Most TradeSmart accounts are limited to 10; a higher rate needs an exchange-approved strategy and its algo ID, so a value above 10 requires `algo_id` (else `ConfigurationError`). |
-| `order_rate_limit_per_minute` | `200` | PlaceOrder calls per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart documents 600, but production refused an order once 200 had been received in the current minute, so the default is 200. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
+| `order_rate_limit_max_wait` | `1.0` | Longest an order call (place, modify, cancel, exit) waits for the client-side rate limit in `"wait"` mode (`>= 0`); a longer wait raises `RateLimitError` and nothing is sent. |
+| `order_rate_limit_per_second` | `10` | Order calls (place, modify, cancel, exit) per second the client sends (integer 1 to 30). Most TradeSmart accounts are limited to 10; a higher rate needs an exchange-approved strategy and its algo ID, so a value above 10 requires `algo_id` (else `ConfigurationError`). |
+| `order_rate_limit_per_minute` | `600` | Order calls (place, modify, cancel, exit) per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart allows 600 per user per minute, modifications and cancellations included; lower it if your account is still on a lower limit. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
 | `algo_id` | `None` | Exchange-approved algo ID, sent as `algo_id` on every `PlaceOrder` and `ModifyOrder` (so on every `place_sliced_order` slice); the per-call `algo_id=` of `place_order`, `modify_order` and `place_sliced_order` overrides it. TradeSmart requires it for more than 10 orders per second. A non-blank string or `None`. Not sent on any other endpoint. |
-| `user_agent` | `"tradesmart-python/2.2.0"` | `User-Agent` for REST, script-master and WebSocket requests. The SDK token `tradesmart-python/<version>` is always sent: a value without it is sent as `"<your value> tradesmart-python/<version>"`. Printable ASCII only: control characters (CR, LF, tab, ...) and non-ASCII text are rejected with `ConfigurationError`. |
+| `user_agent` | `"tradesmart-python/2.3.0"` | `User-Agent` for REST, script-master and WebSocket requests. The SDK token `tradesmart-python/<version>` is always sent: a value without it is sent as `"<your value> tradesmart-python/<version>"`. Printable ASCII only: control characters (CR, LF, tab, ...) and non-ASCII text are rejected with `ConfigurationError`. |
 | `log_payloads` | `False` | Log (redacted) request payloads at DEBUG. |
 | `check_token_expiry` | `True` | Raise `AuthenticationError` locally when the held `AccessToken` has passed `expires_at` (TradeSmart's 06:00 IST rule). `False` lets the server decide. |
 | `heartbeat_interval` | `30.0` | Seconds between stream heartbeats; `2×` this is the dead-socket timeout and the "stable connection" time. |
@@ -807,6 +814,7 @@ Every inbound stream message is a `StreamMessage` (exported; `t` is the task typ
 | `build_authorize_url(app_key, *, authorize_url=ClientConfig.authorize_url)` | OAuth URL with `client_id=<app_key>` (URL-quoted) |
 | `compute_checksum(app_key, secret_key, code)` | SHA-256 hex digest of `app_key + secret_key + code` |
 | `round_to_tick(price, tick_size)` | `Decimal` rounded to the nearest tick (half-way up), with the tick's decimal places; `ValueError` if `tick_size <= 0` |
+| `rejection_kind(text)` | `"price_band"` when `text` (an order's `reject_reason`, an `emsg`, any message) holds an observed price-band text (`LPP RANGE`, `BEYOND LPP LIMIT`, `CHECK CIRCUIT LIMIT`, `BEYOND CIRCUIT LIMITS`, ASCII letter case ignored), else `None`; `None` or `""` gives `None`, never raises |
 | `AccessToken.from_response(data, *, issued_at=None)` | `AccessToken` from a `GenAcsTok` body (expiry = next 06:00 IST) |
 | `AccessToken.is_expired(now=None)` | `bool` |
 | `tradesmart.instruments.load(path)` | `list[dict[str, str]]` from a script-master file |

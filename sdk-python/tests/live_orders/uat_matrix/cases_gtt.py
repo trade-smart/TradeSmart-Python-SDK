@@ -483,9 +483,29 @@ def _cancel_fired_order(work: _Work, row: Order) -> None:
     if is_final(status_of(row)) or session.ledger.cancel_sent(order_id):
         return
     try:
-        work.calls.append(calls.cancel(session, order_id, work.ref))
+        cancel = calls.cancel(session, order_id, work.ref)
     except Refusal as exc:
         work.notes["order_cancel_refused"] = exc.reason
+        return
+    work.calls.append(cancel)
+    if cancel.verdict == NOT_SENT:  # refused client-side: its one cancel is the teardown's
+        work.notes.setdefault(CANCEL_NOT_SENT, []).append(order_id)
+
+
+# Orders of ours whose CancelOrder was refused client-side (the SDK's own rate limit, say):
+# nothing sent, never confirmed nor noted stuck; the teardown sends their one cancel (order
+# rate 600 design §5.3).
+CANCEL_NOT_SENT = "order_cancel_not_sent"
+
+
+def cancel_not_sent(order_id: str, owner: str, cancel: Any) -> tuple[str, str]:
+    """The verdict of a case whose fired order's cancel was not sent: ``FAIL`` (the pacing or
+    the call's own check failed), the order left for the teardown, no stuck note."""
+    error = cancel.error or {}
+    words = error.get("emsg") or error.get("message") or cancel.exception or ""
+    return FAIL, (
+        f"the order {order_id} of {owner}: CancelOrder not sent ({words}); left for the teardown"
+    )
 
 
 # -- the GTT that fires at once (UAT only) --------------------------------------------------------
@@ -592,6 +612,8 @@ def _fires_steps(
     work.calls.append(cancel)
     if cancel.check_the_account:
         return CHECK, f"{CHECK_THE_ACCOUNT}: order {order_id}: cancel outcome unknown"
+    if cancel.verdict == NOT_SENT:  # never confirmed nor stuck: the teardown's one cancel
+        return cancel_not_sent(order_id, f"GTT {alert_id}", cancel)
     final = _confirm_final(work, order_id)
     if final is None:
         session.guard.note_stuck(work.case.segment, order_id)
@@ -803,6 +825,14 @@ def alert_mock_cleanup(run: MatrixRun, spec: AlertCleanup) -> CaseResult:
     problems += _clean_alert_orders(work, spec)
     if problems:
         return _cleanup_check(work, problems)
+    not_sent = work.notes.get(CANCEL_NOT_SENT)
+    if not_sent:  # refused client-side: FAIL, the teardown sends their one cancel
+        return _finish(
+            work,
+            FAIL,
+            f"CancelOrder not sent for order(s) {', '.join(not_sent)} of the run's "
+            f"{spec.label}s; left for the teardown",
+        )
     return _finish(
         work,
         PASS,
@@ -834,7 +864,10 @@ def _clean_alert_orders(work: _Work, spec: AlertCleanup) -> list[str]:
     refused = work.notes.get("order_cancel_refused")
     if refused:
         problems.append(f"a cancel was refused: {refused}")
+    not_sent = set(work.notes.get(CANCEL_NOT_SENT, []))
     for order_id in work.order_ids:
+        if order_id in not_sent:
+            continue  # its cancel was not sent: left for the teardown, never waited for
         if _confirm_final(work, order_id) is None:
             problems.append(f"order {order_id} of {spec.one} of the run is not final")
     return problems

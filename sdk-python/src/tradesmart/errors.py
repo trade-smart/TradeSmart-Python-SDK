@@ -136,6 +136,17 @@ class OrderRejectedError(APIError):
     """An order request was rejected."""
 
 
+class PriceBandError(OrderRejectedError):
+    """An order was refused because its price is outside the allowed band.
+
+    Raised instead of ``OrderRejectedError`` when ``PlaceOrder``, ``PlaceMultiOrder``,
+    ``ModifyOrder`` or ``ExitSNOOrder`` is refused (``Not_Ok``) with an observed price-band text
+    in ``emsg`` (the exchange's LPP range or limit, a circuit limit); see
+    ``tradesmart.rejection_kind``. It is an ``OrderRejectedError``, so code that catches that
+    still catches it. Definitive: the order was not accepted; never retried.
+    """
+
+
 class ResponseParseError(TradeSmartError):
     """The response body was not the expected JSON."""
 

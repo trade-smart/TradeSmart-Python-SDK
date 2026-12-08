@@ -105,7 +105,7 @@ pip install "tradesmart @ git+https://github.com/trade-smart/TradeSmart-Python-S
 Check it:
 
 ```bash
-python -c "import tradesmart; print(tradesmart.__version__)"    # 2.2.0
+python -c "import tradesmart; print(tradesmart.__version__)"    # 2.3.0
 ```
 
 ## 3. Log in once a day
@@ -438,7 +438,7 @@ already has a client can use `TradeSmartStream.from_client(client, ...)` instead
 | `RequestValidationError` | The SDK found a mistake in your order before sending it (e.g. `LIMIT` without a price) | Read the message; nothing was sent. |
 | `OrderRejectedError` | TradeSmart or the exchange refused the order; `exc.emsg` says why (margin, price band, market closed, `MKT` not allowed for API orders, ...) | Fix the order; don't just retry. |
 | `OrderStatusUnknownError` | The request **may** have reached TradeSmart, but no clear answer came back (timeout, dropped connection) | **Never resend blindly.** Look for your `tag` in `client.orders()` (see below). Found: the order exists — follow it. Not found: wait a few seconds and look again before deciding. |
-| `RateLimitError` | Too many orders too fast (10 per second by default, `order_rate_limit_per_second`; 200 per minute, `order_rate_limit_per_minute`) | Slow down. An order never waits more than 1 second for the SDK's rate limiter; after that it is not sent at all. |
+| `RateLimitError` | Too many order calls too fast: places, modifies, cancels and exits count together (10 per second by default, `order_rate_limit_per_second`; 600 per minute, `order_rate_limit_per_minute`) | Slow down. An order call (a cancel too) never waits more than 1 second for the SDK's rate limiter; after that it is not sent at all, so sending it again later is safe. |
 | `NetworkError` / `RequestTimeoutError` | The connection could not be made; for orders this is raised only when the request was provably **not** sent | Check the internet connection, then try again. |
 
 Finding an order by its tag after `OrderStatusUnknownError` (`client`, `price` and `tag` as in

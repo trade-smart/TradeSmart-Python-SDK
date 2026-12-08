@@ -487,7 +487,10 @@ def test_market_order_is_refused_by_the_api_order_check(
     )
     if ALGO_CHECK not in message:
         _skip(record, f"UAT refused the MARKET order with another message: {message}")
-    in_reply = outcome.exception == "OrderRejectedError" and outcome.order_id is None
+    # PriceBandError is an OrderRejectedError (sdk-behaviour.md 4.2.2); the outcome keeps the name.
+    in_reply = (
+        outcome.exception in ("OrderRejectedError", "PriceBandError") and outcome.order_id is None
+    )
     in_book = lifecycle.normal_status(outcome.final_status) == "REJECTED" and not outcome.filled
     record["refused_in"] = "place reply" if in_reply else "order book" if in_book else None
     assert in_reply or in_book, (

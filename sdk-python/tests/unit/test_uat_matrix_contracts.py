@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -848,6 +849,85 @@ def test_a_fresh_quote_takes_the_tick_from_the_quote_else_from_the_contract() ->
     assert pricing.fresh_quote(market, stock).tick_size == D("0.10")
     market.quotes[("NSE", "2885")].pop("ti")
     assert pricing.fresh_quote(market, stock).tick_size == stock.tick_size
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [{"token": "26000"}, {"tsym": "Nifty 50"}, {"token": "26000", "tsym": "Nifty 50"}],
+)
+def test_a_fresh_quote_for_another_instrument_refuses(echo: dict[str, str]) -> None:
+    # A reply that names another instrument than the one asked for is never priced from.
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    market.quotes[("NFO", option.token)] = _quote("120", ls="75", lc="0.05", uc="400", **echo)
+    with pytest.raises(safety.Refusal, match="another instrument"):
+        pricing.fresh_quote(market, option)
+
+
+def test_a_fresh_quote_naming_the_contract_itself_is_used() -> None:
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    market.quotes[("NFO", option.token)] = _quote(
+        "120", ls="75", lc="0.05", uc="400", token=option.token, tsym=option.tradingsymbol
+    )
+    assert pricing.fresh_quote(market, option).last_price == D("120")
+
+
+@pytest.mark.parametrize("last", ["25921.20", "1205.01", "12.04"])
+def test_an_option_quote_far_from_its_resolution_price_refuses(last: str) -> None:
+    # UAT, 7 Dec 2026: an option token was answered with its underlying's price (NIFTY 25,921
+    # for a premium near 67, BANKNIFTY 64,265, RELIANCE 1,332 for a premium near 33), echoing
+    # no other instrument. More than 10 times, or less than a tenth of, the price seen at
+    # resolution (120.5) is never priced from.
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    market.quotes[("NFO", option.token)] = _quote(last, ls="75")
+    with pytest.raises(safety.Refusal, match="not this option's price"):
+        pricing.fresh_quote(market, option)
+
+
+@pytest.mark.parametrize("last", ["1205.00", "12.05", "40"])
+def test_an_option_quote_within_ten_times_its_resolution_price_is_used(last: str) -> None:
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    market.quotes[("NFO", option.token)] = _quote(last, ls="75")
+    assert pricing.fresh_quote(market, option).last_price == D(last)
+
+
+def test_a_fresh_quote_echoing_the_symbol_in_another_case_or_spacing_is_used() -> None:
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    market.quotes[("NFO", option.token)] = _quote(
+        "120", ls="75", tsym=f" {option.tradingsymbol.lower()} "
+    )
+    assert pricing.fresh_quote(market, option).last_price == D("120")
+
+
+def test_an_option_quote_with_another_instruments_circuits_refuses() -> None:
+    # UAT, 7 Dec 2026: a RELIANCE option was answered with the stock's price and the stock's
+    # upper circuit (1,472.90 against the option's 57.55). A deep in-the-money premium can sit
+    # within 10 times of its stock, so the circuits are held to the same span.
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    option = replace(option, resolved_lower_circuit=D("0.05"), resolved_upper_circuit=D("100"))
+    market.quotes[("NFO", option.token)] = _quote("200", ls="75", lc="1200", uc="1472.90")
+    with pytest.raises(safety.Refusal, match="not this option's circuit"):
+        pricing.fresh_quote(market, option)
+
+
+def test_an_option_quote_with_circuits_within_the_span_is_used() -> None:
+    market = _market()
+    option = contracts.resolve_contracts(market, TODAY).contracts["nfo-nifty-ce-atm"]
+    option = replace(option, resolved_lower_circuit=D("0.05"), resolved_upper_circuit=D("100"))
+    market.quotes[("NFO", option.token)] = _quote("120", ls="75", lc="0.05", uc="400")
+    assert pricing.fresh_quote(market, option).upper_circuit == D("400")
+
+
+def test_a_future_or_stock_quote_is_not_held_to_the_option_bound() -> None:
+    market = _market()
+    stock = contracts.resolve_contracts(market, TODAY).contracts["nse-b"]
+    market.quotes[("NSE", "2885")] = _quote(str(stock.resolved_last_price * 20))
+    assert pricing.fresh_quote(market, stock).last_price == stock.resolved_last_price * 20
 
 
 @pytest.mark.parametrize("quote", [None, {"lp": "0"}, {"lp": "-1"}, {"ti": "0.05"}])

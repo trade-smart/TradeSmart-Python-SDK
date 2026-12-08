@@ -33,6 +33,7 @@ from tradesmart import (
     OrderStatusUnknownError,
     RequestValidationError,
 )
+from tradesmart._transport.codec import encode_request_body
 from tradesmart.enums import GttAlertType, GttValidity, OrderType, TransactionType, Validity
 from tradesmart.models.base import IST
 from tradesmart.models.market import Quote
@@ -472,30 +473,42 @@ def test_recorder_writes_json_lines_without_secrets(tmp_path: Path) -> None:
     assert "recorded_at" in first
 
 
-def _response(path: str, body: Any, status: int = 200) -> httpx.Response:
-    request = httpx.Request("POST", f"https://example.test/NorenWClientAPIv2/{path}")
-    return httpx.Response(status, json=body, request=request)
+def _response(
+    path: str, body: Any, status: int = 200, request: Mapping[str, Any] | None = None
+) -> httpx.Response:
+    """A response to ``path``; ``request``: the ``jData`` payload the SDK sent (wire names)."""
+    content = None if request is None else encode_request_body(request)
+    sent = httpx.Request("POST", f"https://example.test/NorenWClientAPIv2/{path}", content=content)
+    return httpx.Response(status, json=body, request=sent)
 
 
 def test_response_log_keeps_order_endpoint_bodies_only() -> None:
     log = ResponseLog()
     log.hook(_response("OrderBook", [{"stat": "Ok"}]))
-    log.hook(_response("PlaceOrder", {"stat": "Ok", "norenordno": "1", "uid": "TEST01"}))
-    log.hook(_response("ModifyOrder", {"stat": "Ok", "result": "1"}))
-    assert log.last("PlaceOrder") == {
+    placed = {"stat": "Ok", "norenordno": "1", "uid": "TEST01"}
+    log.hook(_response("PlaceOrder", placed, request={"remarks": "t1"}))
+    log.hook(_response("ModifyOrder", {"stat": "Ok", "result": "1"}, request={"norenordno": "1"}))
+    assert log.last("PlaceOrder", key="t1") == {
         "http_status": 200,
         "body": {"stat": "Ok", "norenordno": "1"},
     }
-    assert log.last("ModifyOrder") == {"http_status": 200, "body": {"stat": "Ok", "result": "1"}}
-    assert log.last("OrderBook") is None
-    assert log.last("CancelOrder") is None
+    assert log.last("ModifyOrder", key="1") == {
+        "http_status": 200,
+        "body": {"stat": "Ok", "result": "1"},
+    }
+    assert log.last("OrderBook", key="1") is None
+    assert log.last("CancelOrder", key="1") is None
 
 
 def test_response_log_handles_a_non_json_body() -> None:
     log = ResponseLog()
-    request = httpx.Request("POST", "https://example.test/x/CancelOrder")
+    sent = encode_request_body({"norenordno": "1"})
+    request = httpx.Request("POST", "https://example.test/x/CancelOrder", content=sent)
     log.hook(httpx.Response(502, text="<html>bad gateway</html>", request=request))
-    assert log.last("CancelOrder") == {"http_status": 502, "text": "<html>bad gateway</html>"}
+    assert log.last("CancelOrder", key="1") == {
+        "http_status": 502,
+        "text": "<html>bad gateway</html>",
+    }
 
 
 def test_response_log_attaches_to_an_httpx_client() -> None:
@@ -508,7 +521,128 @@ def test_response_log_attaches_to_an_httpx_client() -> None:
         log.attach(c)
         c.post("https://example.test/x/PlaceOrder")
     assert seen == ["a"]
-    assert log.last("PlaceOrder") == {"http_status": 200, "body": {"stat": "Ok"}}
+    assert log.last("PlaceOrder", key="t1") is None  # no request body names a tag
+    with httpx.Client(transport=handler) as c:
+        log.attach(c)
+        c.post("https://example.test/x/PlaceOrder", content=encode_request_body({"remarks": "t1"}))
+    assert log.last("PlaceOrder", key="t1") == {"http_status": 200, "body": {"stat": "Ok"}}
+
+
+# -- R-P2-21: a response is attributed only to the call whose request it answered ------------
+
+# Per order endpoint: the request field naming the call on the wire (``jData``) and the
+# live-order driver's argument naming it (``specifications/live-driver.md``).
+_CALL_KEYS = [
+    ("PlaceOrder", "remarks", "tag"),
+    ("ModifyOrder", "norenordno", "order_id"),
+    ("CancelOrder", "norenordno", "order_id"),
+    ("ExitSNOOrder", "norenordno", "order_id"),
+    ("PlaceGTTOrder", "remarks", "tag"),
+    ("ModifyGTTOrder", "al_id", "alert_id"),
+    ("CancelGTTOrder", "al_id", "alert_id"),
+    ("PlaceOCOOrder", "remarks", "tag"),
+    ("ModifyOCOOrder", "al_id", "alert_id"),
+    ("CancelOCOOrder", "al_id", "alert_id"),
+]
+
+
+def test_every_order_endpoint_has_a_call_key() -> None:
+    assert {name for name, _, _ in _CALL_KEYS} == set(safety.ORDER_ENDPOINTS)
+
+
+@pytest.mark.parametrize(("endpoint", "field", "_arg"), _CALL_KEYS)
+def test_a_call_without_an_answer_never_borrows_a_concurrent_calls_response(
+    endpoint: str, field: str, _arg: str
+) -> None:
+    """Two calls on one endpoint at once: call A (key ``A1``) gets no answer of its own (its
+    connect timed out), call B (``B2``) is answered. A gets nothing; B gets its own body."""
+    log = ResponseLog()
+    mark_a = log.mark()
+    mark_b = log.mark()
+    log.hook(_response(endpoint, {"stat": "Ok", "result": "B2"}, request={field: "B2"}))
+    assert log.last(endpoint, key="A1", since=mark_a) is None
+    assert log.last(endpoint, key="B2", since=mark_b) == {
+        "http_status": 200,
+        "body": {"stat": "Ok", "result": "B2"},
+    }
+
+
+@pytest.mark.parametrize(("endpoint", "_field", "arg"), _CALL_KEYS)
+def test_a_driver_call_without_an_answer_never_borrows_a_concurrent_calls_body(
+    endpoint: str, _field: str, arg: str
+) -> None:
+    log = ResponseLog()
+    mark = log.mark()
+    request = {"method": "m", "args": {arg: "B2"}}
+    log.record(endpoint, 200, {"stat": "Ok", "result": "B2"}, request=request)
+    assert log.last(endpoint, key="A1", since=mark) is None
+    seen = log.last(endpoint, key="B2", since=mark)
+    assert seen is not None and seen["body"] == {"stat": "Ok", "result": "B2"}
+
+
+def test_the_newest_response_of_the_same_call_wins_and_blanks_never_match() -> None:
+    log = ResponseLog()
+    log.hook(_response("CancelOrder", {"stat": "Ok", "result": "old"}, request={"norenordno": "1"}))
+    log.hook(_response("CancelOrder", {"stat": "Ok", "result": "x"}, request={"norenordno": "2"}))
+    log.hook(_response("CancelOrder", {"stat": "Ok", "result": "new"}, request={"norenordno": "1"}))
+    log.hook(_response("CancelOrder", {"stat": "Ok"}, request={"norenordno": " "}))
+    log.record("CancelOrder", 200, {"stat": "Ok"})  # a driver body without its request
+    seen = log.last("CancelOrder", key=" 1 ")
+    assert seen is not None and seen["body"] == {"stat": "Ok", "result": "new"}
+    assert log.last("CancelOrder", key="") is None
+    assert log.last("CancelOrder", key=None) is None
+
+
+def test_a_request_body_that_is_not_jdata_never_matches() -> None:
+    log = ResponseLog()
+    request = httpx.Request("POST", "https://example.test/x/CancelOrder", content=b"jData=[1")
+    log.hook(httpx.Response(200, json={"stat": "Ok"}, request=request))
+    other = httpx.Request("POST", "https://example.test/x/CancelOrder", content=b"\xff\xfe")
+    log.hook(httpx.Response(200, json={"stat": "Ok"}, request=other))
+    listed = httpx.Request("POST", "https://example.test/x/CancelOrder", content=b"jData=[1]")
+    log.hook(httpx.Response(200, json={"stat": "Ok"}, request=listed))
+    assert log.last("CancelOrder", key="1") is None
+
+
+def test_a_cancel_without_an_answer_never_carries_another_orders_cancel_body() -> None:
+    """Seen live (R-P2-21): one order's CancelOrder carried another order's cancel body."""
+    log = ResponseLog()
+    other = {"stat": "Ok", "result": "2002"}
+    client = FakeClient(
+        [[_order("1001", "REJECTED")]],
+        cancel=NetworkError("connect timed out"),
+        on_cancel=lambda: log.hook(_ok("CancelOrder", other, request={"norenordno": "2002"})),
+    )
+    record: dict[str, Any] = {}
+    safety.cancel_rejected_once(client, "1001", record, log)  # type: ignore[arg-type]
+    assert "response" not in record["cancel"]
+
+
+def test_a_cancel_carries_its_own_body_beside_a_concurrent_one() -> None:
+    log = ResponseLog()
+    own = {"stat": "Ok", "result": "1001"}
+
+    def answer() -> None:
+        log.hook(_ok("CancelOrder", own, request={"norenordno": "1001"}))
+        log.hook(_ok("CancelOrder", {"stat": "Ok"}, request={"norenordno": "2002"}))
+
+    client = FakeClient([[_order("1001", "REJECTED")]], on_cancel=answer)
+    record: dict[str, Any] = {}
+    safety.cancel_rejected_once(client, "1001", record, log)  # type: ignore[arg-type]
+    assert record["cancel"]["response"]["body"] == own
+
+
+def test_the_matrix_response_is_the_calls_own_or_none() -> None:
+    from tests.live_orders.uat_matrix import calls
+
+    session = SimpleNamespace(responses=ResponseLog())
+    mark = session.responses.mark()
+    body = {"stat": "OI deleted", "al_id": "B2"}
+    session.responses.hook(_response("CancelOCOOrder", body, request={"al_id": "B2"}))
+    assert calls._response(session, "CancelOCOOrder", mark, "A1") == {}  # type: ignore[arg-type]
+    assert calls._response(session, "CancelOCOOrder", mark, "B2") == {  # type: ignore[arg-type]
+        "response": {"http_status": 200, "body": body}
+    }
 
 
 # -- the order lifecycle ----------------------------------------------------------------
@@ -535,6 +669,7 @@ class FakeClient:
         modify: Any = "1001",
         trades: list[Trade] | Exception | None = None,
         on_place: Any = None,
+        on_cancel: Any = None,
         positions: list[Any] | None = None,
     ) -> None:
         self.books = books
@@ -544,6 +679,7 @@ class FakeClient:
         self.modify_result = modify
         self.trade_book = trades if trades is not None else []
         self.on_place = on_place
+        self.on_cancel = on_cancel
         # positions(): each call pops the next list (the last one repeats); default: no rows
         self.position_books: list[Any] = positions if positions is not None else [[]]
         self.calls: list[tuple[str, Any]] = []
@@ -581,6 +717,8 @@ class FakeClient:
 
     def cancel_order(self, order_id: str) -> str:
         self.calls.append(("cancel_order", order_id))
+        if self.on_cancel is not None:
+            self.on_cancel()
         if self.cancel_error is not None:
             raise self.cancel_error
         return order_id
@@ -910,8 +1048,10 @@ def test_base_exception_does_not_cancel_a_final_order(capsys: pytest.CaptureFixt
     assert client.count("cancel_order") == 0
 
 
-def _ok(path: str, body: dict[str, Any]) -> httpx.Response:
-    return _response(path, body)
+def _ok(
+    path: str, body: dict[str, Any], request: Mapping[str, Any] | None = None
+) -> httpx.Response:
+    return _response(path, body, request=request)
 
 
 def test_place_response_recorded_before_this_call_is_never_attributed() -> None:
@@ -926,7 +1066,10 @@ def test_place_response_of_this_call_is_attributed() -> None:
     log = ResponseLog()
     log.hook(_ok("PlaceOrder", {"stat": "Ok", "norenordno": "STALE"}))
     body = {"stat": "Not_Ok", "emsg": "RMS: no funds"}
-    client = FakeClient([[]], place=_rejected(), on_place=lambda: log.hook(_ok("PlaceOrder", body)))
+    sent = {"remarks": "sdklive-mcx-abc123"}
+    client = FakeClient(
+        [[]], place=_rejected(), on_place=lambda: log.hook(_ok("PlaceOrder", body, request=sent))
+    )
     _, record = _run(client, responses=log)
     assert record["place"]["response"]["body"] == body
 
@@ -943,11 +1086,11 @@ def test_cancel_response_before_the_cancel_is_never_attributed() -> None:
 
 def test_response_log_since_ignores_earlier_entries() -> None:
     log = ResponseLog()
-    log.hook(_ok("ModifyOrder", {"stat": "Ok", "result": "OLD"}))
+    log.hook(_ok("ModifyOrder", {"stat": "Ok", "result": "OLD"}, request={"norenordno": "1"}))
     mark = log.mark()
-    assert log.last("ModifyOrder", since=mark) is None
-    log.hook(_ok("ModifyOrder", {"stat": "Ok", "result": "NEW"}))
-    assert log.last("ModifyOrder", since=mark) == {
+    assert log.last("ModifyOrder", key="1", since=mark) is None
+    log.hook(_ok("ModifyOrder", {"stat": "Ok", "result": "NEW"}, request={"norenordno": "1"}))
+    assert log.last("ModifyOrder", key="1", since=mark) == {
         "http_status": 200,
         "body": {"stat": "Ok", "result": "NEW"},
     }
@@ -2198,13 +2341,15 @@ def test_response_log_keeps_gtt_write_bodies() -> None:
         ("ModifyGTTOrder", "Oi replaced"),
         ("CancelGTTOrder", "OI deleted"),
     ):
-        log.hook(_response(name, {"stat": word, "al_id": "26111200000010", "uid": "TEST01"}))
-        assert log.last(name) == {
+        body = {"stat": word, "al_id": "26111200000010", "uid": "TEST01"}
+        field = "remarks" if name == "PlaceGTTOrder" else "al_id"
+        log.hook(_response(name, body, request={field: "26111200000010"}))
+        assert log.last(name, key="26111200000010") == {
             "http_status": 200,
             "body": {"stat": word, "al_id": "26111200000010"},
         }
     log.hook(_response("GetPendingGTTOrder", [{"stat": "Ok"}]))
-    assert log.last("GetPendingGTTOrder") is None
+    assert log.last("GetPendingGTTOrder", key="26111200000010") is None
 
 
 @pytest.mark.parametrize("method", [".place_gtt(", ".modify_gtt(", ".cancel_gtt("])
@@ -2262,9 +2407,11 @@ def test_run_order_reserves_the_test_budget_only_when_sending() -> None:
 
 def test_response_log_keeps_exit_sno_order_bodies() -> None:
     log = ResponseLog()
-    log.hook(_response("ExitSNOOrder", {"stat": "Ok", "uid": "TEST01"}))
+    log.hook(
+        _response("ExitSNOOrder", {"stat": "Ok", "uid": "TEST01"}, request={"norenordno": "7"})
+    )
     assert "ExitSNOOrder" in safety.ORDER_ENDPOINTS
-    assert log.last("ExitSNOOrder") == {"http_status": 200, "body": {"stat": "Ok"}}
+    assert log.last("ExitSNOOrder", key="7") == {"http_status": 200, "body": {"stat": "Ok"}}
 
 
 # -- guards: the UAT matrix package ---------------------------------------------------------

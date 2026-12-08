@@ -17,7 +17,7 @@
         "max_keepalive_connections": 5,
         "max_retries": 2,
         "order_rate_limit_max_wait": 1.0,
-        "order_rate_limit_per_minute": 200,
+        "order_rate_limit_per_minute": 600,
         "order_rate_limit_per_second": 10,
         "rate_limit_mode": "wait",
         "read_timeout": 10.0,
@@ -229,6 +229,20 @@
         }
       },
       "name": "order_rate_limit_per_minute_600_is_allowed"
+    },
+    {
+      "expected": {
+        "order_rate_limit_per_minute": 200
+      },
+      "input": {
+        "fields": [
+          "order_rate_limit_per_minute"
+        ],
+        "overrides": {
+          "order_rate_limit_per_minute": 200
+        }
+      },
+      "name": "order_rate_limit_per_minute_200_is_allowed"
     },
     {
       "expected": {

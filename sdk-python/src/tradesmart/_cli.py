@@ -14,9 +14,11 @@ Exit codes: 0 success, 1 login failed, 2 usage or configuration error.
 from __future__ import annotations
 
 import argparse
+import errno
 import getpass
 import ipaddress
 import os
+import re
 import socketserver
 import sys
 import threading
@@ -24,6 +26,7 @@ import time
 import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, cast
@@ -31,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 
 from tradesmart import _key_store, _token_store
 from tradesmart._links import signup_url
+from tradesmart._text import VALUE_LIMIT, clean_server_text
 from tradesmart.client import TradeSmart
 from tradesmart.errors import TradeSmartError
 from tradesmart.models.base import IST
@@ -52,6 +56,49 @@ class _UsageError(Exception):
     """A missing or invalid setting: exit code 2."""
 
 
+# A ``Host`` header: a name, an IPv4 address or a bracketed IPv6 address, then an optional port.
+_HOST_HEADER = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?")
+_LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "[::1]"})
+# The lines printed (once per server) for each kind of refused request: never the Host or the code.
+_REFUSED_HOST = (
+    "Refused a callback request with an unexpected Host header; the redirect URL must use "
+    "127.0.0.1 or localhost."
+)
+_REFUSED_NOT_A_PAGE_LOAD = (
+    "Refused a callback request that the browser did not make as a page load (an image, script "
+    "or fetch of a web page); the code must arrive through the browser's address bar."
+)
+_ADDRESS_IN_USE_WINDOWS = 10048  # WSAEADDRINUSE
+
+
+def _host_allowed(header: str | None, listen_host: str) -> bool:
+    """Whether ``Host`` names this computer's loopback or the listen address (any port).
+
+    Anything else is a page reached under another name (DNS rebinding), never the login
+    redirect. In a container the published port may differ and the listen address is
+    ``0.0.0.0`` while the browser opens ``127.0.0.1``.
+    """
+    match = _HOST_HEADER.fullmatch(header or "")
+    if match is None:
+        return False
+    name = match.group(1).lower()
+    return name in _LOOPBACK_NAMES or name == listen_host.lower()
+
+
+def _not_a_navigation(headers: Message) -> bool:
+    """Whether the browser marked the request as other than a top-level page load.
+
+    An image, script or ``fetch`` of some web page (``Sec-Fetch-Mode`` not ``navigate``, or
+    ``Sec-Fetch-Dest`` not ``document``) must not use up the single code. Without these headers
+    (an older browser, a pasted URL opened by a tool) the request is accepted.
+    """
+    mode = headers.get("Sec-Fetch-Mode")
+    dest = headers.get("Sec-Fetch-Dest")
+    return (mode is not None and mode.strip().lower() != "navigate") or (
+        dest is not None and dest.strip().lower() != "document"
+    )
+
+
 class _CallbackServer(socketserver.ThreadingMixIn, HTTPServer):
     """One-shot loopback HTTP server remembering the ``code`` of the OAuth redirect.
 
@@ -67,7 +114,17 @@ class _CallbackServer(socketserver.ThreadingMixIn, HTTPServer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.code_lock = threading.Lock()
         self._claimed = False
+        self._told: set[str] = set()
+        self.listen_host: str = str(args[0][0])
         super().__init__(*args, **kwargs)
+
+    def tell_once(self, line: str) -> None:
+        """Print ``line`` to stderr the first time only (else the user sees the wait run out)."""
+        with self.code_lock:
+            if line in self._told:
+                return
+            self._told.add(line)
+        _err(line)
 
     def claim_code(self) -> bool:
         """Win the single use of the callback; ``False`` when a code was already received."""
@@ -94,13 +151,22 @@ class _CallbackHandler(BaseHTTPRequestHandler):
     timeout = 10  # a connection that sends nothing cannot block the login
 
     def do_GET(self) -> None:  # noqa: N802 - name required by BaseHTTPRequestHandler
+        server = cast(_CallbackServer, self.server)
+        # Both checks run before anything can claim the single code; neither header is echoed.
+        if not _host_allowed(self.headers.get("Host"), server.listen_host):
+            self._reply(400, "Bad request.")
+            server.tell_once(_REFUSED_HOST)
+            return
+        if _not_a_navigation(self.headers):
+            self._reply(400, "Bad request.")
+            server.tell_once(_REFUSED_NOT_A_PAGE_LOAD)
+            return
         url = urlparse(self.path)
         if url.path.rstrip("/") != _CALLBACK_PATH:
             self._reply(404, "Not found.")
             return
         codes = parse_qs(url.query).get("code")
         if codes and codes[0].strip():
-            server = cast(_CallbackServer, self.server)
             if server.claim_code():
                 try:
                     self._reply(
@@ -196,12 +262,25 @@ def _receive_code(url: str, port: int, use_browser: bool, listen_host: str = _HO
             "still refuses a token issued to another account."
         )
     server: _CallbackServer | None = None
+    busy = False
     try:
         server = _CallbackServer((listen_host, port), _CallbackHandler)
     except OSError as exc:
-        _err(f"Cannot listen on {listen_host}:{port} ({_reason(exc)}); paste the code instead.")
+        busy = exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == (
+            _ADDRESS_IN_USE_WINDOWS
+        )
+        if busy:
+            # The redirect would reach that program (with the code): no browser is opened for it.
+            _err(
+                f"Cannot use port {port}: another program is listening on {listen_host}:{port}, "
+                "so the redirect after the login would reach it. The browser is not opened. "
+                f"Stop that program and run `{_PROG} login` again, or open the URL below, log in "
+                "and paste the code from the address bar."
+            )
+        else:
+            _err(f"Cannot listen on {listen_host}:{port} ({_reason(exc)}); paste the code instead.")
     try:
-        if webbrowser.open(url):
+        if not busy and webbrowser.open(url):
             _say("Your browser shows the TradeSmart login page; log in there.")
         elif server is not None:
             _say(
@@ -465,14 +544,16 @@ def _login(args: argparse.Namespace) -> int:
         try:
             token = client.generate_session(code)  # never retried: the code is single-use
         except TradeSmartError as exc:  # SDK messages never contain secrets
-            _err(f"Login failed: {exc}")
+            # SDK messages never contain secrets; the server's text in them is shown cleaned.
+            _err(f"Login failed: {clean_server_text(str(exc))}")
             _saved_keys_hint(keys, client_id, keys_path, forget)
             return EXIT_FAILED
     # TradeSmart defines no OAuth ``state``: any local process or page can deliver a code to
     # the callback, so only keep a token issued to the account the user asked for.
     for account in (token.user_id, token.account_id):
         if account and account.casefold() != client_id.casefold():
-            _err(f"This login belongs to account {account}, not {client_id} - nothing was saved.")
+            shown = clean_server_text(account, VALUE_LIMIT)
+            _err(f"This login belongs to account {shown}, not {client_id} - nothing was saved.")
             return EXIT_FAILED
     client_id = token.user_id or token.account_id or client_id  # the server's spelling
     try:
@@ -485,7 +566,10 @@ def _login(args: argparse.Namespace) -> int:
         )
         return EXIT_FAILED
     expires = token.expires_at.astimezone(IST)
-    _say(f"Logged in as {token.uname or client_id} ({token.user_id or client_id}).")
+    # Server text (``uname``, ``uid``) reaches the terminal without ESC or another control.
+    name = clean_server_text(token.uname or client_id, VALUE_LIMIT)
+    account_id = clean_server_text(token.user_id or client_id, VALUE_LIMIT)
+    _say(f"Logged in as {name} ({account_id}).")
     _say(
         f"The token is valid until {expires:%Y-%m-%d %H:%M} IST "
         "(TradeSmart tokens expire daily at 06:00 IST)."

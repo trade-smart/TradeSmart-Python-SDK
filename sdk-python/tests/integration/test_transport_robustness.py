@@ -14,6 +14,7 @@ from tradesmart import (
     AsyncTradeSmart,
     ClientConfig,
     NetworkError,
+    OrderRejectedError,
     OrderStatusUnknownError,
     RateLimitError,
     ResponseParseError,
@@ -423,6 +424,65 @@ async def test_async_read_redirect_is_a_parse_error_and_never_followed(
         await client.profile()
     assert info.value.http_status == status
     assert counter.seen == ["v2api.tradesmartonline.in/NorenWClientAPIv2/UserDetails"]
+
+
+_LONG_EMSG = "bad\u202eorder" + "x" * 3000
+
+
+def _not_ok(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"stat": "Not_Ok", "emsg": _LONG_EMSG})
+
+
+def _assert_cleaned_and_cut(exc: Any) -> None:
+    prefix = "PlaceOrder failed: "
+    assert str(exc).startswith(prefix + "bad order")
+    message = str(exc)[len(prefix) :]
+    assert len(message) == 2001
+    assert message.endswith("…")
+    assert exc.emsg == _LONG_EMSG
+
+
+def test_failure_message_cleans_and_cuts_emsg() -> None:
+    client = _sync(_not_ok)
+    with pytest.raises(TradeSmartError) as info:
+        client.place_order(**PLACE_KW)
+    _assert_cleaned_and_cut(info.value)
+
+
+async def test_async_failure_message_cleans_and_cuts_emsg() -> None:
+    client = _async(_not_ok)
+    with pytest.raises(TradeSmartError) as info:
+        await client.place_order(**PLACE_KW)
+    _assert_cleaned_and_cut(info.value)
+
+
+_SECRET_EMSG = "x" * 1990 + " code=SECRETVALUE Bearer TOKENVALUE"
+
+
+def _secret_not_ok(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"stat": "Not_Ok", "emsg": _SECRET_EMSG})
+
+
+def _assert_secrets_masked_before_the_cut(exc: Any) -> None:
+    assert isinstance(exc, OrderRejectedError)
+    assert "SECRETVALUE" not in str(exc)
+    assert "TOKENVALUE" not in str(exc)
+    assert "code=***" in str(exc)
+    assert exc.emsg == _SECRET_EMSG
+
+
+def test_failure_message_masks_a_secret_in_emsg_before_the_cut() -> None:
+    client = _sync(_secret_not_ok)
+    with pytest.raises(OrderRejectedError) as info:
+        client.place_order(**PLACE_KW)
+    _assert_secrets_masked_before_the_cut(info.value)
+
+
+async def test_async_failure_message_masks_a_secret_in_emsg_before_the_cut() -> None:
+    client = _async(_secret_not_ok)
+    with pytest.raises(OrderRejectedError) as info:
+        await client.place_order(**PLACE_KW)
+    _assert_secrets_masked_before_the_cut(info.value)
 
 
 def test_sdk_built_http_clients_do_not_follow_redirects() -> None:

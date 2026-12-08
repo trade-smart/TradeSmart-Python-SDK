@@ -345,8 +345,8 @@ class FakeMetafunc:
     ("value", "names"),
     [
         ("python,javascript", ["python", "javascript"]),
-        ("all", ["python", "javascript", "java"]),
-        (" ALL ", ["python", "javascript", "java"]),
+        ("all", ["python", "javascript", "java", "dotnet", "go"]),
+        (" ALL ", ["python", "javascript", "java", "dotnet", "go"]),
         ("javascript,python", ["javascript", "python"]),
     ],
 )

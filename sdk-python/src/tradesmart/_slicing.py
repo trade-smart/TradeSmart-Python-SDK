@@ -254,7 +254,7 @@ def check_order_room(wait: float, config: ClientConfig) -> None:
         return
     if config.rate_limit_mode == "raise" or wait > config.order_rate_limit_max_wait:
         raise RateLimitError(
-            "client-side rate limit for place_order"
+            "client-side rate limit for orders"
             + describe_window((config.order_rate_limit_per_minute, 60.0)),
             endpoint="PlaceOrder",
             http_status=None,

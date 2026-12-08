@@ -18,12 +18,15 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TypeVar
+from typing import IO, TypeVar
 
 import httpx
 
 from tradesmart._logging import get_logger
+from tradesmart._transport import limits
 from tradesmart._transport.codec import redact_body
+from tradesmart._transport.limits import BodyLimitError, aread_body, read_body
+from tradesmart._transport.sync_http import response_text
 from tradesmart.config import ClientConfig, header_user_agent
 from tradesmart.enums import Exchange
 from tradesmart.errors import (
@@ -149,7 +152,7 @@ def _request_headers(
     return {"If-Modified-Since": format_datetime(modified, usegmt=True)}
 
 
-def _status_error(response: httpx.Response) -> APIError:
+def _status_error(response: httpx.Response, body: bytes) -> APIError:
     status = response.status_code
     cls: type[APIError]
     if status in (401, 403):
@@ -166,14 +169,18 @@ def _status_error(response: httpx.Response) -> APIError:
         f"{_ENDPOINT}: HTTP {status}",
         endpoint=_ENDPOINT,
         http_status=status,
-        raw=redact_body(response.text)[:500],
+        raw=redact_body(response_text(response, body))[:500],
     )
+
+
+def _timed_out() -> RequestTimeoutError:
+    return RequestTimeoutError(f"{_ENDPOINT}: request timed out")
 
 
 def _transport_error(exc: httpx.RequestError) -> TradeSmartError:
     """Map any httpx request failure (incl. decoding errors, redirect loops); no secrets."""
     if isinstance(exc, httpx.TimeoutException):
-        return RequestTimeoutError(f"{_ENDPOINT}: request timed out")
+        return _timed_out()
     return NetworkError(f"{_ENDPOINT}: network error ({type(exc).__name__})")
 
 
@@ -181,8 +188,39 @@ def _parse_error(message: str) -> ResponseParseError:
     return ResponseParseError(message, endpoint=_ENDPOINT, http_status=200, body="")
 
 
+def _download_too_large() -> ResponseParseError:
+    return _parse_error(
+        f"script master download is too large (over {limits.MAX_SCRIPT_MASTER_BYTES} bytes)"
+    )
+
+
+def _unpack_error() -> ResponseParseError:
+    return _parse_error(
+        f"script master zip member is too large to unpack (over {limits.MAX_UNPACKED_BYTES} bytes)"
+    )
+
+
+_UNPACK_CHUNK = 1024 * 1024
+
+
+def _read_capped(member: IO[bytes]) -> bytes:
+    """All of ``member`` in 1 MiB reads; ``ResponseParseError`` past ``MAX_UNPACKED_BYTES``,
+    whatever size the zip declared."""
+    parts: list[bytes] = []
+    total = 0
+    while chunk := member.read(_UNPACK_CHUNK):
+        total += len(chunk)
+        if total > limits.MAX_UNPACKED_BYTES:
+            raise _unpack_error()
+        parts.append(chunk)
+    return b"".join(parts)
+
+
 def _extract_text_member(content: bytes, exchange: str) -> bytes:
-    """Return the bytes of the ``.txt`` member of the zip (member paths are never used)."""
+    """Return the bytes of the ``.txt`` member of the zip (member paths are never used).
+
+    A member declaring more than ``MAX_UNPACKED_BYTES`` is refused before it is inflated.
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as zf:
             candidates = []
@@ -197,8 +235,11 @@ def _extract_text_member(content: bytes, exchange: str) -> bytes:
             chosen = next(
                 (c for c in candidates if c[0].upper().startswith(exchange.upper())),
                 candidates[0],
-            )
-            return zf.read(chosen[1])
+            )[1]
+            if chosen.file_size > limits.MAX_UNPACKED_BYTES:
+                raise _unpack_error()
+            with zf.open(chosen) as member:
+                return _read_capped(member)
     except zipfile.BadZipFile as exc:
         raise _parse_error("script master response is not a valid zip file") from exc
 
@@ -320,6 +361,17 @@ class _InstrumentsBase:
     def _headers(self, extra: dict[str, str]) -> dict[str, str]:
         return {"User-Agent": header_user_agent(self._config), **extra}
 
+    def _request(
+        self,
+        http: httpx.Client | httpx.AsyncClient,
+        exchange: Exchange | str,
+        extra: dict[str, str],
+    ) -> httpx.Request:
+        """The GET of the script master for ``exchange`` with ``extra`` headers."""
+        return http.build_request(
+            "GET", self._url(exchange), headers=self._headers(extra), timeout=self._timeout
+        )
+
     def _plan(self, target: Path, force: bool, now: datetime) -> dict[str, str] | None:
         return _request_headers(target, force=force, config=self._config, now=now)
 
@@ -343,26 +395,28 @@ class _InstrumentsBase:
     def _finish(
         cls,
         response: httpx.Response,
+        body: bytes,
         exchange: Exchange | str,
         target: Path,
         *,
         conditional: bool,
         now: datetime,
     ) -> Path:
-        """The downloaded (or still current) file; ``_CachedFileGone`` after a 304 for a
-        file that was deleted while the request was in flight."""
+        """The downloaded (or still current) file from ``response`` and its read ``body``;
+        ``_CachedFileGone`` after a 304 for a file that was deleted while the request was in
+        flight."""
         if conditional and response.status_code == 304:
             if not target.is_file():
                 raise _CachedFileGone
             _mark_checked(target, now)  # not modified: the file is left untouched
             return target
         if response.status_code >= 500:
-            error = _status_error(response)
+            error = _status_error(response, body)
             if cls._cached_after_failure(target, conditional=conditional, error=error, now=now):
                 return target
             raise error
         if response.status_code >= 400:
-            raise _status_error(response)
+            raise _status_error(response, body)
         if response.status_code != 200:
             status = response.status_code
             if 300 <= status < 400:
@@ -373,7 +427,7 @@ class _InstrumentsBase:
             else:
                 message = f"script master download returned HTTP {status}, not a zip file"
             raise ResponseParseError(message, endpoint=_ENDPOINT, http_status=status, body="")
-        path = _write_atomic(target, _extract_text_member(response.content, _code(exchange)))
+        path = _write_atomic(target, _extract_text_member(body, _code(exchange)))
         _apply_last_modified(path, response.headers.get("Last-Modified"))
         _mark_checked(path, now)
         return path
@@ -417,20 +471,35 @@ class Instruments(_InstrumentsBase):
     def _fetch(
         self, exchange: Exchange | str, target: Path, extra: dict[str, str], now: datetime
     ) -> Path:
-        """One GET with ``extra`` headers (conditional when not empty)."""
+        """One GET with ``extra`` headers (conditional when not empty); the body is read within
+        ``MAX_SCRIPT_MASTER_BYTES`` and ``SCRIPT_MASTER_DEADLINE``."""
+        request = self._request(self._http, exchange, extra)
+        deadline = time.monotonic() + limits.SCRIPT_MASTER_DEADLINE
+        cause: httpx.RequestError | None = None
         try:
-            response = self._http.get(
-                self._url(exchange),
-                headers=self._headers(extra),
-                timeout=self._timeout,
-                follow_redirects=False,  # never followed, also on injected clients
-            )
+            # never followed, also on injected clients
+            response = self._http.send(request, stream=True, follow_redirects=False)
+            try:
+                body = read_body(
+                    response.iter_bytes(),
+                    max_bytes=limits.MAX_SCRIPT_MASTER_BYTES,
+                    deadline=deadline,
+                    clock=time.monotonic,
+                )
+            finally:
+                response.close()
         except httpx.RequestError as exc:  # TransportError, DecodingError, TooManyRedirects
             error = _transport_error(exc)
-            if self._cached_after_failure(target, conditional=bool(extra), error=error, now=now):
-                return target
-            raise error from exc
-        return self._finish(response, exchange, target, conditional=bool(extra), now=now)
+            cause = exc
+        except BodyLimitError as exc:
+            if exc.kind == "ResponseTooLarge":
+                raise _download_too_large() from None
+            error = _timed_out()
+        else:
+            return self._finish(response, body, exchange, target, conditional=bool(extra), now=now)
+        if self._cached_after_failure(target, conditional=bool(extra), error=error, now=now):
+            return target
+        raise error from cause
 
 
 class AsyncInstruments(_InstrumentsBase):
@@ -490,30 +559,41 @@ class AsyncInstruments(_InstrumentsBase):
     async def _fetch(
         self, exchange: Exchange | str, target: Path, extra: dict[str, str], now: datetime
     ) -> Path:
-        """One GET with ``extra`` headers (conditional when not empty)."""
+        """One GET with ``extra`` headers (conditional when not empty); the body is read within
+        ``MAX_SCRIPT_MASTER_BYTES`` and ``SCRIPT_MASTER_DEADLINE``."""
+        request = self._request(self._http, exchange, extra)
+        deadline = time.monotonic() + limits.SCRIPT_MASTER_DEADLINE
+        cause: httpx.RequestError | None = None
         try:
-            response = await self._http.get(
-                self._url(exchange),
-                headers=self._headers(extra),
-                timeout=self._timeout,
-                follow_redirects=False,  # never followed, also on injected clients
-            )
+            # never followed, also on injected clients
+            response = await self._http.send(request, stream=True, follow_redirects=False)
+            try:
+                body = await aread_body(
+                    response.aiter_bytes(),
+                    max_bytes=limits.MAX_SCRIPT_MASTER_BYTES,
+                    deadline=deadline,
+                    clock=time.monotonic,
+                )
+            finally:
+                await response.aclose()
         except httpx.RequestError as exc:  # TransportError, DecodingError, TooManyRedirects
             error = _transport_error(exc)
-            cached = await asyncio.to_thread(
+            cause = exc
+        except BodyLimitError as exc:
+            if exc.kind == "ResponseTooLarge":
+                raise _download_too_large() from None
+            error = _timed_out()
+        else:
+            return await asyncio.to_thread(
                 functools.partial(
-                    self._cached_after_failure,
-                    target,
-                    conditional=bool(extra),
-                    error=error,
-                    now=now,
+                    self._finish, response, body, exchange, target, conditional=bool(extra), now=now
                 )
             )
-            if cached:
-                return target
-            raise error from exc
-        return await asyncio.to_thread(
+        cached = await asyncio.to_thread(
             functools.partial(
-                self._finish, response, exchange, target, conditional=bool(extra), now=now
+                self._cached_after_failure, target, conditional=bool(extra), error=error, now=now
             )
         )
+        if cached:
+            return target
+        raise error from cause

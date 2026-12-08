@@ -24,14 +24,21 @@ from tradesmart._slicing import SlicedOrderResult
 # The one-letter code of each SDK in order tags and run ids (``sdkuat-<run>-<sdk><key>-<n>``);
 # one lower-case letter each, never reused. Knowing a code does not register an SDK
 # (``sdk_select.REGISTRY`` does).
-SDK_CODES: dict[str, str] = {"python": "p", "javascript": "j", "java": "v"}
+SDK_CODES: dict[str, str] = {
+    "python": "p",
+    "javascript": "j",
+    "java": "v",
+    "dotnet": "n",
+    "go": "g",
+}
 
 
 class SdkUnderTest(Protocol):
     """One SDK as the matrix sees it: identity plus the eleven state-changing calls."""
 
-    name: str  # ``python``, ``javascript``, ``java`` (the registry key)
-    code: str  # one letter in order tags: ``p`` Python, ``j`` JavaScript, ``v`` Java
+    name: str  # ``python``, ``javascript``, ``java``, ``dotnet``, ``go`` (the registry key)
+    # one letter in order tags: ``p`` Python, ``j`` JavaScript, ``v`` Java, ``n`` .NET, ``g`` Go
+    code: str
     version: str
     client_id: str
 

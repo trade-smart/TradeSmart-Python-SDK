@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tradesmart._rejections import rejection_kind
 from tradesmart._slicing import SlicedOrderResult
 from tradesmart._ticks import round_to_tick
 from tradesmart._version import __version__
@@ -28,6 +29,7 @@ from tradesmart.errors import (
     NotFoundError,
     OrderRejectedError,
     OrderStatusUnknownError,
+    PriceBandError,
     RateLimitError,
     RequestTimeoutError,
     RequestValidationError,
@@ -97,6 +99,7 @@ __all__ = [
     "OrderUpdate",
     "PositionAck",
     "PositionUpdate",
+    "PriceBandError",
     "OrderType",
     "Product",
     "RateLimitError",
@@ -122,5 +125,6 @@ __all__ = [
     "__version__",
     "build_authorize_url",
     "compute_checksum",
+    "rejection_kind",
     "round_to_tick",
 ]

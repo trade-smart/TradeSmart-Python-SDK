@@ -37,7 +37,7 @@ from datetime import time as dtime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -1006,12 +1006,24 @@ class ResponseLog:
         """Position to pass as ``since``: only responses recorded after it are attributed."""
         return len(self._responses)
 
-    def last(self, endpoint: str, since: int = 0) -> dict[str, Any] | None:
+    def last(self, endpoint: str, *, key: str | None, since: int = 0) -> dict[str, Any] | None:
+        """The newest ``endpoint`` response recorded after ``since`` whose request belongs to the
+        call named by ``key`` (``CALL_KEYS``: the tag of a place, the order id of a modify,
+        cancel or exit, the alert id of a GTT / OCO modify or cancel), else ``None``.
+
+        Exact attribution (R-P2-21): a call that got no answer of its own (a write whose
+        connect timed out) never borrows the response of a concurrent call on the same
+        endpoint. A blank ``key``, or a response whose request is unknown or names no call,
+        is never attributed.
+        """
+        wanted = (key or "").strip()
+        if not wanted:
+            return None
         for name, response in reversed(self._responses[since:]):
-            if name != endpoint:
+            if name != endpoint or _call_key(name, response) != wanted:
                 continue
             if isinstance(response, dict):
-                return {key: scrub(value) for key, value in response.items()}
+                return {part: scrub(value) for part, value in response.items()}
             try:
                 body = response.json()
             except httpx.ResponseNotRead:
@@ -1020,6 +1032,54 @@ class ResponseLog:
                 return {"http_status": response.status_code, "text": response.text[:500]}
             return {"http_status": response.status_code, "body": scrub(body)}
         return None
+
+
+# Per order endpoint, what names the call a response answers: the request's ``jData`` field
+# (wire name; a hooked httpx response) and the live-order driver's argument (a body a driver
+# reported, ``specifications/live-driver.md``).
+CALL_KEYS: dict[str, tuple[str, str]] = {
+    "PlaceOrder": ("remarks", "tag"),
+    "ModifyOrder": ("norenordno", "order_id"),
+    "CancelOrder": ("norenordno", "order_id"),
+    "ExitSNOOrder": ("norenordno", "order_id"),
+    "PlaceGTTOrder": ("remarks", "tag"),
+    "ModifyGTTOrder": ("al_id", "alert_id"),
+    "CancelGTTOrder": ("al_id", "alert_id"),
+    "PlaceOCOOrder": ("remarks", "tag"),
+    "ModifyOCOOrder": ("al_id", "alert_id"),
+    "CancelOCOOrder": ("al_id", "alert_id"),
+}
+
+
+def _call_key(endpoint: str, response: httpx.Response | dict[str, Any]) -> str | None:
+    """The key (``CALL_KEYS``) of the call ``response`` answered, from its recorded request;
+    ``None`` when the request is unknown or names none."""
+    field_name, argument = CALL_KEYS[endpoint]
+    if isinstance(response, dict):
+        request = response.get("request")
+        args = request.get("args") if isinstance(request, Mapping) else None
+        value = args.get(argument) if isinstance(args, Mapping) else None
+    else:
+        payload = _jdata(response.request)
+        value = None if payload is None else payload.get(field_name)
+    text = value.strip() if isinstance(value, str) else ""
+    return text or None
+
+
+def _jdata(request: httpx.Request) -> dict[str, Any] | None:
+    """The ``jData`` object an SDK request sent (``jData=<json>``, only ``%``, ``&`` and ``+``
+    escaped), or ``None``."""
+    try:
+        text = request.content.decode("utf-8")
+    except (httpx.RequestNotRead, UnicodeDecodeError):
+        return None
+    if not text.startswith("jData="):
+        return None
+    try:
+        payload = json.loads(unquote(text[len("jData=") :]))
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _error_record(exc: BaseException) -> dict[str, Any]:
@@ -1036,12 +1096,17 @@ def _mark(responses: ResponseLog | None) -> int:
 
 
 def _attach_response(
-    entry: dict[str, Any], responses: ResponseLog | None, endpoint: str, since: int
+    entry: dict[str, Any],
+    responses: ResponseLog | None,
+    endpoint: str,
+    since: int,
+    key: str | None,
 ) -> None:
-    """Attach the newest ``endpoint`` body recorded after ``since`` (never an older one)."""
+    """Attach the newest ``endpoint`` body recorded after ``since`` (never an older one) that
+    answered the call named by ``key`` (``ResponseLog.last``); none when it got no answer."""
     if responses is None:
         return
-    seen = responses.last(endpoint, since=since)
+    seen = responses.last(endpoint, key=key, since=since)
     if seen is not None:
         entry["response"] = seen
 
@@ -1199,7 +1264,7 @@ def run_order(
         raise
     else:
         record["place"] = {"outcome": "acknowledged", "order_id": order_id}
-    _attach_response(record["place"], responses, "PlaceOrder", place_mark)
+    _attach_response(record["place"], responses, "PlaceOrder", place_mark, plan.tag)
     # From here on the order is never sent again, whatever happens.
 
     order: Order | None = None
@@ -1353,8 +1418,8 @@ def _interrupted_during_place(
                     entry["cancel"] = {"outcome": "error", **_error_record(cancel_exc)}
                 else:
                     entry["cancel"] = {"outcome": "accepted"}
-                _attach_response(entry["cancel"], responses, "CancelOrder", cancel_mark)
-    _attach_response(entry, responses, "PlaceOrder", since)
+                _attach_response(entry["cancel"], responses, "CancelOrder", cancel_mark, found_id)
+    _attach_response(entry, responses, "PlaceOrder", since, plan.tag)
     if recorder is not None:
         with contextlib.suppress(Exception):  # reporting must not hide the interruption
             recorder.write(
@@ -1385,7 +1450,7 @@ def _cancel_and_confirm(
     else:
         accepted = True
         record["cancel"] = {"outcome": "accepted"}
-    _attach_response(record["cancel"], responses, "CancelOrder", cancel_mark)
+    _attach_response(record["cancel"], responses, "CancelOrder", cancel_mark, order_id)
 
     status: str | None = None
     read_ok = False
@@ -1479,7 +1544,7 @@ def modify_once(
         entry.update(outcome="unknown", **_error_record(exc))
     else:
         entry.update(outcome="acknowledged", returned_order_id=returned)
-    _attach_response(entry, responses, "ModifyOrder", modify_mark)
+    _attach_response(entry, responses, "ModifyOrder", modify_mark, order_id)
     record["modify"] = entry
 
 
@@ -1511,7 +1576,7 @@ def cancel_rejected_once(
         record["cancel"] = {"outcome": "error", **_error_record(exc)}
     else:
         record["cancel"] = {"outcome": "accepted"}
-    _attach_response(record["cancel"], responses, "CancelOrder", cancel_mark)
+    _attach_response(record["cancel"], responses, "CancelOrder", cancel_mark, order_id)
     try:
         found = _find(client.orders(), order_id, "\0")
     except Exception as exc:

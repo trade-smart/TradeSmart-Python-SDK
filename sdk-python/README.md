@@ -5,7 +5,7 @@ TradeSmart's official Python client for the
 find instruments, place and manage orders, and stream live prices and order updates, from plain
 Python scripts or `asyncio` programs.
 
-> **Version 2.2.0.** Trading involves real money: read the
+> **Version 2.3.0.** Trading involves real money: read the
 > [Orders guide](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/orders.md)
 > before sending anything that changes state.
 

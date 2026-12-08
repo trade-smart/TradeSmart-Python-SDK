@@ -8,8 +8,9 @@ held here, one ``RunGroup`` per process (``conftest``):
 - the group's run id (``base_id``: the first session's, or ``TRADESMART_UAT_RUN_ID`` on a
   resume), so every SDK's run id derives from it;
 - the order pacer (every state-changing call of every SDK, 6 in any rolling second, or the rate
-  switch's pace, ``order_pacer.order_calls_per_second``: ALGO_CHK
-  counts the user's calls, whatever SDK sends them) and the UAT quote pacer;
+  switch's pace, ``order_pacer.order_calls_per_second``, and 540 in any rolling minute, or
+  ``pace_per_minute`` of the switch's rate: ALGO_CHK and the per-minute order limit count the
+  user's calls, whatever SDK sends them) and the UAT quote pacer;
 - the money limits that live in files: the per-instrument position ceiling (one
   ``positions.jsonl`` in the group's directory) and the run's single market path (every SDK
   reads the others' ledgers): ``gate.MatrixSession.positions_path`` / ``sibling_ledgers``;
@@ -27,7 +28,11 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from tests.live_orders.safety import CHECK_THE_ACCOUNT
-from tests.live_orders.uat_matrix.order_pacer import ORDER_CALLS_PER_SECOND, OrderPacer
+from tests.live_orders.uat_matrix.order_pacer import (
+    ORDER_CALLS_PER_MINUTE,
+    ORDER_CALLS_PER_SECOND,
+    OrderPacer,
+)
 from tests.live_orders.uat_matrix.quote_pacer import QuotePacer
 
 
@@ -83,11 +88,15 @@ class RunGroup:
         sleep: Callable[[float], None],
         *,
         per_second: int = ORDER_CALLS_PER_SECOND,
+        per_minute: int = ORDER_CALLS_PER_MINUTE,
     ) -> tuple[OrderPacer, QuotePacer]:
         """The shared pacers, made on the first session's clock, sleep and order-call pace (every
-        SDK of a group runs under the same environment, so the same rate)."""
+        SDK of a group runs under the same environment, so the same rate and the same switch):
+        one second and one minute window over every order call of every SDK of the group."""
         if self.order_pacer is None:
-            self.order_pacer = OrderPacer(per_second=per_second, clock=clock, sleep=sleep)
+            self.order_pacer = OrderPacer(
+                per_second=per_second, per_minute=per_minute, clock=clock, sleep=sleep
+            )
         if self.quote_pacer is None:
             self.quote_pacer = QuotePacer(clock=clock, sleep=sleep)
         return self.order_pacer, self.quote_pacer

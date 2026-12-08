@@ -36,8 +36,12 @@ E3-E5) runs only behind the owner's own switch on top of all of the above:
 The owner's order-rate switch (design §9 R1, 2026-11-28), mock mode only:
 ``TRADESMART_LIVE_MOCK_ORDER_RATE`` exactly ``<N> orders per minute in mock session YYYY-MM-DD``
 with today's IST date and N a plain integer from 10 to 600 (``rate_switch``; exact text, nothing
-stripped) makes the run's clients use ``order_rate_limit_per_minute=N`` and paces the matrix at
-``N * 9 // 10`` places a minute. Unset: the SDK default 200 (``DEFAULT_ORDER_RATE``). Set outside
+stripped) makes the run's clients use ``order_rate_limit_per_minute=N``, paces every order call
+of the matrix at ``N * 9 // 10`` a minute and speeds the order calls up to
+``order_pacer.order_calls_per_second(N, switched=True)`` a second (at most 9). Unset: the default
+600 (``DEFAULT_ORDER_RATE``, TradeSmart's limit since 2026-12-05, modify and cancel included),
+540 order calls a minute, and the per-second pace of today (6 order calls, 9 places a second):
+the default never makes the matrix faster per second (order rate 600 design §5.3). Set outside
 mock mode, or to any other text, refuses the run before any API call (``rate_refusal``).
 """
 
@@ -109,7 +113,10 @@ MOCK_AMO_FAR_ONLY = (
 # The owner's order-rate switch (design §9 R1): ``rate_switch`` / ``rate_refusal``.
 RATE_ENV = "TRADESMART_LIVE_MOCK_ORDER_RATE"
 RATE_PHRASE = "{rate} orders per minute in mock session {day}"
-DEFAULT_ORDER_RATE: int = ClientConfig().order_rate_limit_per_minute  # the SDK default (200)
+# The run's order rate without the switch: TradeSmart's per-user limit since 2026-12-05 (place,
+# modify, cancel and exit counted; order rate 600 design §5.3). A constant, not the installed
+# SDK's default: every run's clients are built with it (``gate.order_rate``).
+DEFAULT_ORDER_RATE = 600
 MAX_ORDER_RATE = 600  # the SDK's own ceiling and the limit TradeSmart stated
 # The SDKs require the per-minute limit to be at least the per-second one (10): 1-9 refuse.
 MIN_ORDER_RATE = 10
@@ -281,8 +288,8 @@ def rate_refusal(environ: Mapping[str, str], today: date, *, mock: bool) -> str 
 
 
 def order_rate(environ: Mapping[str, str], today: date) -> int:
-    """The run's ``order_rate_limit_per_minute``: the switch's N (``rate_switch``), else the
-    SDK default ``DEFAULT_ORDER_RATE``. Read only after ``rate_refusal`` passed."""
+    """The run's ``order_rate_limit_per_minute``: the switch's N (``rate_switch``), else
+    ``DEFAULT_ORDER_RATE`` (600). Read only after ``rate_refusal`` passed."""
     rate = rate_switch(environ, today)
     return rate if rate is not None else DEFAULT_ORDER_RATE
 

@@ -1,16 +1,20 @@
 """Dry run of the UAT matrix family M8 (burst and pacing, and the ``stress`` tier) offline.
 
 The real family code (``cases_burst``) places far LIMIT BUYs on NSE-B back to back through
-``calls.place`` (one family-level reservation), each place on the run's pacer (180 per minute)
-and the SDK's own order limiter (10/s, 200/min), in waves that respect ``MAX_OPEN``, each wave
-cancelled and confirmed before the next. The 50-order cases measure the SDK's 10/s in real time;
-the stress run (650 orders at the 180/min cap) runs the pacer and the SDK limiter on the rig's
-simulated clock (D8: the 200 default, no real waiting) and measures the ledger's fsync cost.
+``calls.place`` (one family-level reservation), each place on the run's place pacer (9/s) and
+the session's order pacer (6/s and 540 order calls a minute, cancels counted) and the SDK's own
+order limiter (10/s, 600/min), in waves that respect ``MAX_OPEN``, each wave cancelled and
+confirmed before the next. The real-time cases run the harness pacers and the SDK limiter on
+real time, as live (the rig keeps them on one clock): every place and cancel at 6 a second,
+under the SDK's 10, never refused. The others, the stress run (650 orders at the burst's
+180/min: a place and a cancel per order at 6/s) included, run the pacers and the SDK limiter on
+the rig's simulated clock (D8: no real waiting); the stress run measures the ledger's fsync cost.
 """
 
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -22,6 +26,8 @@ from tests.integration.test_mock_session_dry import SAT_11, SATURDAY, SWITCH
 from tests.integration.uat_family_rig import family_rig
 from tests.live_orders import mock_session, safety
 from tests.live_orders.uat_matrix import batch, cases_burst
+from tests.live_orders.uat_matrix import calls as calls_module
+from tradesmart.errors import RateLimitError
 from tradesmart.testing import drills
 
 BURST, STRESS = cases_burst.BURST_CASES
@@ -45,8 +51,13 @@ def test_the_burst_places_fifty_orders_paced_and_cancels_each_once(tmp_path: Pat
         assert notes["placed"] == 50 and notes["waves"] == 1
         # Return times may bunch by latency jitter; the start-to-return rule is the check.
         assert cases_burst.pacing_problems(notes["stamps"]) == []
-        assert notes["seconds"] >= 4.0  # 50 sends at 10/s: the SDK limiter paced them
-        assert notes["limiter_engaged"]["per_second"] is True
+        assert len(notes["cancel_stamps"]) == 50  # every cancel timed: counted in the minute
+        assert cases_burst.burst_pacing_problems(notes["stamps"], notes["cancel_stamps"]) == []
+        # Real time, as live: the order pacer holds every place and cancel at 6 a second, so
+        # 50 places take at least 49/6 s and the SDK's 10 a second is never reached (none of
+        # its cancels refused: the verdict is PASS).
+        assert notes["seconds"] >= 8.0
+        assert notes["limiter_engaged"]["per_second"] is False
         assert "6/s" in notes["matrix_pacer"]  # live, the matrix order pacer caps the burst
         assert len(rig.requests("GetQuotes")) == 1  # one fresh quote per wave
 
@@ -57,15 +68,15 @@ def test_a_wave_quote_older_than_thirty_seconds_is_taken_again(tmp_path: Path) -
     def slow_clock() -> float:
         return float(next(ticks))
 
-    with family_rig(tmp_path, simulated_order_clock=False) as rig:
+    with family_rig(tmp_path) as rig:  # the quote's age only: the rig's simulated clock
         result = cases_burst.run_burst(rig.run, [BURST], clock=slow_clock)[BURST.id]
         assert result.verdict == batch.PASS, result.reason
         assert len(rig.requests("GetQuotes")) == 50  # a fresh quote before every place
 
 
 def test_the_burst_respects_max_open_in_waves(tmp_path: Path) -> None:
-    with family_rig(tmp_path, max_open=20, simulated_order_clock=False) as rig:
-        result = cases_burst.run_burst(rig.run, [BURST])[BURST.id]
+    with family_rig(tmp_path, max_open=20) as rig:  # the waves only: the simulated clock
+        result = cases_burst.run_burst(rig.run, [BURST], clock=rig.session.clock)[BURST.id]
         assert result.verdict == batch.PASS, result.reason
         assert result.record["notes"]["waves"] == 3  # 20 + 20 + 10
         assert rig.market.max_open_seen <= 20
@@ -183,13 +194,37 @@ def test_an_order_rate_refusal_stops_the_burst_as_an_environment_limit(tmp_path:
         assert all(o.status in ("CANCELED", "REJECTED") for o in rig.broker.orders)
 
 
-def test_burst_places_keep_the_runs_per_minute_pace(tmp_path: Path) -> None:
+def _reservations(rig: Any) -> list[float]:
+    """The session order pacer's counted calls, one time per order call (the exact pacing; the
+    client stamps of the cancels' worker threads on the shared fake clock are only near it)."""
+    pacer = rig.session.order_pacer
+    real = pacer.reserve
+    times: list[float] = []
+
+    def spy(n: int = 1) -> float:
+        now = pacer.clock()
+        delay = real(n)
+        if delay == 0.0:
+            times.extend([now] * n)
+        return float(delay)
+
+    pacer.reserve = spy
+    return times
+
+
+def test_burst_order_calls_keep_the_runs_per_minute_pace_cancels_counted(tmp_path: Path) -> None:
+    """The session's minute counts every order call: with room for 20 a minute, the burst's
+    places and cancels together never exceed 20 in any minute."""
     with family_rig(tmp_path, pace_per_minute=20) as rig:
+        assert rig.session.order_pacer.per_minute == 20
+        counted = _reservations(rig)
         result = cases_burst.run_burst(rig.run, [BURST], clock=rig.session.clock)[BURST.id]
-        assert result.verdict == batch.PASS, result.reason
+        assert result.verdict in (batch.PASS, batch.RECORD), result.reason
         notes = result.record["notes"]
-        assert notes["max_starts_per_minute"] <= 20  # the run's pacer, not only the SDK's 200
-        assert notes["seconds"] >= 120.0  # 50 places at 20 per minute
+        places, cancels = notes["stamps"], notes["cancel_stamps"]
+        assert len(places) == len(cancels) == 50 and len(counted) == 100
+        assert cases_burst.max_in_window(counted, 60.0) == 20  # places and cancels together
+        assert notes["seconds"] >= 120.0  # 50 places at 20 order calls per minute
 
 
 def test_the_stress_tier_runs_at_the_runs_cap_and_measures_fsync(
@@ -204,23 +239,29 @@ def test_the_stress_tier_runs_at_the_runs_cap_and_measures_fsync(
         calls.append(time.perf_counter() - start)
 
     monkeypatch.setattr(os, "fsync", timed)  # the ledger fsyncs through os.fsync
-    # D8: the SDK's 200 per minute default, the run's 180 pace, both on the rig's simulated clock.
+    # D8: the SDK's 600 per minute, the run's pacers, all on the rig's simulated clock.
     with family_rig(tmp_path) as rig:
+        assert rig.session.order_rate == 600 and rig.session.order_pacer.per_second == 6
+        counted = _reservations(rig)
         result = cases_burst.run_burst(rig.run, [STRESS], clock=rig.session.clock)[STRESS.id]
         notes = result.record["notes"]
         assert notes["placed"] == 650 and notes["waves"] == 13
-        stamps = notes["stamps"]
+        stamps, cancels = notes["stamps"], notes["cancel_stamps"]
+        assert len(cancels) == 650 and len(counted) == 1300
         per_minute = cases_burst.max_in_window([s[0] for s in stamps], 60.0)
         assert notes["max_starts_per_minute"] == per_minute
         assert notes["limiter_engaged"] == cases_burst.limiter_engaged(stamps)
-        # At the cap: the run's pacer held the places at 180 a minute (it waited), the SDK's
-        # 200 per minute was never exceeded, and nothing was refused.
-        assert per_minute == batch.ORDER_PLACES_PER_MINUTE
+        # At the cap: a place and a cancel per order through the 6/s order pacer hold the
+        # places near 180 a minute, every order call at 360 at most (6/s binds before the
+        # minute's 540), the SDK's 600 never exceeded.
+        assert cases_burst.max_in_window(counted, 60.0) <= 6 * 60
+        assert cases_burst.max_in_window(counted, 1.0) <= 6
+        assert per_minute >= cases_burst.BURST_PACE == 180
         assert notes["limiter_engaged"]["per_minute"] is True
         assert result.verdict == batch.PASS, result.reason
-        assert f"at the run's {batch.ORDER_PLACES_PER_MINUTE}/min pace" in result.reason
-        assert cases_burst.pacing_problems(stamps) == []
-        assert stamps[-1][1] - stamps[0][0] >= 3 * 60.0  # 650 places at 180 a minute
+        assert f"at the run's {cases_burst.BURST_PACE}/min pace" in result.reason
+        assert cases_burst.burst_pacing_problems(stamps, cancels) == []
+        assert stamps[-1][1] - stamps[0][0] >= 3 * 60.0  # 1300 order calls at 6 a second
         assert rig.market.max_open_seen <= 50
         assert len(rig.market.cancels) == len(set(rig.market.cancels)) == 650
         record_property("stress_verdict", result.verdict)
@@ -234,19 +275,53 @@ def test_the_stress_tier_runs_at_the_runs_cap_and_measures_fsync(
     assert per_call_ms < 50.0
 
 
+def test_a_client_side_rate_refusal_of_a_burst_cancel_fails_the_burst(tmp_path: Path) -> None:
+    """The pacers keep the SDK's windows unreached: a cancel refused by the SDK's own limiter
+    means the pacing failed (FAIL), and its order keeps its one cancel for the teardown."""
+    with family_rig(tmp_path) as rig:
+        client = rig.session.client
+        cancel = client.cancel_order
+        refused: list[str] = []
+        lock = threading.Lock()
+
+        def first_refused(order_id: str) -> str:
+            with lock:  # the wave cancels from several threads: exactly one is refused
+                refuse = not refused
+                if refuse:
+                    refused.append(order_id)
+            if refuse:
+                raise RateLimitError(
+                    "client-side rate limit for orders (600 per minute)",
+                    endpoint="CancelOrder",
+                    http_status=None,
+                )
+            return cancel(order_id)
+
+        client.cancel_order = first_refused  # type: ignore[method-assign]
+        result = cases_burst.run_burst(rig.run, [BURST], clock=rig.session.clock)[BURST.id]
+        assert result.verdict == batch.FAIL, result.reason
+        assert "rate limit" in result.reason and "pacing" in result.reason
+        [order_id] = refused
+        assert not rig.session.ledger.cancel_sent(order_id)
+        report = calls_module.cancel_ours(rig.session)  # the teardown: its one cancel
+        assert order_id in report.cancelled
+        assert Counter(rig.market.cancels)[order_id] == 1
+
+
 # -- the mock-only order-rate switch (mock-session design §9 R1) ---------------------------------
 
 
 def test_a_600_run_that_meets_limit_200_records_it_and_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """At the switch's 600 the server may still hold 200 (14 Nov 2026: "Limit 200 for user"):
-    the refusal is an environment limit, neutral to the breaker, and the run goes on."""
-    with family_rig(tmp_path, order_rate=600, now=SAT_11) as rig:
+    """An account the vendor has not moved to 600 may still hold 200 (14 Nov 2026: "Limit 200
+    for user"): the refusal is an environment limit, neutral to the breaker, and the run goes
+    on."""
+    with family_rig(tmp_path, rate_switch=600, now=SAT_11) as rig:
         _mock_600(rig, monkeypatch)
         assert rig.session.order_rate == 600
         assert rig.session.client.config.order_rate_limit_per_minute == 600
-        assert rig.run.pacer.per_minute == 540
+        assert rig.session.order_pacer.per_minute == 540
         count: list[int] = []
 
         def tenth_over_the_minute(kwargs: dict[str, Any]) -> None:
@@ -270,19 +345,24 @@ def test_a_600_run_that_meets_limit_200_records_it_and_continues(
 def test_the_stress_cap_follows_the_sessions_order_rate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with family_rig(tmp_path, order_rate=600, now=SAT_11) as rig:
+    with family_rig(tmp_path, rate_switch=600, now=SAT_11) as rig:
         _mock_600(rig, monkeypatch)
         assert cases_burst.run_limits(rig.run) == ((10, 1.0), (600, 60.0))
         assert cases_burst.run_pace(rig.run) == 540
         # each order is a place and a cancel through the 9/s order pacer: 9 * 60 / 2 a minute
         assert cases_burst.burst_pace(rig.run) == 270
-        note = cases_burst.matrix_pacer_note(cases_burst.run_pace(rig.run), 600)
-        assert "540/min" in note and "600/min" in note
+        note = cases_burst.matrix_pacer_note(cases_burst.run_pace(rig.run), 600, 9)
+        assert "540/min" in note and "600/min" in note and "9/s" in note
+    with family_rig(tmp_path / "switched-300", rate_switch=300, now=SAT_11) as rig:
+        assert cases_burst.run_limits(rig.run) == ((10, 1.0), (300, 60.0))
+        assert cases_burst.run_pace(rig.run) == 270
+        assert cases_burst.burst_pace(rig.run) == 135  # 270 order calls a minute, two an order
     with family_rig(tmp_path / "default") as rig:
-        assert cases_burst.run_limits(rig.run) == cases_burst.LIMITS == ((10, 1.0), (200, 60.0))
-        assert cases_burst.run_pace(rig.run) == cases_burst.RUN_PACE == 180
-        assert cases_burst.burst_pace(rig.run) == 180  # 6 * 60 / 2: today's pace, unchanged
-        assert cases_burst.matrix_pacer_note(180, 200) == cases_burst.MATRIX_PACER_NOTE
+        assert cases_burst.run_limits(rig.run) == cases_burst.LIMITS == ((10, 1.0), (600, 60.0))
+        assert cases_burst.run_pace(rig.run) == cases_burst.RUN_PACE == 540
+        assert cases_burst.burst_pace(rig.run) == cases_burst.BURST_PACE == 180  # 6/s, unchanged
+        assert cases_burst.matrix_pacer_note(540, 600) == cases_burst.MATRIX_PACER_NOTE
+        assert "6/s" in cases_burst.MATRIX_PACER_NOTE and "cancel" in cases_burst.MATRIX_PACER_NOTE
 
 
 ALGO_SECOND = "ALGO_CHK: More than 10 orders received in the previous second"
@@ -291,7 +371,7 @@ ALGO_SECOND = "ALGO_CHK: More than 10 orders received in the previous second"
 def test_an_algo_chk_refusal_in_a_600_burst_is_an_environment_limit_with_the_pace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with family_rig(tmp_path, order_rate=600, now=SAT_11) as rig:
+    with family_rig(tmp_path, rate_switch=600, now=SAT_11) as rig:
         _mock_600(rig, monkeypatch)
         count: list[int] = []
 
@@ -326,15 +406,22 @@ def test_an_algo_chk_refusal_in_an_unswitched_burst_is_still_a_failure(tmp_path:
 def test_the_stress_tier_at_600_runs_at_nine_a_second(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with family_rig(tmp_path, order_rate=600, now=SAT_11) as rig:
+    with family_rig(tmp_path, rate_switch=600, now=SAT_11) as rig:
         _mock_600(rig, monkeypatch)
         assert rig.session.order_pacer.per_second == 9 and rig.run.pacer.per_second == 9
+        assert rig.session.order_pacer.per_minute == 540
+        counted = _reservations(rig)
         result = cases_burst.run_burst(rig.run, [STRESS], clock=rig.session.clock)[STRESS.id]
         notes = result.record["notes"]
-        assert notes["placed"] == 650
+        assert notes["placed"] == 650 and len(counted) == 1300
         starts = [s[0] for s in notes["stamps"]]
         assert cases_burst.max_in_window(starts, 1.0) <= 9  # never above the order pacer
-        assert cases_burst.pacing_problems(notes["stamps"], cases_burst.run_limits(rig.run)) == []
+        assert cases_burst.max_in_window(counted, 1.0) <= 9
+        assert cases_burst.max_in_window(counted, 60.0) <= 540  # cancels counted in the minute
+        problems = cases_burst.burst_pacing_problems(
+            notes["stamps"], notes["cancel_stamps"], cases_burst.run_limits(rig.run)
+        )
+        assert problems == []
         assert notes["max_starts_per_minute"] >= 270  # the real pace: place + cancel at 9/s
         assert notes["limiter_engaged"]["per_minute"] is True
         assert result.verdict == batch.PASS, result.reason

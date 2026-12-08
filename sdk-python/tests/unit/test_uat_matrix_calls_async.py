@@ -33,6 +33,7 @@ from tests.unit.test_uat_matrix_safety import (
     _unknown,
 )
 from tradesmart import NetworkError, RequestValidationError
+from tradesmart._transport.codec import encode_request_body
 from tradesmart.models.orders import Order
 
 NSE = CaseRef("m9-nse-b-mis-lmt-day-buy-open-async", "nse")
@@ -427,9 +428,12 @@ async def test_attach_responses_records_the_async_clients_order_bodies(tmp_path:
 
     assert calls_async.attach_responses(session, Holder()) is True  # type: ignore[arg-type]
     mark = session.responses.mark()
-    response = await http.post("https://uat.example.test/NorenWClientAPIv2/PlaceOrder")
+    response = await http.post(
+        "https://uat.example.test/NorenWClientAPIv2/PlaceOrder",
+        content=encode_request_body({"remarks": "t1"}),
+    )
     await response.aread()
-    seen = session.responses.last("PlaceOrder", since=mark)
+    seen = session.responses.last("PlaceOrder", key="t1", since=mark)
     assert seen is not None and seen["body"]["norenordno"] == "1001"
     await http.aclose()
     assert calls_async.attach_responses(session, object()) is False  # type: ignore[arg-type]

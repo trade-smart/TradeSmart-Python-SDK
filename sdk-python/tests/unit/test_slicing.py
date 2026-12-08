@@ -532,14 +532,14 @@ def test_check_order_rate_fit_refuses_more_slices_than_per_minute() -> None:
     from tradesmart.config import ClientConfig
     from tradesmart.errors import ConfigurationError
 
-    with pytest.raises(ConfigurationError, match="order_rate_limit_per_minute=200") as caught:
-        check_order_rate_fit(201, ClientConfig())
-    assert "201 slices" in str(caught.value) and "nothing was sent" in str(caught.value)
+    with pytest.raises(ConfigurationError, match="order_rate_limit_per_minute=600") as caught:
+        check_order_rate_fit(601, ClientConfig())
+    assert "601 slices" in str(caught.value) and "nothing was sent" in str(caught.value)
 
 
 def test_check_order_rate_fit_accepts_exactly_per_minute_slices() -> None:
     from tradesmart._slicing import check_order_rate_fit
     from tradesmart.config import ClientConfig
 
-    check_order_rate_fit(200, ClientConfig())
+    check_order_rate_fit(600, ClientConfig())
     check_order_rate_fit(201, ClientConfig(order_rate_limit_per_minute=300))

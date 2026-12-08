@@ -337,9 +337,16 @@ def _refusal_before_any_call(session: OrderSession, plan: OrderPlan) -> None:
 
 
 def _write(
-    session: OrderSession, endpoint: str, entry: dict[str, Any], send: Callable[[], str]
+    session: OrderSession,
+    endpoint: str,
+    entry: dict[str, Any],
+    send: Callable[[], str],
+    key: str,
 ) -> tuple[str, str | None, BaseException | None]:
-    """Send one GTT write once: ``(outcome word, alert id, exception)``; interruptions re-raise."""
+    """Send one GTT write once: ``(outcome word, alert id, exception)``; interruptions re-raise.
+
+    ``key`` names the call (the tag of a place, the alert id of a modify or cancel): only a
+    response to that call is attached."""
     _reserve(session)
     mark = session.responses.mark()
     try:
@@ -360,7 +367,7 @@ def _write(
         entry["outcome"] = "accepted"
         return "accepted", returned, None
     finally:
-        safety._attach_response(entry, session.responses, endpoint, mark)
+        safety._attach_response(entry, session.responses, endpoint, mark, key)
 
 
 def _modify(
@@ -387,6 +394,7 @@ def _modify(
         "ModifyGTTOrder",
         modify,
         lambda: session.client.modify_gtt(alert_id, **gtt_kwargs(plan, trigger)),
+        alert_id,
     )
     outcome.modify = word
     if returned is not None:
@@ -447,7 +455,7 @@ def _cancel_pending(
         cancel: dict[str, Any] = {}
         cancels[alert_id] = cancel
         try:
-            word, _, _ = _write(session, endpoint, cancel, send)
+            word, _, _ = _write(session, endpoint, cancel, send, alert_id)
         except Refusal as exc:  # the cap: not sent; the check below fails the test
             cancel.update({"outcome": "not sent", "reason": exc.reason})
             continue
@@ -581,6 +589,7 @@ def run_gtt(
                 "PlaceGTTOrder",
                 place,
                 lambda: session.client.place_gtt(**gtt_kwargs(plan, trigger)),
+                plan.tag,
             )
         except BaseException as base:  # Ctrl-C, SystemExit, a test timeout: a GTT may exist
             interrupted = isinstance(base, KeyboardInterrupt)
@@ -799,6 +808,7 @@ def _oco_modify(
         "ModifyOCOOrder",
         modify,
         lambda: session.client.modify_oco(alert_id, **oco_kwargs(plan, stop, target)),
+        alert_id,
     )
     outcome.modify = word
     if returned is not None:
@@ -828,6 +838,7 @@ def _oco_probe(
         "ModifyOCOOrder",
         probe,
         lambda: session.client.modify_oco(alert_id, **oco_kwargs(plan, stop, target)),
+        alert_id,
     )
     outcome.probe = word
     ids: list[str] = []
@@ -886,6 +897,7 @@ def run_oco_lifecycle(
                 "PlaceOCOOrder",
                 place,
                 lambda: session.client.place_oco(**oco_kwargs(plan, stop, target)),
+                plan.tag,
             )
         except BaseException as base:  # Ctrl-C, SystemExit, a test timeout: an OCO may exist
             interrupted = isinstance(base, KeyboardInterrupt)

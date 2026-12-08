@@ -391,6 +391,12 @@ def test_open_item_scan_catches_undefined_ids() -> None:
     defined = {"F1"}
     for rel in ("a.md", "a.sh", "a.json", "Dockerfile", "scripts/run.ps1", "A.java", "pom.xml"):
         assert undefined_open_items(rel, "see F99 and F1", defined) == [f"{rel}: F99"]
+    for rel in ("A.cs", "A.csproj", "Directory.Build.props", "TradeSmart.slnx"):
+        assert undefined_open_items(rel, "see F99 and F1", defined) == [f"{rel}: F99"]
+    # C# fixed-point number formats are not open-item ids (in C# source only).
+    csharp = 'x.ToString("F3"); $"{y:F5}"; // F99'
+    assert undefined_open_items("A.cs", csharp, defined) == ["A.cs: F99"]
+    assert undefined_open_items("a.md", csharp, defined) == ["a.md: F3", "a.md: F5", "a.md: F99"]
     assert undefined_open_items("a.md", "see F100", defined) == ["a.md: F100"]
     assert undefined_open_items("a.md", "see F1 and AF2", defined) == []
     assert undefined_open_items("a.png", "F99", defined) == []
@@ -443,6 +449,34 @@ def test_java_sdk_and_workflow_are_left_out_of_the_python_export() -> None:
         ".github/workflows/java-release.yml",
     ):
         assert not is_exported(rel, "python"), rel
+
+
+def test_dotnet_sdk_and_workflows_are_left_out_of_the_python_export() -> None:
+    for rel in (
+        "sdk-dotnet/TradeSmart.slnx",
+        "sdk-dotnet/src/TradeSmart/TradeSmart.csproj",
+        "SDK-DotNet/README.md",
+        "sdk-dotnet\\docs\\orders.md",
+        "sdk-dotnet/repo-root/SECURITY.md",
+        ".github/workflows/dotnet-ci.yml",
+        ".github/workflows/dotnet-release.yml",
+    ):
+        assert not is_exported(rel, "python"), rel
+
+
+def test_dotnet_build_output_is_never_public() -> None:
+    """The .NET SDK's gitignored build output, test results and packages (``sdk-dotnet/.gitignore``)
+    are not public in the walked tree, so the layout guards never scan them."""
+    for rel in (
+        "sdk-dotnet/src/TradeSmart/bin/Release/TradeSmart.xml",
+        "sdk-dotnet/src/TradeSmart/obj/project.assets.json",
+        "sdk-dotnet/TestResults/tradesmart.cobertura.xml",
+        "sdk-dotnet/artifacts/x.txt",
+        "sdk-dotnet/src/TradeSmart/bin/Release/TradeSmart.2.2.0.nupkg",
+        "sdk-dotnet/TradeSmart.2.2.0.snupkg",
+    ):
+        assert not is_public(rel), rel
+    assert is_public("sdk-dotnet/src/TradeSmart/TradeSmart.csproj")
 
 
 def test_normalise_rules() -> None:

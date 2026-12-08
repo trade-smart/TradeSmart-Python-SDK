@@ -218,7 +218,7 @@ def _cancel_open(
         else:
             cancels[order_id] = {"outcome": "accepted"}
             accepted.append(order_id)
-        safety._attach_response(cancels[order_id], session.responses, "CancelOrder", mark)
+        safety._attach_response(cancels[order_id], session.responses, "CancelOrder", mark, order_id)
     outcome.cancelled = tuple(accepted)
     if cancels:
         entry["cancel"] = cancels

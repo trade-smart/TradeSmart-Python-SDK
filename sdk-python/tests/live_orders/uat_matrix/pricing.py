@@ -45,6 +45,9 @@ WELL_ABOVE = Decimal("1.02")  # refuse a far SELL price less than 2 % above the 
 WELL_BELOW = Decimal("0.98")  # refuse a far BUY price less than 2 % below the last price
 OPTION_ABOVE = Decimal("1.04")  # option SELL at last price + 4 % (the exchange LPP band)
 OPTION_BELOW = Decimal("0.96")  # option BUY at last price - 4 %
+# An option's fresh last price more than this many times above, or below, its resolution-time
+# price is another instrument's (UAT, 7 Dec 2026: the underlying's price on an option token).
+OPTION_PRICE_SPAN = 10
 STOP_SELL_TRIGGER = Decimal("0.97")  # a stop SELL triggers 3 % below the last price ...
 STOP_SELL_LIMIT = Decimal("0.96")  # ... with its limit 4 % below it
 OPTION_STOP_SELL_TRIGGER = Decimal("0.90")  # options: 10 % and 12 % below
@@ -133,9 +136,37 @@ def fresh_quote(
         raise
     except DATA_ERRORS as exc:
         raise Refusal(f"{name}: no fresh quote ({type(exc).__name__}: {exc}); no order") from exc
+    for asked, echoed in ((contract.token, quote.token), (name, quote.tradingsymbol)):
+        if echoed and echoed.strip().casefold() != asked.strip().casefold():
+            # A reply is priced from only when it names the instrument asked for.
+            raise Refusal(
+                f"{name}: the fresh quote names another instrument ({echoed}, asked {asked}); "
+                "no order"
+            )
     last = _positive(quote.last_price)
     if last is None:
         raise Refusal(f"{name}: no last price in a fresh quote (market closed or no trades)")
+    if contract.kind == "opt":
+        # UAT, 7 Dec 2026: an option token was answered, for minutes at a time, with its
+        # underlying's price (NIFTY 25,921 for a premium near 67) and no other instrument named.
+        resolved = contract.resolved_last_price
+        if _apart(last, resolved):
+            raise Refusal(
+                f"{name}: the fresh quote's last price {last} is not this option's price "
+                f"({resolved} at resolution, more than {OPTION_PRICE_SPAN} times apart); no order"
+            )
+        # The same day a RELIANCE option was answered with the stock's price and circuits; a
+        # deep in-the-money premium can sit within the span of its stock, its circuits cannot.
+        for what, fresh, then in (
+            ("lower", _positive(quote.lc), contract.resolved_lower_circuit),
+            ("upper", _positive(quote.uc), contract.resolved_upper_circuit),
+        ):
+            if fresh is not None and then is not None and _apart(fresh, then):
+                raise Refusal(
+                    f"{name}: the fresh quote's {what} circuit {fresh} is not this option's "
+                    f"circuit ({then} at resolution, more than {OPTION_PRICE_SPAN} times apart); "
+                    "no order"
+                )
     lower = _positive(quote.lc)
     if lower is not None and last <= lower:
         # Production mock session, 28 Nov 2026: an option quoted lp 0.05 = lc 0.05 (no trade yet)
@@ -175,6 +206,11 @@ def common_tick(contract_tick: Decimal, quote_tick: Decimal | None) -> Decimal:
     scale = max(-int(t.as_tuple().exponent) for t in (contract_tick, quote_tick))
     a, b = (int(t.scaleb(scale)) for t in (contract_tick, quote_tick))
     return Decimal(math.lcm(a, b)).scaleb(-scale)
+
+
+def _apart(fresh: Decimal, then: Decimal) -> bool:
+    """``fresh`` is more than ``OPTION_PRICE_SPAN`` times above or below ``then``."""
+    return fresh > then * OPTION_PRICE_SPAN or fresh * OPTION_PRICE_SPAN < then
 
 
 def _snapshot(value: Any) -> PriceSnapshot:

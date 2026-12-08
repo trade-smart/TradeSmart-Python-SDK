@@ -231,7 +231,7 @@ async def _place(
             outcome.order_id = order_id
         if outcome.order_id is not None and not is_final(outcome.status):
             opened.append(outcome.order_id)
-        return calls._finish(session, outcome, calls._response(session, "PlaceOrder", mark))
+        return calls._finish(session, outcome, calls._response(session, "PlaceOrder", mark, tag))
 
 
 # -- modify / cancel / exit -------------------------------------------------------------------
@@ -279,8 +279,8 @@ async def modify(
             await client.modify_order(order_id, **changes)
         except RequestValidationError as exc:
             calls._settle(outcome, NOT_SENT, exc)
-        except APIError as exc:
-            calls._settle(outcome, REJECTED, exc)
+        except APIError as exc:  # the SDK's own rate limit: not sent; else the server's
+            calls._settle(outcome, calls.api_verdict(exc), exc)
         except Exception as exc:  # ambiguous: resolved by reading the book, never repeated
             calls._settle(outcome, None, exc)
             seen = before
@@ -297,7 +297,9 @@ async def modify(
                 calls._check_the_account(
                     session, outcome, case, f"order {order_id}: modify outcome unknown"
                 )
-        result = calls._finish(session, outcome, calls._response(session, "ModifyOrder", mark))
+        result = calls._finish(
+            session, outcome, calls._response(session, "ModifyOrder", mark, order_id)
+        )
     if new_tag is not None and outcome.verdict in (ACKNOWLEDGED, RESOLVED):
         session.ledger.retag(order_id, str(new_tag))
     return result
@@ -338,8 +340,8 @@ async def _close_call(
             await send()
         except RequestValidationError as exc:
             calls._settle(outcome, NOT_SENT, exc)
-        except APIError as exc:
-            calls._settle(outcome, REJECTED, exc)
+        except APIError as exc:  # the SDK's own rate limit: not sent (the one cancel kept)
+            calls._settle(outcome, calls.api_verdict(exc), exc)
         except Exception as exc:  # ambiguous: resolved by reading the book, never repeated
             calls._settle(outcome, None, exc)
             row, resolved = await _row_of(
@@ -353,7 +355,7 @@ async def _close_call(
                 calls._check_the_account(
                     session, outcome, case, f"order {order_id}: {kind} outcome unknown"
                 )
-        return calls._finish(session, outcome, calls._response(session, endpoint, mark))
+        return calls._finish(session, outcome, calls._response(session, endpoint, mark, order_id))
 
 
 async def cancel(
