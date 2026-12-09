@@ -459,6 +459,9 @@ def eval_ws_ack(i: dict[str, Any]) -> dict[str, Any]:
 _CONFIG_UA = f"tradesmart-python/{__version__}"
 
 
+# Settings only this SDK has: left out of the shared vectors.
+_PYTHON_ONLY_CONFIG = frozenset({"script_master_timeout"})
+
 _NON_FINITE = {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}
 
 
@@ -473,6 +476,8 @@ def eval_config(i: dict[str, Any]) -> dict[str, Any]:
         values = asdict(ClientConfig(**overrides))
     except Exception as exc:
         return {**_error(exc), "message": str(exc)}
+    for name in _PYTHON_ONLY_CONFIG:
+        values.pop(name, None)
     if values["user_agent"] == _CONFIG_UA:
         values["user_agent"] = "tradesmart-python/<version>"
     fields = i.get("fields")

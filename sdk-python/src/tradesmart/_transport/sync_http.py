@@ -321,9 +321,14 @@ class SyncTransport:
         """The underlying (possibly user-injected) httpx client."""
         return self._client
 
+    @property
+    def is_closed(self) -> bool:
+        """Closed, or the caller closed its injected client."""
+        return self._closed or self._client.is_closed
+
     def ensure_open(self) -> None:
         """Raise ``ConfigurationError`` once closed (also when the caller closed its client)."""
-        if self._closed or self._client.is_closed:
+        if self.is_closed:
             raise closed_error()
 
     def execute(self, call: Call[T]) -> T:

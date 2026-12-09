@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tradesmart import AsyncTradeSmart, ClientConfig, TradeSmart
+from tradesmart import AsyncTradeSmart, ClientConfig, TradeSmart, _contract_cache, _download_lock
 
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "specifications" / "test-fixtures"
 
@@ -87,6 +87,30 @@ def _no_shell_environment_keys(
         return
     for name in SHELL_ENVIRONMENT_KEYS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _shared_contract_cache() -> Iterator[None]:
+    """Every test starts and ends with an empty process-wide script-master cache.
+
+    xdist reuses a worker for many tests; an index left behind would let a later test skip a
+    parse it counts.
+    """
+    _contract_cache.clear()
+    yield
+    _contract_cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _download_registry() -> Iterator[None]:
+    """Every test starts and ends with an empty process-wide script-master download registry.
+
+    xdist reuses a worker for many tests; a success or failure left behind would let a later
+    test's download return without a request, or raise another test's error.
+    """
+    _download_lock.clear()
+    yield
+    _download_lock.clear()
 
 
 @pytest.fixture

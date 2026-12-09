@@ -28,7 +28,7 @@ from tests.integration.test_option_greeks_client import (
     call,
     mock_quotes,
 )
-from tradesmart import AsyncTradeSmart, ClientConfig, TradeSmart
+from tradesmart import AsyncTradeSmart, ClientConfig, TradeSmart, _contract_cache
 from tradesmart import _option_contracts as oc
 
 OPTION = "NIFTY26NOV26C24000"
@@ -155,7 +155,8 @@ async def test_changed_file_mtime_is_reparsed(
 
     assert parses.count == 2
     assert g.option_tradingsymbol == "NIFTY26NOV26C24100"
-    assert len(client._contracts._entries) == 1  # one copy per exchange
+    assert len(_contract_cache._registry) == 1  # one copy per exchange and folder
+    assert _contract_cache._registry[_contract_cache.slot_key("NFO", master)].entry is not None
 
 
 @respx.mock
@@ -317,4 +318,5 @@ async def test_async_file_change_during_a_parse_keeps_only_the_newer_parse(
 
     assert new.status == "ok" and again.status == "ok"
     assert parses.count == 2  # the newer parse is the one kept
-    assert len(client._contracts._entries) == 1
+    assert len(_contract_cache._registry) == 1
+    assert _contract_cache._registry[_contract_cache.slot_key("NFO", master)].entry is not None

@@ -144,8 +144,12 @@ class AsyncTradeSmart:
             app_key=app_key,
             secret_key=secret_key,
         )
-        self._transport = AsyncTransport(self.config, self._creds.bearer, http_client=http_client)
-        self._instruments = AsyncInstruments(self._transport.http_client, self.config)
+        self._transport = transport = AsyncTransport(
+            self.config, self._creds.bearer, http_client=http_client
+        )
+        self._instruments = AsyncInstruments(
+            transport.http_client, self.config, is_closed=lambda: transport.is_closed
+        )
         self._contracts = AsyncContractCache()
 
     @classmethod
@@ -750,9 +754,9 @@ class AsyncTradeSmart:
         the future raises ``APIError``. A quote with no last price gives ``status="no_price"``
         (no exception). ``expiry_time`` (naive, IST) overrides the exchange's expiry close.
 
-        The parsed script master is kept per client and exchange, and parsed again (in a
-        worker thread, once for concurrent calls) only when the file changes (the daily
-        refresh); ``instruments()`` still returns a fresh list.
+        The parsed script master is shared by every client in the process, one copy per exchange
+        and file, and parsed again (in a worker thread, once for concurrent calls) only when the
+        file changes (the daily refresh); ``instruments()`` still returns a fresh list.
 
         After the expiry instant the option itself is not quoted: the result is
         ``status="expired"`` (intrinsic value from the underlying), and ``option_price`` is the

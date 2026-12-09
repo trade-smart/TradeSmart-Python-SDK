@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 
 from tradesmart.analytics import BuildupReading, ChainRow, OptionChainSnapshot, classify_buildup
 from tradesmart.errors import APIError, NotFoundError, ResponseParseError
@@ -220,6 +221,9 @@ class ContractIndex:
     (``instrument_row``, used by ``place_sliced_order``). ``option_series``: option rows by
     upper-cased, trimmed (``Symbol``, ``Exchange``), in script-master order (the live option
     chain's series lookup, ``_chain_window.series_contracts``).
+
+    Read-only: the four tables are ``MappingProxyType`` and every row is one
+    ``MappingProxyType`` view of the parsed row, shared by all the tables.
     """
 
     options: Mapping[str, tuple[Mapping[str, str], ...]]
@@ -251,23 +255,24 @@ def build_contract_index(rows: Sequence[Mapping[str, str]]) -> ContractIndex:
     futures: dict[tuple[str, str], list[Mapping[str, str]]] = {}
     series: dict[tuple[str, str], list[Mapping[str, str]]] = {}
     by_symbol: dict[str, Mapping[str, str]] = {}
-    for row in rows:
-        tradingsymbol = row.get("TradingSymbol", "").strip().upper()
+    for source in rows:
+        view: Mapping[str, str] = MappingProxyType(source)  # one read-only view per row
+        tradingsymbol = view.get("TradingSymbol", "").strip().upper()
         if tradingsymbol:
-            by_symbol.setdefault(tradingsymbol, row)
-        instrument = row.get("Instrument", "").upper()
-        key = (row.get("Symbol", "").strip().upper(), row.get("Exchange", "").strip().upper())
+            by_symbol.setdefault(tradingsymbol, view)
+        instrument = view.get("Instrument", "").upper()
+        key = (view.get("Symbol", "").strip().upper(), view.get("Exchange", "").strip().upper())
         if instrument.startswith("OPT"):
             if tradingsymbol:
-                options.setdefault(tradingsymbol, []).append(row)
-            series.setdefault(key, []).append(row)
+                options.setdefault(tradingsymbol, []).append(view)
+            series.setdefault(key, []).append(view)
         elif instrument.startswith("FUT"):
-            futures.setdefault(key, []).append(row)
+            futures.setdefault(key, []).append(view)
     return ContractIndex(
-        options={k: tuple(v) for k, v in options.items()},
-        futures={k: tuple(v) for k, v in futures.items()},
-        instruments=by_symbol,
-        option_series={k: tuple(v) for k, v in series.items()},
+        options=MappingProxyType({k: tuple(v) for k, v in options.items()}),
+        futures=MappingProxyType({k: tuple(v) for k, v in futures.items()}),
+        instruments=MappingProxyType(by_symbol),
+        option_series=MappingProxyType({k: tuple(v) for k, v in series.items()}),
     )
 
 

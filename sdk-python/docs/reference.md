@@ -372,8 +372,17 @@ rows = instruments.load(path)  # parse a downloaded file yourself
   since is re-checked with `If-Modified-Since` at most every `script_master_recheck_minutes`
   (15; `304` keeps it). If a re-check fails (network error, timeout, HTTP 5xx) the cached file is
   returned with one WARNING per failed re-check, and the server is asked again at most once per
-  `script_master_recheck_minutes`; a first or `force=True` download still raises. The rows are
-  re-parsed on every call. `download_instruments(exchange, dest_dir=None, *, force=False)` only
+  `script_master_recheck_minutes`; a first or `force=True` download still raises. When many
+  callers need one file at once, one downloads and the others wait and use its file with no request of
+  their own (one slot per exchange, `script_master_base_url` and resolved path, kept across clients and
+  event loops; from 2.4.0). After two failed downloads of its kind (full or conditional) since a waiter arrived, it
+  raises a copy of the later error (always a `TradeSmartError`) without a request. A second download can
+  still happen in another event loop, in blocking clients (one per process), in another process, for
+  `force=True`, and after a failure. A cancelled async call raises at once, but the download it started
+  goes on to its end and may still write the file. Every client clips its connect and read timeouts to
+  `script_master_timeout` for these downloads (async clients also stop at the cap), so a `read_timeout`
+  above 300 is clipped even at the default cap. The rows are re-parsed on every call.
+  `download_instruments(exchange, dest_dir=None, *, force=False)` only
   downloads and returns the `pathlib.Path` (into `dest_dir`, `~` expanded, else
   `ClientConfig.instruments_dir`); it does not parse the file. The column layout is undocumented,
   so parsing is purely header-driven (first non-blank row; delimiter detected among `,` `|` tab `;`).
@@ -645,7 +654,7 @@ logging.getLogger("tradesmart").setLevel(logging.DEBUG)  # per-request lines
 | `order_rate_limit_per_second` | `10` | Order calls (place, modify, cancel, exit) per second the client sends (integer 1 to 30). Most TradeSmart accounts are limited to 10; a higher rate needs an exchange-approved strategy and its algo ID, so a value above 10 requires `algo_id` (else `ConfigurationError`). |
 | `order_rate_limit_per_minute` | `600` | Order calls (place, modify, cancel, exit) per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart allows 600 per user per minute, modifications and cancellations included; lower it if your account is still on a lower limit. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
 | `algo_id` | `None` | Exchange-approved algo ID, sent as `algo_id` on every `PlaceOrder` and `ModifyOrder` (so on every `place_sliced_order` slice); the per-call `algo_id=` of `place_order`, `modify_order` and `place_sliced_order` overrides it. TradeSmart requires it for more than 10 orders per second. A non-blank string or `None`. Not sent on any other endpoint. |
-| `user_agent` | `"tradesmart-python/2.3.0"` | `User-Agent` for REST, script-master and WebSocket requests. The SDK token `tradesmart-python/<version>` is always sent: a value without it is sent as `"<your value> tradesmart-python/<version>"`. Printable ASCII only: control characters (CR, LF, tab, ...) and non-ASCII text are rejected with `ConfigurationError`. |
+| `user_agent` | `"tradesmart-python/2.4.0"` | `User-Agent` for REST, script-master and WebSocket requests. The SDK token `tradesmart-python/<version>` is always sent: a value without it is sent as `"<your value> tradesmart-python/<version>"`. Printable ASCII only: control characters (CR, LF, tab, ...) and non-ASCII text are rejected with `ConfigurationError`. |
 | `log_payloads` | `False` | Log (redacted) request payloads at DEBUG. |
 | `check_token_expiry` | `True` | Raise `AuthenticationError` locally when the held `AccessToken` has passed `expires_at` (TradeSmart's 06:00 IST rule). `False` lets the server decide. |
 | `heartbeat_interval` | `30.0` | Seconds between stream heartbeats; `2×` this is the dead-socket timeout and the "stable connection" time. |
@@ -659,13 +668,15 @@ logging.getLogger("tradesmart").setLevel(logging.DEBUG)  # per-request lines
 | `stream_backlog_limit` | `1000` | Once this many messages (or more) wait for your stream code, market-data updates for the same instrument are merged (`>= 1`). |
 | `script_master_refresh_time` | `"07:00"` | IST time (`HH:MM`) at which TradeSmart regenerates the script-master files; a cached file written before the most recent refresh is downloaded again. **Placeholder: observed (files carry `Last-Modified` 01:30 GMT), not yet confirmed by TradeSmart.** |
 | `script_master_recheck_minutes` | `15` | Minutes between conditional re-checks (`If-Modified-Since`) of a cached script-master file the server had not regenerated since the last refresh; in between the file is used as is (integer `>= 1`). |
+| `script_master_timeout` | `300` | Seconds for one script-master download, from sending the request to the end of the body; number above 0, at most 300. Python only. |
 | `instruments_dir` | `None` | Folder for the cached script master when no `dest_dir` is given (`None`: `~/.cache/tradesmart`); a non-empty path, `~` expanded. |
 
 All timeouts, backoff values, the heartbeat interval and `keepalive_expiry` must be finite
 numbers `> 0`; `order_rate_limit_max_wait` a finite number `>= 0` (NaN and infinity raise
 `ConfigurationError`). `order_rate_limit_per_second` is an integer from 1 to 30 (above 10 only with `algo_id`, a non-blank string). `order_rate_limit_per_minute` is an integer from 1 to 600, at least `order_rate_limit_per_second`. `max_retries`, `reconnect_max_attempts` (or `None`), `max_connections`,
 `max_keepalive_connections`, `stream_backlog_limit` and `script_master_recheck_minutes` must be
-integers (a float or a bool is rejected). The URLs, `user_agent` and
+integers (a float or a bool is rejected). `script_master_timeout` is at most 300 seconds.
+The URLs, `user_agent` and
 `script_master_refresh_time` must be strings; `log_payloads` and `check_token_expiry` must be
 `True` or `False`. A wrong type raises `ConfigurationError` too.
 

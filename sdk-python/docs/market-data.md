@@ -57,6 +57,7 @@ rows = instruments.load(path)  # parse a downloaded file yourself
   cached script master; re-check failed: …"). The server is asked again at most once every
   `script_master_recheck_minutes`; calls in between use the cached file without a request. A
   first download, or `force=True`, still raises.
+- **Many clients at once.** When many clients ask for the same file together (an empty folder, or the first calls after the daily refresh), one downloads and the rest wait and use its file; see the reference for the limits.
 - `download_instruments(exchange, dest_dir=None, *, force=False)` only downloads and returns the
   file's path (into `dest_dir`, `~` expanded, else `instruments_dir`, else the user cache
   folder); `force=True` downloads again.

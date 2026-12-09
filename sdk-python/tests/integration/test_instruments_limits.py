@@ -6,8 +6,10 @@ clients run sync and async against ``httpx.MockTransport`` with a streamed body.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import struct
+import time
 import zipfile
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -18,7 +20,13 @@ import pytest
 import tradesmart.instruments as instruments
 from tests.integration.test_instruments import SAMPLE
 from tests.integration.test_script_master_freshness import Clock, past, written
-from tradesmart import AsyncTradeSmart, RequestTimeoutError, ResponseParseError, TradeSmart
+from tradesmart import (
+    AsyncTradeSmart,
+    ClientConfig,
+    RequestTimeoutError,
+    ResponseParseError,
+    TradeSmart,
+)
 from tradesmart._transport import limits
 
 MODES = ["sync", "async"]
@@ -48,10 +56,12 @@ def chunked(content: bytes, size: int = 256) -> list[bytes]:
 
 
 class Server:
-    """``MockTransport`` handler serving ``content`` in chunks; records the requests."""
+    """``MockTransport`` handler serving ``content`` in chunks after ``delay`` seconds; records
+    the requests."""
 
-    def __init__(self, content: bytes) -> None:
+    def __init__(self, content: bytes, *, delay: float = 0.0) -> None:
         self.content = content
+        self.delay = delay
         self.asynchronous = False
         self.requests: list[httpx.Request] = []
 
@@ -60,9 +70,11 @@ class Server:
         chunks = chunked(self.content)
 
         def sync_body() -> Iterator[bytes]:
+            time.sleep(self.delay)
             yield from chunks
 
         async def async_body() -> AsyncIterator[bytes]:
+            await asyncio.sleep(self.delay)
             for chunk in chunks:
                 yield chunk
 
@@ -71,14 +83,18 @@ class Server:
         return httpx.Response(200, content=sync_body())
 
 
-async def download(mode: str, server: Server, folder: Path) -> Path:
+async def download(
+    mode: str, server: Server, folder: Path, *, config: ClientConfig | None = None
+) -> Path:
     if mode == "sync":
         http = httpx.Client(transport=httpx.MockTransport(server))
-        with TradeSmart("TEST123", access_token="t", http_client=http) as client:
+        with TradeSmart("TEST123", access_token="t", config=config, http_client=http) as client:
             return client.download_instruments("NSE", folder)
     server.asynchronous = True
     ahttp = httpx.AsyncClient(transport=httpx.MockTransport(server))
-    async with AsyncTradeSmart("TEST123", access_token="t", http_client=ahttp) as aclient:
+    async with AsyncTradeSmart(
+        "TEST123", access_token="t", config=config, http_client=ahttp
+    ) as aclient:
         return await aclient.download_instruments("NSE", folder)
 
 
@@ -134,6 +150,37 @@ async def test_download_past_deadline_keeps_the_cached_file(
     assert len(server.requests) == 1
     assert "If-Modified-Since" in server.requests[0].headers
     assert path.read_text(encoding="utf-8") == SAMPLE
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_download_capped_by_script_master_timeout(mode: str, tmp_path: Path) -> None:
+    started = time.monotonic()
+    with pytest.raises(RequestTimeoutError) as info:
+        await download(
+            mode,
+            Server(deflated(SAMPLE), delay=1.0),
+            tmp_path / "out",
+            config=ClientConfig(script_master_timeout=0.2),
+        )
+    assert str(info.value) == "script_master: request timed out"
+    # async stops at the cap; sync checks after the first chunk arrives (one read wait late)
+    assert time.monotonic() - started < (0.9 if mode == "async" else 1.9)
+    assert nothing_written(tmp_path / "out")
+
+
+async def test_async_cap_keeps_the_cached_file_on_a_recheck(tmp_path: Path, monkeypatch) -> None:
+    path = written(tmp_path / "NSE_symbols.txt", past(6, 55))  # older than the refresh
+    Clock(monkeypatch, past(10, 0))
+    server = Server(deflated(MEMBER), delay=1.0)
+    config = ClientConfig(script_master_timeout=0.2)
+    assert await download("async", server, tmp_path, config=config) == path
+    assert path.read_text(encoding="utf-8") == SAMPLE  # the cached file, not the slow download
+
+
+def test_sync_request_timeouts_clipped_to_the_cap() -> None:
+    with httpx.Client() as http:
+        inst = instruments.Instruments(http, ClientConfig(script_master_timeout=2.0))
+        assert (inst._timeout.connect, inst._timeout.read) == (2.0, 2.0)
 
 
 @pytest.mark.parametrize("mode", MODES)

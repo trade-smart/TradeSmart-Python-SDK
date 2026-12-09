@@ -4,6 +4,45 @@ All notable changes to the `tradesmart` Python SDK are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] — 2026-12-09
+
+Default `User-Agent`: `tradesmart-python/2.4.0`. A minor release: the parsed script master is kept
+once per process instead of once per client, and one script-master download serves a whole burst of
+clients. One new optional setting, `script_master_timeout`; no other API change.
+
+### Changed
+
+- **One parsed script master per process.** The parsed script master used by `place_sliced_order`,
+  `option_greeks` and the analytics snapshot, and by the streams' live option chain, is now shared
+  by every client and stream in the process: one index per exchange and file, keyed by (exchange,
+  resolved path), parsed again once when the file changes. Before, every client kept its own copy:
+  a service holding thousands of clients used about 88 MB and 0.47 s of CPU per client on a
+  ~90,000-row NFO master. Concurrent first calls, from threads, asyncio tasks and different event
+  loops, share one parse. The shared index is kept while any client or stream holds it; once none
+  does it is freed, and the next client parses the file again. The index's rows are read-only views. `instruments()` is unchanged and
+  still returns a fresh list.
+- **One script-master download per burst.** When many clients need the same script-master file at the same
+  moment (an empty `instruments_dir`, or the first calls after the daily refresh), one of them downloads and the
+  others wait and then use its file with no request of their own. A waiter that finds a download finished after it
+  arrived uses it with no request; this holds across clients, asyncio tasks, threads and event loops.
+  The slot is (exchange, `script_master_base_url`, resolved path): clients of different servers never wait for
+  each other's downloads (they still see each other's file through the folder, as today). A second download can
+  still happen in another event loop, by blocking clients (one per process), in another process, after a failed download (one more attempt),
+  for `force=True`, and for the small `If-Modified-Since` re-check. Admitted changes: after two failed downloads of
+  its kind since a caller arrived, a waiting caller raises a copy of the later error without sending a request (always
+  a `TradeSmartError`, with nothing from the client that downloaded); in an outage a waiter can wait for up to two
+  failed downloads; a cancelled async call raises at once but its download goes on; a forced call may wait for another
+  download and may return without its own request when a forced download that started after it arrived succeeded;
+  a client closed while waiting raises `ConfigurationError` unless a download succeeded meanwhile; clients sharing a
+  slot with different `script_master_recheck_minutes` or `script_master_refresh_time` can answer each other's
+  waiters (a waiter accepts another client's fresh re-plan or 304).
+
+### Added
+
+- **`script_master_timeout`** (`ClientConfig`, number above 0 and at most 300, default 300): the cap on the network part
+  of one script-master download, from sending the request to the end of the body. Every client clips its connect and read timeouts to it (async clients also stop at the cap),
+  so a `read_timeout` above 300 is clipped even at the default cap. On timeout the caller gets `RequestTimeoutError`. Python only; other SDKs keep the fixed 300 s.
+
 ## [2.3.0] — 2026-12-08
 
 Default `User-Agent`: `tradesmart-python/2.3.0`. A minor release: the client-side order rate limit

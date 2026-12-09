@@ -6,6 +6,7 @@ integer setting never accepts a float (NaN included) or a bool.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -107,3 +108,18 @@ def test_user_agent_with_spaces_and_punctuation_is_fine() -> None:
 
 def test_instruments_dir_path_still_accepted(tmp_path: Path) -> None:
     assert ClientConfig(instruments_dir=tmp_path).instruments_dir == tmp_path
+
+
+def test_script_master_timeout_default_and_bounds() -> None:
+    assert ClientConfig().script_master_timeout == 300.0
+    assert ClientConfig(script_master_timeout=25).script_master_timeout == 25
+    assert ClientConfig(script_master_timeout=300.0).script_master_timeout == 300.0
+
+
+@pytest.mark.parametrize("bad", [0, -1, 300.5, math.nan, math.inf, True, "25", None])
+def test_script_master_timeout_rejected(bad: object) -> None:
+    with pytest.raises(ConfigurationError) as info:
+        ClientConfig(script_master_timeout=bad)  # type: ignore[arg-type]
+    assert (
+        str(info.value) == "script_master_timeout must be a finite number above 0 and at most 300"
+    )

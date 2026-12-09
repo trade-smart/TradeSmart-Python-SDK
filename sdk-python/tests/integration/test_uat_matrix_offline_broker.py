@@ -32,7 +32,7 @@ from tests.live_orders.uat_matrix.guard import STOP_REASON, Guard, StopRun
 from tests.live_orders.uat_matrix.ledger import LEDGER_NAME, Ledger
 from tests.live_orders.uat_matrix.pricing import PriceSnapshot
 from tests.live_orders.uat_matrix.sdk_under_test import PythonSdk
-from tradesmart.errors import RateLimitError, RequestValidationError
+from tradesmart.errors import RateLimitError, RequestValidationError, TradeSmartError
 from tradesmart.models.base import IST
 from tradesmart.testing import OfflineBroker, drills
 
@@ -104,6 +104,11 @@ def _rig(tmp_path: Path, *, max_open: int = 50, now: datetime = MORNING) -> Iter
         _instruments(market)
         hold_every_stock(market)  # CNC SELL cases need holdings
         client = market.install(broker.client())
+        # The SDK's own order limiter waits on the session's clock, the one its order pacer
+        # paces on (a live run shares the real one); the response deadline stays real, since
+        # other threads' fake sleeps move the fake clock while a request is in flight.
+        client._transport.use_time(t.clock, t.sleep)
+        client._transport._clock = time.monotonic
         run_dir = tmp_path / RUN_ID
         run_dir.mkdir()
         session = gate.MatrixSession(
@@ -146,6 +151,40 @@ def _one(role: str, prctyp: str = "LMT", ret: str = "DAY", side: str = "BUY") ->
     )
 
 
+def _why(results: list[batch.CaseResult]) -> str:
+    """Every case not PASS or RECORD with its reason, status and recorded notes (a failure on
+    a CI runner is diagnosable from the assertion message alone)."""
+    return "\n".join(
+        f"{r.case_id}: {r.verdict}: {r.reason} (status {r.status}, issue {r.issue}, "
+        f"notes {r.record.get('notes')})"
+        for r in results
+        if r.verdict not in (batch.PASS, batch.RECORD)
+    )
+
+
+def test_the_rig_runs_the_sdk_s_own_order_limiter_on_the_session_clock(rig: Rig) -> None:
+    """The rig's order pacer runs on the fake clock, so a batch's order calls burst in real time
+    (cancels: 4 threads, no real-time pacer); on the real clock the SDK's own limiter was the
+    only real pacer, its waits ran within a clock tick of its 1 s cap, and a slow runner pushed
+    one over: a cancel refused (CI, Windows, Python 3.12, 2026-12-08: CANCEL_RATE_LIMITED, FAIL).
+    As in a live run, where both share the real clock, the SDK's limiter waits on the session's
+    clock: 11 order calls in a row wait about a second of session time."""
+    start = rig.session.clock()
+    for n in range(11):  # one above the SDK's 10 a second
+        with pytest.raises(TradeSmartError) as raised:  # unknown order: the broker's answer
+            rig.session.client.cancel_order(f"9{n:05d}")
+        assert not isinstance(raised.value, RateLimitError)
+    assert rig.session.clock() - start >= 0.9
+
+
+def test_the_batch_failure_message_names_each_case_s_reason_and_notes() -> None:
+    results = [
+        batch.CaseResult("a", batch.PASS, "fine"),
+        batch.CaseResult("b", batch.FAIL, "it broke", status="OPEN", record={"notes": {"k": 1}}),
+    ]
+    assert _why(results) == "b: fail: it broke (status OPEN, issue None, notes {'k': 1})"
+
+
 # -- a 25-case batch -------------------------------------------------------------------------------
 
 
@@ -154,7 +193,7 @@ def test_a_25_case_batch_places_observes_cancels_and_records_one_line_each(rig: 
     results = batch.run_batch(rig.run, batch_cases)
     assert [r.case_id for r in results] == [c.id for c in batch_cases]
     verdicts = {r.case_id: r.verdict for r in results}
-    assert set(verdicts.values()) <= {batch.PASS, batch.RECORD}, verdicts
+    assert set(verdicts.values()) <= {batch.PASS, batch.RECORD}, _why(results)
     assert verdicts["shapes-nse-b-cnc-lmt-day-buy"] == batch.PASS
     assert verdicts["shapes-nse-b-cnc-lmt-ioc-buy"] == batch.PASS  # cancelled by the exchange
     assert verdicts["shapes-nse-b-cnc-lmt-eos-buy"] == batch.PASS  # documented refusal

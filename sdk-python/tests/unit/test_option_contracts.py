@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
+from typing import cast
 
 import pytest
 
@@ -603,9 +604,12 @@ def test_instrument_row_finds_any_instrument_trimmed_and_case_insensitive() -> N
     option = _row("NIFTY26N2524000CE", "OPTIDX", "25-NOV-2026", "CE", "24000")
     index = build_contract_index([equity, future, option])
 
-    assert index.instrument_row("ITC-EQ") is equity
-    assert index.instrument_row("  nifty26novfut ") is future
-    assert index.instrument_row("nifty26n2524000ce") is option
+    assert index.instrument_row("ITC-EQ") == equity
+    assert index.instrument_row("ITC-EQ") is not equity
+    assert index.instrument_row("  nifty26novfut ") == future
+    assert index.instrument_row("  nifty26novfut ") is not future
+    assert index.instrument_row("nifty26n2524000ce") == option
+    assert index.instrument_row("nifty26n2524000ce") is not option
     assert index.instrument_row("NIFTY26DECFUT") is None
     assert index.instrument_row("   ") is None
 
@@ -618,5 +622,41 @@ def test_instrument_row_first_row_wins_and_blank_names_are_skipped() -> None:
     blank = _row("  ", "EQ", "")
     index = build_contract_index([blank, first, second])
 
-    assert index.instrument_row("NIFTY26NOVFUT") is first
+    assert index.instrument_row("NIFTY26NOVFUT") == first
+    assert index.instrument_row("NIFTY26NOVFUT") is not first
     assert index.instrument_row("") is None
+
+
+def test_contract_index_tables_and_rows_are_read_only() -> None:
+    from tradesmart._option_contracts import build_contract_index
+
+    equity = _row("ITC-EQ", "EQ", "")
+    future = _row("NIFTY26NOVFUT", "FUTIDX", "26-NOV-2026")
+    option = _row("NIFTY26N2524000CE", "OPTIDX", "25-NOV-2026", "CE", "24000")
+    index = build_contract_index([equity, future, option])
+
+    with pytest.raises(TypeError):
+        cast("dict[str, object]", index.instruments)["X"] = {}
+    with pytest.raises(TypeError):
+        cast("dict[str, object]", index.options)["X"] = ()
+    with pytest.raises(TypeError):
+        cast("dict[tuple[str, str], object]", index.futures)[("X", "Y")] = ()
+    with pytest.raises(TypeError):
+        cast("dict[tuple[str, str], object]", index.option_series)[("X", "Y")] = ()
+    row = index.instrument_row("ITC-EQ")
+    assert row is not None
+    with pytest.raises(TypeError):
+        cast("dict[str, str]", row)["Token"] = "9"
+    assert row["Token"] == equity["Token"]
+
+
+def test_contract_index_uses_one_view_per_row() -> None:
+    from tradesmart._option_contracts import build_contract_index
+
+    option = _row("NIFTY26N2524000CE", "OPTIDX", "25-NOV-2026", "CE", "24000")
+    index = build_contract_index([option])
+
+    view = index.instrument_row("NIFTY26N2524000CE")
+    assert view is not None
+    assert view is index.option_rows("NIFTY26N2524000CE")[0]
+    assert view is index.option_series[("NIFTY", "NFO")][0]

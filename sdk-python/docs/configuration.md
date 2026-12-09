@@ -35,7 +35,7 @@ client = TradeSmart.from_env(config=config)
 | `order_rate_limit_per_second` | `10` | Order calls (place, modify, cancel, exit) per second the client sends (integer 1 to 30); a rate above 10 needs an exchange-approved strategy and algo ID, so it requires `algo_id` (else `ConfigurationError`). |
 | `order_rate_limit_per_minute` | `600` | Order calls (place, modify, cancel, exit) per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart allows 600 per user per minute, modifications and cancellations included; lower it if your account is still on a lower limit. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
 | `algo_id` | `None` | Exchange-approved algo ID, sent as `algo_id` on every `PlaceOrder` and `ModifyOrder` (every `place_sliced_order` slice too); a per-call `algo_id=` overrides it. A non-blank string or `None`. |
-| `user_agent` | `"tradesmart-python/2.3.0"` | `User-Agent` header; `tradesmart-python/<version>` is always included. Printable ASCII only: control characters and non-ASCII text are rejected. |
+| `user_agent` | `"tradesmart-python/2.4.0"` | `User-Agent` header; `tradesmart-python/<version>` is always included. Printable ASCII only: control characters and non-ASCII text are rejected. |
 | `log_payloads` | `False` | Log (redacted) request payloads at DEBUG. |
 | `check_token_expiry` | `True` | Refuse calls locally once a held `AccessToken` passed 06:00 IST. `False` lets the server decide. |
 | `heartbeat_interval` | `30.0` | Seconds between stream heartbeats; twice this without any frame means a dead connection. |
@@ -49,6 +49,7 @@ client = TradeSmart.from_env(config=config)
 | `stream_backlog_limit` | `1000` | Waiting stream messages at which price/depth updates start to be merged. |
 | `script_master_refresh_time` | `"07:00"` | IST time of TradeSmart's daily script-master refresh. **Observed, pending confirmation by TradeSmart.** |
 | `script_master_recheck_minutes` | `15` | Minutes between re-checks of a cached script master the server has not regenerated yet (also during an outage). |
+| `script_master_timeout` | `300` | Seconds for one script-master download, from sending the request to the end of the body (Python only). |
 | `instruments_dir` | `None` | Folder for the cached script master when no `dest_dir` is given (`None`: `~/.cache/tradesmart`); `~` is expanded. |
 
 All timeouts, backoff values, the heartbeat interval and `keepalive_expiry` must be finite
@@ -56,7 +57,7 @@ numbers greater than 0, and `order_rate_limit_max_wait` a finite number `>= 0` (
 infinity raise `ConfigurationError`). `max_retries`, `reconnect_max_attempts` (or `None`),
 `max_connections`, `max_keepalive_connections`, `stream_backlog_limit` and
 `script_master_recheck_minutes` must be whole numbers (`int`; a float or a bool is rejected).
-The URLs, `user_agent` and `script_master_refresh_time` must be text, and `log_payloads` and
+`script_master_timeout` is at most 300 seconds. The URLs, `user_agent` and `script_master_refresh_time` must be text, and `log_payloads` and
 `check_token_expiry` `True` or `False`. A wrong type raises `ConfigurationError` too.
 
 **Values pending confirmation by TradeSmart.** `max_connections` and

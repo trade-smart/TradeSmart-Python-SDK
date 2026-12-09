@@ -1,7 +1,7 @@
 # TradeSmart SDK behaviour contract
 
 Language-neutral contract for every TradeSmart API V2 SDK. An SDK that follows this document
-behaves like the reference implementation, the Python SDK 2.3.0 (`sdk-python/`), without its code
+behaves like the reference implementation, the Python SDK 2.4.0 (`sdk-python/`), without its code
 being read. Python names are used for examples; other languages translate them (section 2).
 
 Keywords: **must** = required for conformance; **should** = recommended; **may** = optional.
@@ -549,7 +549,7 @@ Python reference: `_transport/sync_http.py`, `_transport/async_http.py`, `_trans
 | Authorize | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` |
 | Script master | `GET https://v2api.tradesmartonline.in/{EXCH}_symbols.txt.zip` |
 | `Authorization` | `Bearer <access_token>` on every REST call except `GenAcsTok` through `generate_session()` (none); `request()` always sends it (2.5) |
-| `User-Agent` | `tradesmart-<lang>/<version>` (Python 2.3.0: `tradesmart-python/2.3.0`) on REST, WebSocket handshake and script-master downloads. A configured `user_agent` without this token gets it appended after a space. `user_agent` must be printable ASCII (U+0020 to U+007E): a control or non-ASCII character → `ConfigurationError` when the configuration is created (value never echoed). |
+| `User-Agent` | `tradesmart-<lang>/<version>` (Python 2.4.0: `tradesmart-python/2.4.0`) on REST, WebSocket handshake and script-master downloads. A configured `user_agent` without this token gets it appended after a space. `user_agent` must be printable ASCII (U+0020 to U+007E): a control or non-ASCII character → `ConfigurationError` when the configuration is created (value never echoed). |
 | Content-Type | none required |
 
 All base URLs are configurable (12); `http(s)://` and `ws(s)://` schemes are validated.
@@ -1384,6 +1384,10 @@ Python reference: `instruments.py`, `_contract_cache.py`.
   header), no `Authorization`, REST timeouts, no retries, no rate limit. Redirects are never
   followed, also on an injected HTTP client that follows them (3.1): a 3xx is a
   `ResponseParseError` (the body is not a zip).
+- Concurrent downloads of one file may be serialized per file, and a caller that finds a download finished
+  after it arrived uses it (Java and .NET already). No caller's own request is repeated; after two failed
+  downloads of their kind (full or conditional), waiting callers raise the later error. Python does both from
+  2.4.0.
 - From the zip use the `.txt` member whose base name starts with the exchange code, else the
   first `.txt` (both the `.txt` suffix and the exchange prefix are matched case-insensitively);
   member paths are never used for writing. No `.txt` / bad zip → `ResponseParseError`.
@@ -1394,7 +1398,9 @@ Python reference: `instruments.py`, `_contract_cache.py`.
   now.
 - Errors: 401/403 `AuthenticationError`, 404 `NotFoundError`, 429 `RateLimitError`, ≥ 500
   `ServerError`, other ≥ 400 `APIError` (body redacted, ≤ 500 chars); timeouts
-  `RequestTimeoutError`, other failures `NetworkError`.
+  `RequestTimeoutError`, other failures `NetworkError`. The network part of one download, from
+  sending the request to the end of the body, takes at most 300 s (Python from 2.4.0: the
+  optional `script_master_timeout` of 12, which may lower it).
 
 ### 8.2 Freshness
 
@@ -1461,14 +1467,16 @@ for options and `FUT` for futures (`FUTIDX`, `FUTSTK`, `FUTCOM`).
 
 ### 8.4 Parsed-row cache (used by `option_greeks` and `place_sliced_order`)
 
-Per client and exchange, an index of option rows by upper-cased `TradingSymbol` and future rows
+Per exchange and script-master file, an index of option rows by upper-cased `TradingSymbol` and future rows
 by upper-cased (`Symbol`, `Exchange`), each in file order. It also keeps the first row of every
 instrument (equity, future, option, any other) by trimmed, upper-cased `TradingSymbol`: the
 contract `place_sliced_order` resolves (5.7). The future rows looked up for an
 option are those of every symbol 10.4 may use, the option's own `Symbol` first and then the
 `OPT`→`FUT` fallback symbol, so the cached path selects the same future as a scan of every row.
 Keyed by (path, mtime in ns, size): a refreshed file is parsed again and the old entry dropped
-(one entry per exchange). Concurrent first calls parse once. `instruments()` does not use it and
+(one entry per exchange and file). Concurrent first calls parse once. The cache may be process-wide,
+shared by every client for the same (exchange, resolved file), as Python is from 2.4.0 (owner,
+2026-12-08); per client stays allowed. Results and errors are the same either way. `instruments()` does not use it and
 always returns a fresh list.
 
 ---
@@ -2128,6 +2136,7 @@ Python reference: `config.py`. Vectors: `config_defaults.json`.
 | `stream_backlog_limit` | 1000 | integer ≥ 1 |
 | `script_master_refresh_time` | `"07:00"` (IST) | string `HH:MM`, 24-hour |
 | `script_master_recheck_minutes` | 15 | integer ≥ 1 |
+| `script_master_timeout` | 300 | number > 0 and ≤ 300; Python only (optional for other SDKs, which keep the fixed 300 s): the cap in seconds on the network part of one script-master download |
 | `instruments_dir` | null (the user cache folder, `~/.cache/tradesmart` in Python) | a non-empty path or null (a leading `~` is expanded); the script-master folder when no `dest_dir` is given (8.1) |
 
 Configuration is immutable; invalid values raise `ConfigurationError` when the configuration is

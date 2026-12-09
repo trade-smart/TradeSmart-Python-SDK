@@ -37,8 +37,8 @@ with TradeSmart.from_env() as client:
 The result is a `tradesmart.OptionGreeks` with the Greeks and every input the SDK used (option
 price, underlying price, `forward`, the rate, the expiry instant), so you can explain a number.
 The SDK fetches what you do not supply: the instrument list and at most two `quote()` calls (the
-option and its future). The parsed instrument list is kept on the client, one copy per exchange,
-and read again only when the script-master file changes (after TradeSmart's daily refresh or
+option and its future). The parsed instrument list is shared by every client in the process, one copy per exchange and
+file, and read again only when the script-master file changes (after TradeSmart's daily refresh or
 `download_instruments(force=True)`), so repeated calls do not re-parse it; `instruments()` itself
 still returns a fresh list each time. Each call still makes its quotes, so for many contracts use
 the bulk route in [Greeks for a whole chain](#greeks-for-a-whole-chain).

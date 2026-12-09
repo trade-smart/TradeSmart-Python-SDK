@@ -78,6 +78,9 @@ class ClientConfig:
     # A cached file the server has not replaced since the last refresh is re-checked with a
     # conditional request at most this often (minutes); in between it is used as is.
     script_master_recheck_minutes: int = 15
+    # Seconds for one script-master download, from sending the request to the end of the body; a
+    # waiting caller can wait for up to two downloads. Python only.
+    script_master_timeout: float = 300.0
     # Folder for the cached script master when no dest_dir is given (None: ~/.cache/tradesmart).
     # A leading ~ is expanded; a relative path is used as given, so it follows the current
     # working folder at each download (an absolute path is recommended).
@@ -140,6 +143,11 @@ class ClientConfig:
             )
         if not _HH_MM.fullmatch(self.script_master_refresh_time):
             raise ConfigurationError("script_master_refresh_time must be HH:MM (24-hour, IST)")
+        timeout = self.script_master_timeout
+        if not _is_number(timeout) or not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise ConfigurationError(
+                "script_master_timeout must be a finite number above 0 and at most 300"
+            )
         max_wait = self.order_rate_limit_max_wait
         if not _is_number(max_wait) or not math.isfinite(max_wait) or max_wait < 0:
             raise ConfigurationError("order_rate_limit_max_wait must be a finite number >= 0")

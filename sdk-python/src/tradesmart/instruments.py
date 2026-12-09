@@ -22,6 +22,7 @@ from typing import IO, TypeVar
 
 import httpx
 
+from tradesmart import _download_lock
 from tradesmart._logging import get_logger
 from tradesmart._transport import limits
 from tradesmart._transport.codec import redact_body
@@ -353,7 +354,17 @@ def find(rows: list[dict[str, str]], **criteria: str) -> list[dict[str, str]]:
 class _InstrumentsBase:
     def __init__(self, config: ClientConfig) -> None:
         self._config = config
-        self._timeout = httpx.Timeout(config.read_timeout, connect=config.connect_timeout)
+        cap = config.script_master_timeout
+        self._timeout = httpx.Timeout(
+            min(config.read_timeout, cap), connect=min(config.connect_timeout, cap)
+        )
+
+    def _deadline(self) -> float:
+        """The ``time.monotonic()`` value the body must be read by: ``script_master_timeout``
+        (at most ``SCRIPT_MASTER_DEADLINE``) seconds from now."""
+        return time.monotonic() + min(
+            self._config.script_master_timeout, limits.SCRIPT_MASTER_DEADLINE
+        )
 
     def _url(self, exchange: Exchange | str) -> str:
         return script_master_url(exchange, base_url=self._config.script_master_base_url)
@@ -374,6 +385,10 @@ class _InstrumentsBase:
 
     def _plan(self, target: Path, force: bool, now: datetime) -> dict[str, str] | None:
         return _request_headers(target, force=force, config=self._config, now=now)
+
+    def _slot_key(self, exchange: Exchange | str, target: Path) -> _download_lock.SlotKey:
+        """The download slot of ``target``: "nse" and "NSE" share one, two servers do not."""
+        return _download_lock.slot_key(_code(exchange), self._config.script_master_base_url, target)
 
     @staticmethod
     def _cached_after_failure(
@@ -436,9 +451,16 @@ class _InstrumentsBase:
 class Instruments(_InstrumentsBase):
     """Blocking script-master helper."""
 
-    def __init__(self, http: httpx.Client, config: ClientConfig) -> None:
+    def __init__(
+        self,
+        http: httpx.Client,
+        config: ClientConfig,
+        *,
+        is_closed: Callable[[], bool] | None = None,
+    ) -> None:
         super().__init__(config)
         self._http = http
+        self._is_closed = is_closed if is_closed is not None else lambda: http.is_closed
 
     def download(
         self,
@@ -456,25 +478,46 @@ class Instruments(_InstrumentsBase):
         (``ClientConfig.script_master_refresh_time``, IST). A file the server had not yet
         regenerated is re-checked with a conditional request at most every
         ``ClientConfig.script_master_recheck_minutes``; ``force`` re-downloads it.
+        Blocking callers in one process that need the same file at once share one download.
         """
+        since = _download_lock.arrival()
         target = _target(exchange, dest_dir, self._config)
-        now = _now()
-        extra = self._plan(target, force, now)
+        extra = self._plan(target, force, _now())
         if extra is None:
             return target
-        try:
-            return self._fetch(exchange, target, extra, now)
-        except _CachedFileGone:
-            _log.debug("cached %s vanished during the re-check; downloading it", target.name)
-            return self._fetch(exchange, target, {}, now)
+
+        def replan() -> _download_lock.Plan | None:
+            now = _now()
+            fresh = self._plan(target, force, now)
+            return None if fresh is None else (fresh, now)
+
+        def fetch(plan: _download_lock.Plan) -> Path:
+            extra, now = plan
+            try:
+                return self._fetch(exchange, target, extra, now)
+            except _CachedFileGone:
+                _log.debug("cached %s vanished during the re-check; downloading it", target.name)
+                return self._fetch(exchange, target, {}, now)
+
+        return _download_lock.run_sync(
+            self._slot_key(exchange, target),
+            since=since,
+            force=force,
+            kind="conditional" if extra else "full",
+            target=target,
+            is_closed=self._is_closed,
+            replan=replan,
+            fetch=fetch,
+        )
 
     def _fetch(
         self, exchange: Exchange | str, target: Path, extra: dict[str, str], now: datetime
     ) -> Path:
         """One GET with ``extra`` headers (conditional when not empty); the body is read within
-        ``MAX_SCRIPT_MASTER_BYTES`` and ``SCRIPT_MASTER_DEADLINE``."""
+        ``MAX_SCRIPT_MASTER_BYTES`` and ``script_master_timeout``, checked after each chunk (each
+        wait for a chunk is bounded by the request timeouts, clipped to the same cap)."""
         request = self._request(self._http, exchange, extra)
-        deadline = time.monotonic() + limits.SCRIPT_MASTER_DEADLINE
+        deadline = self._deadline()
         cause: httpx.RequestError | None = None
         try:
             # never followed, also on injected clients
@@ -505,9 +548,16 @@ class Instruments(_InstrumentsBase):
 class AsyncInstruments(_InstrumentsBase):
     """asyncio script-master helper."""
 
-    def __init__(self, http: httpx.AsyncClient, config: ClientConfig) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        config: ClientConfig,
+        *,
+        is_closed: Callable[[], bool] | None = None,
+    ) -> None:
         super().__init__(config)
         self._http = http
+        self._is_closed = is_closed if is_closed is not None else lambda: http.is_closed
 
     async def download(
         self,
@@ -526,18 +576,46 @@ class AsyncInstruments(_InstrumentsBase):
         regenerated is re-checked with a conditional request at most every
         ``ClientConfig.script_master_recheck_minutes``; ``force`` re-downloads it.
         File work (the freshness check, unzipping, writing) runs in a worker thread so the
-        event loop is not blocked.
+        event loop is not blocked. Callers on one event loop that need the same file at once
+        share one download, which runs to its end even if the caller that started it is
+        cancelled.
         """
+        since = _download_lock.arrival()
         target = _target(exchange, dest_dir, self._config)
-        now = _now()
-        extra = await asyncio.to_thread(self._plan, target, force, now)
-        if extra is None:
+        extra, key = await asyncio.to_thread(self._plan_and_key, exchange, target, force)
+        if extra is None or key is None:
             return target
-        try:
-            return await self._fetch(exchange, target, extra, now)
-        except _CachedFileGone:
-            _log.debug("cached %s vanished during the re-check; downloading it", target.name)
-            return await self._fetch(exchange, target, {}, now)
+
+        async def replan() -> _download_lock.Plan | None:
+            now = _now()
+            fresh = await asyncio.to_thread(self._plan, target, force, now)
+            return None if fresh is None else (fresh, now)
+
+        async def fetch(plan: _download_lock.Plan) -> Path:
+            extra, now = plan
+            try:
+                return await self._fetch(exchange, target, extra, now)
+            except _CachedFileGone:
+                _log.debug("cached %s vanished during the re-check; downloading it", target.name)
+                return await self._fetch(exchange, target, {}, now)
+
+        return await _download_lock.run_async(
+            key,
+            since=since,
+            force=force,
+            kind="conditional" if extra else "full",
+            target=target,
+            is_closed=self._is_closed,
+            replan=replan,
+            fetch=fetch,
+        )
+
+    def _plan_and_key(
+        self, exchange: Exchange | str, target: Path, force: bool
+    ) -> tuple[dict[str, str] | None, _download_lock.SlotKey | None]:
+        """The plan and, only when a request is due, the slot key (both touch the disk)."""
+        extra = self._plan(target, force, _now())
+        return extra, None if extra is None else self._slot_key(exchange, target)
 
     async def read(self, exchange: Exchange | str, read: Callable[[Path], Awaitable[_T]]) -> _T:
         """Download (or reuse) the script master of ``exchange`` and ``read`` it.
@@ -559,29 +637,33 @@ class AsyncInstruments(_InstrumentsBase):
     async def _fetch(
         self, exchange: Exchange | str, target: Path, extra: dict[str, str], now: datetime
     ) -> Path:
-        """One GET with ``extra`` headers (conditional when not empty); the body is read within
-        ``MAX_SCRIPT_MASTER_BYTES`` and ``SCRIPT_MASTER_DEADLINE``."""
+        """One GET with ``extra`` headers (conditional when not empty); sending and reading the
+        body together take at most ``script_master_timeout``, the body at most
+        ``MAX_SCRIPT_MASTER_BYTES``. Unzipping and writing run after, outside that cap."""
         request = self._request(self._http, exchange, extra)
-        deadline = time.monotonic() + limits.SCRIPT_MASTER_DEADLINE
+        deadline = self._deadline()
         cause: httpx.RequestError | None = None
         try:
-            # never followed, also on injected clients
-            response = await self._http.send(request, stream=True, follow_redirects=False)
-            try:
-                body = await aread_body(
-                    response.aiter_bytes(),
-                    max_bytes=limits.MAX_SCRIPT_MASTER_BYTES,
-                    deadline=deadline,
-                    clock=time.monotonic,
-                )
-            finally:
-                await response.aclose()
+            async with asyncio.timeout(self._config.script_master_timeout):
+                # never followed, also on injected clients
+                response = await self._http.send(request, stream=True, follow_redirects=False)
+                try:
+                    body = await aread_body(
+                        response.aiter_bytes(),
+                        max_bytes=limits.MAX_SCRIPT_MASTER_BYTES,
+                        deadline=deadline,
+                        clock=time.monotonic,
+                    )
+                finally:
+                    await response.aclose()
         except httpx.RequestError as exc:  # TransportError, DecodingError, TooManyRedirects
             error = _transport_error(exc)
             cause = exc
         except BodyLimitError as exc:
             if exc.kind == "ResponseTooLarge":
                 raise _download_too_large() from None
+            error = _timed_out()
+        except TimeoutError:  # the script_master_timeout cap (asyncio.timeout)
             error = _timed_out()
         else:
             return await asyncio.to_thread(
