@@ -24,6 +24,7 @@ from tests.integration.test_live_chain_async import (
     _tick,
     _window_keys,
     nifty_broker,
+    sensex_broker,
 )
 from tests.integration.ws_server import wait_until_sync
 from tradesmart import RequestTimeoutError, SubscriptionLimitError, TradeSmartError
@@ -87,6 +88,15 @@ def test_sync_chain_rows_and_recenter() -> None:
         with pytest.raises(TradeSmartError, match="closed"):
             chain.recenter(25000)
     assert broker.requests == []  # the script master is the only HTTP traffic
+
+
+def test_sync_chain_opens_by_common_name_and_recentres() -> None:
+    with sensex_broker() as broker, broker.stream() as stream:
+        chain = stream.option_chain("BFO", " sensex ", strike=84000, count=1)
+        assert chain.symbol == "SENSEX"
+        chain.recenter(83900)
+        assert [r.token for r in chain.rows()] == ["70000", "70001", "70002", "70003"]
+        assert chain.snapshot().tradingsymbol == "SENSEX"
 
 
 def test_on_update_runs_on_callback_thread() -> None:

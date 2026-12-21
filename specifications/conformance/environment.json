@@ -1,0 +1,2944 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {},
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "not_set_is_production"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "not_set_from_env_without_variable_is_production"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {
+          "environment": "production"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_keeps_the_defaults"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_replaces_the_defaults"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://proxy.example/api",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://proxy.example/api",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_keeps_a_hand_set_base_url"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "ws://127.0.0.1:8765/"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "ws_url": "ws://127.0.0.1:8765/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_keeps_a_hand_set_ws_url"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2/",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_base_url_with_trailing_slash_counts_as_the_default"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use the production host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api.tradesmartonline.in/other",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_the_production_host_in_base_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use the production host in ws_url"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "ws_url": "wss://V2API.tradesmartonline.in/x/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_the_production_host_in_ws_url_any_case"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use the production host in authorize_url"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://v2api.tradesmartonline.in:443/OAuthlogin/x",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_the_production_host_in_authorize_url_with_a_port"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use the production host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api.tradesmartonline.in./NorenWClientAPIv2",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_the_production_host_with_a_trailing_dot"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api。tradesmartonline.in/NorenWClientAPIv2",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_unicode_full_stop_host_in_base_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in ws_url"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "ws_url": "wss://v2api．tradesmartonline.in/NorenWSAPI/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_unicode_full_stop_host_in_ws_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in authorize_url"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://v2api｡tradesmartonline.in/OAuthlogin/authorize/oauth",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_unicode_full_stop_host_in_authorize_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://prøxy.example/api",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_non_ascii_proxy_host"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in ws_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api.tradesmartonline.in/other",
+          "environment": "sandbox",
+          "ws_url": "wss://v2api。tradesmartonline.in/x/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_non_ascii_test_comes_before_the_production_host_test"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://prøxy.example/api",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://prøxy.example/api"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_keeps_a_non_ascii_host"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://proKy.example/api",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_kelvin_sign_host_in_base_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in ws_url"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "ws_url": "wss://proKy.example/x/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_kelvin_sign_host_in_ws_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in authorize_url"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://proKy.example/OAuthlogin/authorize/oauth",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_kelvin_sign_host_in_authorize_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api%2Etradesmartonline.in/NorenWClientAPIv2",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_percent_encoded_host_in_base_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in ws_url"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "ws_url": "wss://v2api%2Etradesmartonline.in/NorenWSAPI/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_percent_encoded_host_in_ws_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in authorize_url"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://v2api%2Etradesmartonline.in/OAuthlogin/authorize/oauth",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_percent_encoded_host_in_authorize_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api.tradesmartonline.in\\@x.example/api",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_backslash_user_info_host_in_base_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in ws_url"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "ws_url": "wss://v2api.tradesmartonline.in\\@x.example/x/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_backslash_user_info_host_in_ws_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in authorize_url"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://v2api.tradesmartonline.in\\@x.example/oauth",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_backslash_user_info_host_in_authorize_url"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://proxy%2Dsandbox.example/api",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_percent_in_a_non_production_host"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in authorize_url"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://user%40@proxy.example/oauth",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_percent_in_the_user_info"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in ws_url"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "ws_url": "wss://proxy.example\\x/y/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_refuses_a_backslash_in_a_non_production_host"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://proxy.example/a%20b?c=%2E#%25",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://proxy.example/a%20b?c=%2E#%25",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_keeps_a_percent_outside_the_authority"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use the production host in base_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api.tradesmartonline.in/a%2Eb",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_production_host_with_a_percent_in_the_path_is_the_production_host"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use a non-ASCII host in ws_url"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api%2Etradesmartonline.in/x",
+          "environment": "sandbox",
+          "ws_url": "wss://v2api。tradesmartonline.in/x/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_non_ascii_test_comes_before_the_encoded_host_test"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use an encoded host in authorize_url"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://v2api%2Etradesmartonline.in/x",
+          "base_url": "https://v2api.tradesmartonline.in/other",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_encoded_host_test_comes_before_the_production_host_test"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://proxy%2Dsandbox.example/api",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://proxy%2Dsandbox.example/api"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_keeps_an_encoded_host"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://proxy%2Dsandbox.example",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "script_master_base_url": "https://proxy%2Dsandbox.example"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_script_master_with_an_encoded_host_is_allowed"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment 'sandbox' cannot use the production host in ws_url"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_ws_url_without_its_trailing_slash_is_hand_set_and_refused"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in.example/api",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://v2api.tradesmartonline.in.example/api",
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_host_that_merely_contains_the_production_host_is_kept"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in/other",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox",
+          "script_master_base_url": "https://v2api.tradesmartonline.in/other"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_script_master_on_the_production_host_is_allowed"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in base_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in ws_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in authorize_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+          "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_with_sandbox_addresses_by_hand_stays_production"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {
+          "environment": "uat"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "config_value_uat_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {
+          "environment": "Sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "config_value_is_exact_case_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {
+          "environment": " sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "config_value_is_exact_padding_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {
+          "environment": ""
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "config_value_blank_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "environment must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {
+          "environment": true
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "config_value_not_a_string_refused"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {},
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "constructor_ignores_variable"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {},
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": "uat"
+      },
+      "name": "constructor_ignores_a_bad_variable"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "variable_selects_sandbox"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": " Sandbox "
+      },
+      "name": "variable_trimmed_case_ignored"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "PRODUCTION"
+      },
+      "name": "variable_production"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": " \t"
+      },
+      "name": "variable_blank_is_unset"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "TRADESMART_ENVIRONMENT must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "uat"
+      },
+      "name": "variable_uat_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "TRADESMART_ENVIRONMENT must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "sandbox1"
+      },
+      "name": "variable_sandbox1_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "TRADESMART_ENVIRONMENT must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "prod"
+      },
+      "name": "variable_prod_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "TRADESMART_ENVIRONMENT must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "ſandbox"
+      },
+      "name": "variable_non_ascii_lookalike_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "TRADESMART_ENVIRONMENT must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {},
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "productıon"
+      },
+      "name": "variable_non_ascii_dotless_i_refused"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "TRADESMART_ENVIRONMENT must be 'production' or 'sandbox'"
+      },
+      "input": {
+        "config": {
+          "environment": "production"
+        },
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "uat"
+      },
+      "name": "variable_bad_refused_even_when_the_config_sets_the_environment"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "TRADESMART_ENVIRONMENT=sandbox conflicts with the config's environment 'production'; remove one"
+      },
+      "input": {
+        "config": {
+          "environment": "production"
+        },
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": " SANDBOX "
+      },
+      "name": "variable_sandbox_conflicts_with_config_production"
+    },
+    {
+      "expected": {
+        "error": "ConfigurationError",
+        "message": "TRADESMART_ENVIRONMENT=production conflicts with the config's environment 'sandbox'; remove one"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox"
+        },
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "production"
+      },
+      "name": "variable_production_conflicts_with_config_sandbox"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox"
+        },
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "variable_matching_the_config_is_fine"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "read_timeout": 20
+        },
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "config_not_set_takes_variable"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+          "environment": "sandbox",
+          "read_timeout": 20,
+          "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "resolved_sandbox_config_reused_stays_sandbox"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+          "environment": "sandbox",
+          "read_timeout": 20,
+          "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+        },
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "resolved_sandbox_config_reused_in_from_env_stays_sandbox"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in base_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_sandbox_host_in_base_url_warns"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in ws_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://<SANDBOX-HOST>/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "ws_url": "wss://<SANDBOX-HOST>/NorenWSAPIExtra/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_sandbox_host_in_ws_url_warns_any_case"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://<sandbox-host>./OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in authorize_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://<sandbox-host>./OAuthlogin/authorize/oauth",
+          "environment": "production"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_sandbox_host_in_authorize_url_with_a_trailing_dot_warns"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in base_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in ws_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in authorize_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+          "environment": "production",
+          "read_timeout": 20,
+          "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "resolved_sandbox_config_set_to_production_warns"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in base_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in ws_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in authorize_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+          "read_timeout": 20,
+          "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "resolved_sandbox_config_with_the_environment_cleared_warns"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in base_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in ws_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in authorize_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+          "environment": "production",
+          "read_timeout": 20,
+          "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+        },
+        "from_env": true,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "resolved_sandbox_config_set_to_production_in_from_env_warns"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://<sandbox-host>.example/api",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI/"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://<sandbox-host>.example/api"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_host_that_merely_contains_the_sandbox_host_does_not_warn"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in ws_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": true,
+        "variable": null
+      },
+      "name": "stream_production_sandbox_host_in_ws_url_warns"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "production",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [
+          "environment 'production' uses the sandbox host in base_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in ws_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config",
+          "environment 'production' uses the sandbox host in authorize_url; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config"
+        ],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+          "environment": "production",
+          "read_timeout": 20,
+          "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+        },
+        "from_env": true,
+        "function": "resolve",
+        "stream": true,
+        "variable": null
+      },
+      "name": "stream_resolved_sandbox_config_set_to_production_in_from_env_warns"
+    },
+    {
+      "expected": {
+        "authorize_url": "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth",
+        "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2",
+        "environment": "sandbox",
+        "script_master_base_url": "https://v2api.tradesmartonline.in",
+        "warnings": [],
+        "ws_url": "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox"
+        },
+        "from_env": false,
+        "function": "resolve",
+        "stream": true,
+        "variable": null
+      },
+      "name": "stream_sandbox_does_not_warn"
+    },
+    {
+      "expected": {
+        "access_token": "production-token-1",
+        "app_key": "production-app-key-1",
+        "client_id": "PRODID1",
+        "environment": "production",
+        "secret_key": "production-secret-1"
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_ACCESS_TOKEN": "production-token-1",
+          "TRADESMART_APP_KEY": "production-app-key-1",
+          "TRADESMART_CLIENT_ID": "PRODID1",
+          "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+          "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+          "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1",
+          "TRADESMART_SANDBOX_SECRET_KEY": "sandbox-secret-1",
+          "TRADESMART_SECRET_KEY": "production-secret-1"
+        },
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_reads_only_production_variables"
+    },
+    {
+      "expected": {
+        "access_token": "sandbox-token-1",
+        "app_key": "sandbox-app-key-1",
+        "client_id": "SANDID1",
+        "environment": "sandbox",
+        "secret_key": "sandbox-secret-1"
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_ACCESS_TOKEN": "production-token-1",
+          "TRADESMART_APP_KEY": "production-app-key-1",
+          "TRADESMART_CLIENT_ID": "PRODID1",
+          "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+          "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+          "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1",
+          "TRADESMART_SANDBOX_SECRET_KEY": "sandbox-secret-1",
+          "TRADESMART_SECRET_KEY": "production-secret-1"
+        },
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_ignores_production_variables"
+    },
+    {
+      "expected": {
+        "access_token": "sandbox-token-1",
+        "app_key": null,
+        "client_id": "SANDID1",
+        "environment": "sandbox",
+        "secret_key": null
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1\n",
+          "TRADESMART_SANDBOX_CLIENT_ID": " SANDID1 "
+        },
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_values_are_trimmed"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT",
+          "TRADESMART_SANDBOX_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_ACCESS_TOKEN": "production-token-1",
+          "TRADESMART_APP_KEY": "production-app-key-1",
+          "TRADESMART_CLIENT_ID": "PRODID1",
+          "TRADESMART_SECRET_KEY": "production-secret-1"
+        },
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_without_sandbox_values_names_the_sandbox_variables"
+    },
+    {
+      "expected": {
+        "ends_with": null,
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+          "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+          "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1",
+          "TRADESMART_SANDBOX_SECRET_KEY": "sandbox-secret-1"
+        },
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_without_production_values_ignores_the_sandbox_ones"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT",
+          "TRADESMART_SANDBOX_ACCESS_TOKEN",
+          "TRADESMART_SANDBOX_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_CLIENT_ID": "PRODID1",
+          "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1"
+        },
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_access_token_needs_the_sandbox_client_id"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT",
+          "TRADESMART_SANDBOX_ACCESS_TOKEN",
+          "TRADESMART_SANDBOX_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+          "TRADESMART_SANDBOX_CLIENT_ID": "  "
+        },
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_blank_client_id_is_unset"
+    },
+    {
+      "expected": {
+        "access_token": null,
+        "app_key": "sandbox-app-key-1",
+        "client_id": "SANDID1",
+        "environment": "sandbox",
+        "secret_key": null
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_APP_KEY": "production-app-key-1",
+          "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+          "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1"
+        },
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_app_key_without_a_token_builds_a_client"
+    },
+    {
+      "expected": {
+        "access_token": "sandbox-token-1",
+        "client_id": "SANDID1",
+        "environment": "sandbox"
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_ACCESS_TOKEN": "production-token-1",
+          "TRADESMART_APP_KEY": "production-app-key-1",
+          "TRADESMART_CLIENT_ID": "PRODID1",
+          "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+          "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+          "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1",
+          "TRADESMART_SANDBOX_SECRET_KEY": "sandbox-secret-1",
+          "TRADESMART_SECRET_KEY": "production-secret-1"
+        },
+        "stream": true,
+        "variable": "sandbox"
+      },
+      "name": "stream_sandbox_ignores_production_variables"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT",
+          "TRADESMART_SANDBOX_ACCESS_TOKEN"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+          "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1"
+        },
+        "stream": true,
+        "variable": "sandbox"
+      },
+      "name": "stream_ignores_the_sandbox_app_key"
+    },
+    {
+      "expected": {
+        "ends_with": null,
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_SANDBOX_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox"
+        },
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_ACCESS_TOKEN": "production-token-1",
+          "TRADESMART_APP_KEY": "production-app-key-1",
+          "TRADESMART_CLIENT_ID": "PRODID1",
+          "TRADESMART_SECRET_KEY": "production-secret-1"
+        },
+        "stream": false,
+        "variable": null
+      },
+      "name": "sandbox_by_config_has_no_variable_note"
+    },
+    {
+      "expected": {
+        "ends_with": null,
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_SANDBOX_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox"
+        },
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_ACCESS_TOKEN": "production-token-1",
+          "TRADESMART_APP_KEY": "production-app-key-1",
+          "TRADESMART_CLIENT_ID": "PRODID1",
+          "TRADESMART_SECRET_KEY": "production-secret-1"
+        },
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_by_config_and_the_matching_variable_has_no_variable_note"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT",
+          "TRADESMART_SANDBOX_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {},
+        "set": {
+          "TRADESMART_ACCESS_TOKEN": "production-token-1",
+          "TRADESMART_APP_KEY": "production-app-key-1",
+          "TRADESMART_CLIENT_ID": "PRODID1",
+          "TRADESMART_SECRET_KEY": "production-secret-1"
+        },
+        "stream": true,
+        "variable": "sandbox"
+      },
+      "name": "stream_sandbox_by_variable_without_values_says_so"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "AuthenticationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {},
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_by_variable_expired_saved_login_says_so"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT",
+          "TRADESMART_SANDBOX_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {}
+        },
+        "set": {},
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_by_variable_production_login_at_the_sandbox_path_is_refused"
+    },
+    {
+      "expected": {
+        "ends_with": null,
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {},
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_sandbox_login_at_the_production_path_is_refused"
+    },
+    {
+      "expected": {
+        "ends_with": " (a sandbox login exists at <path>; for the sandbox set environment sandbox or TRADESMART_ENVIRONMENT=sandbox)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID",
+          "TRADESMART_ENVIRONMENT"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {},
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_without_a_login_points_at_the_default_sandbox_login"
+    },
+    {
+      "expected": {
+        "ends_with": " (a sandbox login exists at <path>; for the sandbox set environment sandbox or TRADESMART_ENVIRONMENT=sandbox)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_ACCESS_TOKEN",
+          "TRADESMART_ENVIRONMENT"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {
+          "TRADESMART_CLIENT_ID": "PRODID1"
+        },
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_client_id_without_a_token_points_at_the_default_sandbox_login"
+    },
+    {
+      "expected": {
+        "ends_with": " (a sandbox login exists at <path>; for the sandbox set environment sandbox or TRADESMART_ENVIRONMENT=sandbox)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID",
+          "TRADESMART_ENVIRONMENT"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {},
+        "stream": true,
+        "variable": null
+      },
+      "name": "stream_production_without_a_login_points_at_the_default_sandbox_login"
+    },
+    {
+      "expected": {
+        "ends_with": " (a sandbox login exists at <path>; for the sandbox set environment sandbox or TRADESMART_ENVIRONMENT=sandbox)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID",
+          "TRADESMART_ENVIRONMENT"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": "not_json"
+        },
+        "set": {},
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_sandbox_login_note_checks_existence_only"
+    },
+    {
+      "expected": {
+        "ends_with": null,
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "named-sandbox.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {
+          "TRADESMART_SANDBOX_TOKEN_FILE": "<token-folder>/named-sandbox.json"
+        },
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_ignores_a_sandbox_login_named_by_the_sandbox_variable"
+    },
+    {
+      "expected": {
+        "ends_with": null,
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          },
+          "token.json": "not_json"
+        },
+        "set": {},
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_with_an_unusable_production_login_has_no_sandbox_note"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT",
+          "TRADESMART_SANDBOX_ACCESS_TOKEN"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {
+          "TRADESMART_SANDBOX_CLIENT_ID": "SANDID9"
+        },
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_by_variable_other_client_saved_login_says_so"
+    },
+    {
+      "expected": {
+        "ends_with": " (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "sandbox",
+        "names": [
+          "TRADESMART_ENVIRONMENT",
+          "TRADESMART_SANDBOX_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": "not_json"
+        },
+        "set": {},
+        "stream": false,
+        "variable": "sandbox"
+      },
+      "name": "sandbox_by_variable_unusable_saved_login_says_so"
+    },
+    {
+      "expected": {
+        "ends_with": " (a sandbox login exists at <path>; for the sandbox set environment sandbox or TRADESMART_ENVIRONMENT=sandbox)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID",
+          "TRADESMART_ENVIRONMENT"
+        ]
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {
+          "TRADESMART_TOKEN_FILE": "<token-folder>/custom/token.json"
+        },
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_missing_custom_token_file_points_at_the_default_sandbox_login"
+    },
+    {
+      "expected": {
+        "ends_with": null,
+        "error": "AuthenticationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": []
+      },
+      "input": {
+        "config": {},
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          },
+          "token.json": {}
+        },
+        "set": {},
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_expired_login_has_no_sandbox_note"
+    },
+    {
+      "expected": {
+        "ends_with": " (a sandbox login exists at <path>; for the sandbox set environment sandbox in the config)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {
+          "environment": "production"
+        },
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {},
+        "stream": false,
+        "variable": null
+      },
+      "name": "production_by_config_points_at_the_sandbox_login_in_the_config"
+    },
+    {
+      "expected": {
+        "ends_with": " (a sandbox login exists at <path>; for the sandbox set environment sandbox in the config)",
+        "error": "ConfigurationError",
+        "login_count": 1,
+        "login_for": "production",
+        "names": [
+          "TRADESMART_CLIENT_ID"
+        ]
+      },
+      "input": {
+        "config": {
+          "environment": "production"
+        },
+        "function": "variables",
+        "saved": {
+          "sandbox-token.json": {
+            "environment": "sandbox"
+          }
+        },
+        "set": {},
+        "stream": true,
+        "variable": null
+      },
+      "name": "stream_production_by_config_points_at_the_sandbox_login_in_the_config"
+    },
+    {
+      "expected": {
+        "from": "default",
+        "name": "token.json"
+      },
+      "input": {
+        "environment": "production",
+        "function": "token_file",
+        "operation": "default_path",
+        "set": {}
+      },
+      "name": "default_token_file_production"
+    },
+    {
+      "expected": {
+        "from": "default",
+        "name": "sandbox-token.json"
+      },
+      "input": {
+        "environment": "sandbox",
+        "function": "token_file",
+        "operation": "default_path",
+        "set": {}
+      },
+      "name": "default_token_file_sandbox"
+    },
+    {
+      "expected": {
+        "from": "variable",
+        "name": "my-sandbox.json"
+      },
+      "input": {
+        "environment": "sandbox",
+        "function": "token_file",
+        "operation": "default_path",
+        "set": {
+          "TRADESMART_SANDBOX_TOKEN_FILE": "my-sandbox.json"
+        }
+      },
+      "name": "sandbox_token_file_variable_wins"
+    },
+    {
+      "expected": {
+        "from": "default",
+        "name": "sandbox-token.json"
+      },
+      "input": {
+        "environment": "sandbox",
+        "function": "token_file",
+        "operation": "default_path",
+        "set": {
+          "TRADESMART_TOKEN_FILE": "mine.json"
+        }
+      },
+      "name": "sandbox_ignores_the_production_token_file_variable"
+    },
+    {
+      "expected": {
+        "from": "default",
+        "name": "token.json"
+      },
+      "input": {
+        "environment": "production",
+        "function": "token_file",
+        "operation": "default_path",
+        "set": {
+          "TRADESMART_SANDBOX_TOKEN_FILE": "my-sandbox.json"
+        }
+      },
+      "name": "production_ignores_the_sandbox_token_file_variable"
+    },
+    {
+      "expected": {
+        "name": "credentials.json"
+      },
+      "input": {
+        "environment": "production",
+        "function": "token_file",
+        "operation": "keys_file_name"
+      },
+      "name": "keys_file_production"
+    },
+    {
+      "expected": {
+        "name": "sandbox-credentials.json"
+      },
+      "input": {
+        "environment": "sandbox",
+        "function": "token_file",
+        "operation": "keys_file_name"
+      },
+      "name": "keys_file_sandbox"
+    },
+    {
+      "expected": {
+        "environment": null,
+        "keys": [
+          "client_id",
+          "access_token",
+          "issued_at",
+          "expires_at"
+        ]
+      },
+      "input": {
+        "environment": "production",
+        "function": "token_file",
+        "operation": "write"
+      },
+      "name": "write_production_has_no_environment_field"
+    },
+    {
+      "expected": {
+        "environment": "sandbox",
+        "keys": [
+          "client_id",
+          "access_token",
+          "issued_at",
+          "expires_at",
+          "environment"
+        ]
+      },
+      "input": {
+        "environment": "sandbox",
+        "function": "token_file",
+        "operation": "write"
+      },
+      "name": "write_sandbox_has_the_environment_field"
+    },
+    {
+      "expected": {
+        "client_id": "TEST123"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {},
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_production_file_in_production"
+    },
+    {
+      "expected": {
+        "client_id": "TEST123"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_sandbox_file_in_sandbox"
+    },
+    {
+      "expected": {
+        "client_id": "TEST123"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {
+          "environment": " Sandbox\n"
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_field_trimmed_case_ignored"
+    },
+    {
+      "expected": {
+        "client_id": "TEST123"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": "production"
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_explicit_production_field"
+    },
+    {
+      "expected": {
+        "error": "invalid",
+        "message": "the saved login at <path> is for production; log in with: python -m tradesmart login --sandbox"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {},
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_production_file_in_sandbox_is_refused"
+    },
+    {
+      "expected": {
+        "error": "invalid",
+        "message": "the saved login at <path> is for the sandbox; log in with: python -m tradesmart login"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_sandbox_file_in_production_is_refused"
+    },
+    {
+      "expected": {
+        "error": "invalid",
+        "message": "the saved login at <path> has an invalid 'environment'"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {
+          "environment": "uat"
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_unknown_environment_is_refused"
+    },
+    {
+      "expected": {
+        "error": "invalid",
+        "message": "the saved login at <path> has an invalid 'environment'"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": " "
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_blank_environment_is_refused"
+    },
+    {
+      "expected": {
+        "error": "invalid",
+        "message": "the saved login at <path> has an invalid 'environment'"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": null
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_null_environment_is_refused"
+    },
+    {
+      "expected": {
+        "error": "invalid",
+        "message": "the saved login at <path> has an invalid 'environment'"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {
+          "environment": 1
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_number_environment_is_refused"
+    },
+    {
+      "expected": {
+        "error": "invalid",
+        "message": "the saved login at <path> has an invalid 'environment'"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {
+          "environment": "ſandbox"
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_non_ascii_lookalike_environment_is_refused"
+    },
+    {
+      "expected": {
+        "error": "invalid",
+        "message": "the saved login at <path> is for the sandbox; log in with: python -m tradesmart login"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": "sandbox",
+          "issued_at": "yesterday"
+        },
+        "function": "token_file",
+        "operation": "read"
+      },
+      "name": "read_environment_is_checked_before_the_other_fields"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": null,
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": true,
+        "variable": null
+      },
+      "name": "save_over_no_file_is_allowed"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": true,
+        "variable": null
+      },
+      "name": "save_over_the_same_environment_is_allowed"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "production",
+        "existing": {},
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": false,
+        "variable": null
+      },
+      "name": "save_production_over_production_is_allowed"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a production login; use another --token-file, or remove it with: python -m tradesmart logout --token-file <path-arg>"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {},
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": true,
+        "variable": null
+      },
+      "name": "save_sandbox_over_a_production_file_is_refused"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a sandbox login; use another --token-file, or remove it with: python -m tradesmart logout --sandbox --token-file <path-arg>"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": false,
+        "variable": null
+      },
+      "name": "save_production_over_a_sandbox_file_is_refused"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": "not_json",
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": true,
+        "variable": null
+      },
+      "name": "save_over_a_file_that_is_not_json_is_not_judged"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": "uat"
+        },
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": false,
+        "variable": null
+      },
+      "name": "save_over_an_unknown_environment_is_not_judged"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "production",
+        "existing": null,
+        "function": "token_file",
+        "operation": "logout",
+        "sandbox_flag": false,
+        "variable": null
+      },
+      "name": "logout_of_no_file_is_allowed"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "logout",
+        "sandbox_flag": true,
+        "variable": null
+      },
+      "name": "logout_of_the_same_environment_is_allowed"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a production login; not removed; remove it with: python -m tradesmart logout --token-file <path-arg>"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {},
+        "function": "token_file",
+        "operation": "logout",
+        "sandbox_flag": true,
+        "variable": null
+      },
+      "name": "logout_sandbox_of_a_production_file_is_refused"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a sandbox login; not removed; remove it with: python -m tradesmart logout --sandbox --token-file <path-arg>"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "logout",
+        "sandbox_flag": false,
+        "variable": null
+      },
+      "name": "logout_production_of_a_sandbox_file_is_refused"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "production",
+        "existing": "not_json",
+        "function": "token_file",
+        "operation": "logout",
+        "sandbox_flag": false,
+        "variable": null
+      },
+      "name": "logout_of_a_file_that_is_not_json_is_not_judged"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a production login; use another --token-file, or remove it with: python -m tradesmart logout --token-file <path-arg> (unset TRADESMART_ENVIRONMENT first)"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {},
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": false,
+        "variable": "sandbox"
+      },
+      "name": "save_sandbox_by_variable_over_a_production_file_says_to_unset_it"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a sandbox login; use another --token-file, or remove it with: python -m tradesmart logout --sandbox --token-file <path-arg> (unset TRADESMART_ENVIRONMENT first)"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": false,
+        "variable": "production"
+      },
+      "name": "save_production_by_variable_over_a_sandbox_file_says_to_unset_it"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a production login; not removed; remove it with: python -m tradesmart logout --token-file <path-arg> (unset TRADESMART_ENVIRONMENT first)"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {},
+        "function": "token_file",
+        "operation": "logout",
+        "sandbox_flag": false,
+        "variable": "sandbox"
+      },
+      "name": "logout_sandbox_by_variable_of_a_production_file_says_to_unset_it"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a sandbox login; not removed; remove it with: python -m tradesmart logout --sandbox --token-file <path-arg> (unset TRADESMART_ENVIRONMENT first)"
+      },
+      "input": {
+        "environment": "production",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "logout",
+        "sandbox_flag": false,
+        "variable": "production"
+      },
+      "name": "logout_production_by_variable_of_a_sandbox_file_says_to_unset_it"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a production login; use another --token-file, or remove it with: python -m tradesmart logout --token-file <path-arg> (unset TRADESMART_ENVIRONMENT first)"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {},
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": true,
+        "variable": " Sandbox "
+      },
+      "name": "save_sandbox_by_flag_with_the_variable_set_over_a_production_file_says_to_unset_it"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a production login; not removed; remove it with: python -m tradesmart logout --token-file <path-arg> (unset TRADESMART_ENVIRONMENT first)"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {},
+        "function": "token_file",
+        "operation": "logout",
+        "sandbox_flag": true,
+        "variable": "sandbox"
+      },
+      "name": "logout_sandbox_by_flag_with_the_variable_set_of_a_production_file_says_to_unset_it"
+    },
+    {
+      "expected": {
+        "error": "refused",
+        "message": "<path> holds a production login; use another --token-file, or remove it with: python -m tradesmart logout --token-file <path-arg>"
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {},
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": true,
+        "variable": "  "
+      },
+      "name": "save_sandbox_by_flag_with_a_blank_variable_has_no_suffix"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "input": {
+        "environment": "sandbox",
+        "existing": {
+          "environment": "sandbox"
+        },
+        "function": "token_file",
+        "operation": "save",
+        "sandbox_flag": false,
+        "variable": "sandbox"
+      },
+      "name": "save_by_variable_over_the_same_environment_is_allowed"
+    },
+    {
+      "expected": {
+        "note": " (this client: production, v2api.tradesmartonline.in)"
+      },
+      "input": {
+        "config": {},
+        "function": "auth_note",
+        "side": "client"
+      },
+      "name": "auth_note_production_client"
+    },
+    {
+      "expected": {
+        "note": " (this client: sandbox, <sandbox-host>)"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox"
+        },
+        "function": "auth_note",
+        "side": "client"
+      },
+      "name": "auth_note_sandbox_client"
+    },
+    {
+      "expected": {
+        "note": " (this stream: production, v2api.tradesmartonline.in)"
+      },
+      "input": {
+        "config": {},
+        "function": "auth_note",
+        "side": "stream"
+      },
+      "name": "auth_note_production_stream"
+    },
+    {
+      "expected": {
+        "note": " (this stream: sandbox, <sandbox-host>)"
+      },
+      "input": {
+        "config": {
+          "environment": "sandbox"
+        },
+        "function": "auth_note",
+        "side": "stream"
+      },
+      "name": "auth_note_sandbox_stream"
+    },
+    {
+      "expected": {
+        "note": " (this client: production, proxy.example)"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://User@Proxy.Example/api/v2?x=1#y"
+        },
+        "function": "auth_note",
+        "side": "client"
+      },
+      "name": "auth_note_host_lower_case_without_user_path_or_query"
+    },
+    {
+      "expected": {
+        "note": " (this client: production, proxy.example:8443)"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://proxy.example:8443/api"
+        },
+        "function": "auth_note",
+        "side": "client"
+      },
+      "name": "auth_note_keeps_a_port_other_than_the_default"
+    },
+    {
+      "expected": {
+        "note": " (this client: production, proxy.example)"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://proxy.example:443/api"
+        },
+        "function": "auth_note",
+        "side": "client"
+      },
+      "name": "auth_note_drops_the_https_default_port"
+    },
+    {
+      "expected": {
+        "note": " (this client: production, 127.0.0.1)"
+      },
+      "input": {
+        "config": {
+          "base_url": "http://127.0.0.1:80/api"
+        },
+        "function": "auth_note",
+        "side": "client"
+      },
+      "name": "auth_note_drops_the_http_default_port"
+    },
+    {
+      "expected": {
+        "note": " (this client: production, 127.0.0.1:443)"
+      },
+      "input": {
+        "config": {
+          "base_url": "http://127.0.0.1:443/api"
+        },
+        "function": "auth_note",
+        "side": "client"
+      },
+      "name": "auth_note_keeps_443_on_http"
+    },
+    {
+      "expected": {
+        "note": " (this stream: production, proxy.example)"
+      },
+      "input": {
+        "config": {
+          "ws_url": "wss://proxy.example:443/x/"
+        },
+        "function": "auth_note",
+        "side": "stream"
+      },
+      "name": "auth_note_drops_the_wss_default_port"
+    },
+    {
+      "expected": {
+        "note": " (this stream: production, [::1]:8765)"
+      },
+      "input": {
+        "config": {
+          "ws_url": "ws://[::1]:8765/"
+        },
+        "function": "auth_note",
+        "side": "stream"
+      },
+      "name": "auth_note_ipv6_stream_host_in_brackets"
+    },
+    {
+      "expected": {
+        "note": " (this client: production, <sandbox-host>)"
+      },
+      "input": {
+        "config": {
+          "base_url": "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2"
+        },
+        "function": "auth_note",
+        "side": "client"
+      },
+      "name": "auth_note_production_with_a_sandbox_address_names_production"
+    },
+    {
+      "expected": {
+        "error": "AuthenticationError",
+        "message": "Limits failed: Session Expired : Invalid Session Key (this client: production, v2api.tradesmartonline.in)"
+      },
+      "input": {
+        "body": "{\"stat\":\"Not_Ok\",\"emsg\":\"Session Expired : Invalid Session Key\"}",
+        "config": {},
+        "function": "server_auth",
+        "status": 200
+      },
+      "name": "server_auth_emsg_production"
+    },
+    {
+      "expected": {
+        "error": "AuthenticationError",
+        "message": "Limits failed: Invalid Access Token (this client: sandbox, <sandbox-host>)"
+      },
+      "input": {
+        "body": "{\"stat\":\"Not_Ok\",\"emsg\":\"Invalid Access Token\"}",
+        "config": {
+          "environment": "sandbox"
+        },
+        "function": "server_auth",
+        "status": 200
+      },
+      "name": "server_auth_emsg_sandbox"
+    },
+    {
+      "expected": {
+        "error": "AuthenticationError",
+        "message": "Limits failed: HTTP 401 (this client: production, v2api.tradesmartonline.in)"
+      },
+      "input": {
+        "body": "<html>unauthorised</html>",
+        "config": {},
+        "function": "server_auth",
+        "status": 401
+      },
+      "name": "server_auth_status_without_json"
+    },
+    {
+      "expected": {
+        "error": "AuthenticationError",
+        "message": "Limits failed (no error message from the server) (this client: sandbox, <sandbox-host>)"
+      },
+      "input": {
+        "body": "{\"stat\":\"Not_Ok\"}",
+        "config": {
+          "environment": "sandbox"
+        },
+        "function": "server_auth",
+        "status": 403
+      },
+      "name": "server_auth_status_without_emsg"
+    },
+    {
+      "expected": {
+        "error": "AuthenticationError",
+        "message": "Limits failed: Session Expired : Invalid Session Key (this client: production, proxy.example:8443)"
+      },
+      "input": {
+        "body": "{\"stat\":\"Not_Ok\",\"emsg\":\"Session Expired : Invalid Session Key\"}",
+        "config": {
+          "base_url": "https://proxy.example:8443/api"
+        },
+        "function": "server_auth",
+        "status": 200
+      },
+      "name": "server_auth_note_comes_after_the_server_text"
+    },
+    {
+      "expected": {
+        "error": "APIError",
+        "message": "Limits failed: Something else"
+      },
+      "input": {
+        "body": "{\"stat\":\"Not_Ok\",\"emsg\":\"Something else\"}",
+        "config": {},
+        "function": "server_auth",
+        "status": 200
+      },
+      "name": "server_other_error_gets_no_note"
+    },
+    {
+      "expected": {
+        "error": "AuthenticationError",
+        "message": "GenAcsTok failed: Invalid Input (this client: production, v2api.tradesmartonline.in)"
+      },
+      "input": {
+        "body": "{\"stat\":\"Not_Ok\",\"emsg\":\"Invalid Input\"}",
+        "config": {},
+        "function": "generate_session",
+        "status": 200
+      },
+      "name": "generate_session_refused_names_the_client_environment"
+    },
+    {
+      "expected": {
+        "error": "AuthenticationError",
+        "message": "GenAcsTok failed: Invalid Session (this client: sandbox, <sandbox-host>)"
+      },
+      "input": {
+        "body": "{\"stat\":\"Not_Ok\",\"emsg\":\"Invalid Session\"}",
+        "config": {
+          "environment": "sandbox"
+        },
+        "function": "generate_session",
+        "status": 401
+      },
+      "name": "generate_session_401_names_the_sandbox"
+    },
+    {
+      "expected": {
+        "error": "AuthenticationError",
+        "message": "GenAcsTok failed: Internal Error (this client: production, v2api.tradesmartonline.in)"
+      },
+      "input": {
+        "body": "{\"stat\":\"Not_Ok\",\"emsg\":\"Internal Error\"}",
+        "config": {},
+        "function": "generate_session",
+        "status": 500
+      },
+      "name": "generate_session_500_with_emsg_names_the_client_environment"
+    }
+  ],
+  "description": "The environment switch (sdk-behaviour.md 6.8). input.function resolve: a client built with input.config (ClientConfig arguments) by the plain constructor (input.from_env false) or by from_env() (true), a client (input.stream false) or a stream (true, built with a synthetic token), with TRADESMART_ENVIRONMENT set to input.variable (null: unset) and synthetic credentials in both environments' variables; expected holds the effective environment, the four addresses the client or stream uses and warnings (the texts of the records at WARNING or above on the SDK's main logger while it was built, in order), or {error, message}. In production each of base_url, ws_url and authorize_url on the sandbox host (judged like the production host) logs one pinned WARNING naming the field, in that field order; it is never a refusal. In the sandbox an address equal to its production default (as stored: base_url without its trailing /) is replaced by the sandbox address; any other is kept, but the production host v2api.tradesmartonline.in (host only, case ignored, one trailing dot ignored) in base_url, ws_url or authorize_url is refused (script_master_base_url exempt); before that test, a host of any of those three holding a non-ASCII character is refused (IDNA maps U+3002, U+FF0E and U+FF61 to '.'; the raw host is tested before any lower-casing, so U+212A is refused), then one whose authority (the text between the first // and the next /, ? or #) holds a % or a \\ is refused (a browser decodes it to another host); every field's test runs before the next test of any field. The config value is exact; the variable and the token file's environment field are trimmed and case-folded in ASCII only (U+017F and U+0131 look-alikes are refused), blank = unset for the variable; it is validated by from_env() even when the config sets the environment, and never read by the plain constructor. input.function variables: from_env(config) of a client (input.stream false) or a stream (true), config built from input.config, with only input.set and TRADESMART_ENVIRONMENT = input.variable set, and in the per-user default token folder <token-folder> (<config home>/tradesmart, the folder of the production default token.json: XDG_CONFIG_HOME or ~/.config, APPDATA on Windows) only the files of input.saved, each written to <token-folder>/<name> (the extra fields of a login as for read below, its dates long past, or not_json); <token-folder> in a value of input.set stands for that folder's absolute path; expected holds the environment and the values used (client_id, access_token, and for a client app_key, secret_key), or {error, names, login_for, login_count, ends_with}: the variable names the error message names, the environment whose login command it names (another SDK checks its own message names the same variables and its own login command of that environment), how many times that login command appears (never more than once: no second login hint), and the pinned note the message ends with or null: ' (selected by TRADESMART_ENVIRONMENT=sandbox; ...)' when the variable, not the config, chose the sandbox; ' (a sandbox login exists at <path>; ...)' in production when no saved login exists and the default sandbox-token.json does (<path> its path; existence only, never a file named by TRADESMART_SANDBOX_TOKEN_FILE), ending '; for the sandbox set environment sandbox in the config)' when the config set production. input.function token_file: operation default_path (expected.name, and from: default = in the production default's folder, variable = the environment's token-file variable, values relative to the current folder), keys_file_name, write (the keys written, in order, and the environment field or null), read (a login file holding the extra fields input.existing: {} is a production file of released versions; expected {client_id} or {error: invalid, message}), save and logout (whether the login command may save over or remove a file holding input.existing, null = no file, not_json = not JSON; input.variable is TRADESMART_ENVIRONMENT as set (null: unset) and input.sandbox_flag whether --sandbox was given; the refusal ends with the suffix exactly when input.variable is set and not blank, whatever the flag: {allowed: true} or {error: refused, message}). In every message <path> stands for the file's path and <path-arg> for the same path written as one command-line argument, quoted as the SDK's login command quotes a path in the commands it prints (replace that form first; the vectors' paths never need the ' (PowerShell)' mark of 6.8). In inputs and expected values <sandbox-host> stands for the sandbox host (the host of SANDBOX_BASE_URL) and <SANDBOX-HOST> for it in upper case; replace both before use (published material names that host only inside the three sandbox URLs). input.function auth_note: the note added to an authentication refusal the server sent, for a client or stream (input.side) built with input.config: {note}. input.function server_auth: a client built with input.config whose margins call (Limits) gets the reply input.status / input.body: {error, message}. input.function generate_session: the same for generate_session() of a client with synthetic keys (any APIError from GenAcsTok gets the note, an HTTP error status with a usable body included; the outcome-unknown and could-not-be-parsed errors (no usable answer, the code may be spent) get none). The texts of the read, save and logout refusals, the bad values, the conflict, the non-ASCII, encoded and production host refusals, the warning, the two from_env notes and the authentication note are pinned (6.8, 4.2) and must match exactly; the login and logout commands in them are each SDK's own (Python `python -m tradesmart login` and `python -m tradesmart logout`, plus ` --sandbox` for the sandbox). The read refusal of an unknown environment value is not pinned: compare its error only.",
+  "source": "tradesmart._environments / _token_store / _key_store, TradeSmart.from_env",
+  "tolerance": {}
+}

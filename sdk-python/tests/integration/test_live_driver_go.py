@@ -7,19 +7,19 @@ without the two order opt-ins (the offline program never reads them, and its env
 holds them). The tests start the test-only program ``sdk-go/tests/livedriver/offline`` (the real
 driver's protocol loop, ``protocol.Serve``, with a client of an offline broker on loopback, so
 nothing can reach a network) through the registered factory (``sdk_select.build_sdk("go", ...)``:
-the build check and the harness's command, the binary itself), with the binary swapped for the
+the stored build and the harness's command, the binary itself), with the binary swapped for the
 offline program's. The one test of the real driver starts it as the harness does, with an empty
 environment, and checks that it refuses to start. The binaries are static Linux programs: the tests
-run on Linux (the Docker services) when both builds are current, and skip with that reason
-elsewhere. Build both first, from ``sdk-go/``: the driver with the harness's build command
-(``BUILD_COMMAND`` below), then the offline program with the same command on
-``./tests/livedriver/offline`` and ``-o bin/livedriver-offline``.
+run on Linux (the Docker services) when the driver store holds this source's build, and skip with
+that reason elsewhere.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -29,7 +29,8 @@ from typing import Any
 
 import pytest
 
-from tests.live_orders.uat_matrix import calls, gate, sdk_select
+from tests.live_orders.safety import Refusal
+from tests.live_orders.uat_matrix import calls, driver_store, gate, sdk_select
 from tests.live_orders.uat_matrix.driver_process import DriverSdk
 from tests.live_orders.uat_matrix.run_group import RunGroup
 from tests.unit.test_uat_matrix_driver_process import _session
@@ -38,19 +39,8 @@ from tradesmart import OcoLeg, OrderRejectedError, OrderType
 
 REPO = Path(__file__).resolve().parents[3]
 GO_ROOT = REPO / "sdk-go"
-OFFLINE_BINARY = Path("bin", "livedriver-offline")
+OFFLINE_BINARY = Path("livedriver-offline")
 OPT_INS = ("TRADESMART_LIVE_TESTS", "TRADESMART_LIVE_ORDER_TESTS")
-# The build command of the real driver, exactly as the harness names it (a static binary, so the
-# live-testing image needs no Go toolchain).
-BUILD_COMMAND = (
-    'docker compose run --rm dev sh -c "CGO_ENABLED=0 go build -tags livedriver -trimpath'
-    ' -o bin/livedriver ./tests/livedriver"'
-)
-# The offline program's build: the same command on its own folder and binary.
-OFFLINE_BUILD_COMMAND = (
-    'docker compose run --rm dev sh -c "CGO_ENABLED=0 go build -tags livedriver -trimpath'
-    ' -o bin/livedriver-offline ./tests/livedriver/offline"'
-)
 
 # The Go folder holds the driver; a single-language export has no such folder.
 pytestmark = pytest.mark.skipif(
@@ -58,50 +48,27 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _offline_refusal() -> str | None:
-    """Why the offline program's build cannot be used: the harness's own check with the binary
-    swapped for the offline one."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(sdk_select, "GO_DRIVER_BINARY", OFFLINE_BINARY)
-        return sdk_select.go_build_refusal(GO_ROOT)
-
-
-def _skip_reason(stale: str, *, offline: bool) -> str:
-    """The skip message: the harness's refusal (it names the driver's build command), plus the
-    offline program's own build command when that build is the one in question."""
-    reason = f"the Go driver build is not usable here: {stale}"
-    if offline:
-        reason += f"; build both, from sdk-go/: {BUILD_COMMAND}, then {OFFLINE_BUILD_COMMAND}"
-    return reason
-
-
-def _require(*, offline: bool) -> None:
+@functools.cache
+def _stored_build() -> Path:
+    """The stored build of this source, looked up and verified once (every stored file is hashed);
+    skips where it (or what runs it) is missing."""
     if not sys.platform.startswith("linux"):
         pytest.skip("the Go driver builds are static Linux programs (run in the Docker services)")
-    stale = _offline_refusal() if offline else sdk_select.go_build_refusal(GO_ROOT)
-    if stale is not None:
-        pytest.skip(_skip_reason(stale, offline=offline))
+    try:
+        return sdk_select.stored_driver("go")
+    except Refusal as exc:
+        pytest.skip(exc.reason)
 
 
-def test_a_stale_offline_build_names_both_build_commands() -> None:
-    """The offline tests need both binaries: a skip for a missing or stale offline program names
-    its own build command too, not only the driver's (the harness's refusal names that one)."""
-    reason = _skip_reason("sdk-go/bin/livedriver-offline is missing", offline=True)
-    assert "sdk-go/bin/livedriver-offline is missing" in reason
-    assert OFFLINE_BUILD_COMMAND in reason and BUILD_COMMAND in reason
-    assert (
-        BUILD_COMMAND.replace(
-            "-o bin/livedriver ./tests/livedriver",
-            "-o bin/livedriver-offline ./tests/livedriver/offline",
-        )
-        == OFFLINE_BUILD_COMMAND
-    )
-    assert OFFLINE_BUILD_COMMAND not in _skip_reason("stale", offline=False)
+def _sdk_version() -> str:
+    """The version this source declares (``version.go``)."""
+    text = (GO_ROOT / "version.go").read_text(encoding="utf-8")
+    found = re.search(r'^const Version = "([^"]+)"', text, re.M)
+    assert found is not None
+    return found.group(1)
 
 
-def test_the_build_command_the_harness_names_is_the_ruling() -> None:
-    assert sdk_select.GO_BUILD_COMMAND == BUILD_COMMAND
-    assert Path("bin", "livedriver") == sdk_select.GO_DRIVER_BINARY
+def test_the_matrix_selects_the_driver_by_name() -> None:
     assert sdk_select.selected_sdks({"TRADESMART_LIVE_SDKS": "go"}) == ["go"]
 
 
@@ -119,7 +86,8 @@ def offline_go(
 ) -> Iterator[Callable[..., gate.MatrixSession]]:
     """A factory of sessions whose Go SDK is the offline program, started through the registered
     factory and the harness's own command (the binary itself)."""
-    _require(offline=True)
+    build = _stored_build()
+    monkeypatch.setattr(driver_store, "lookup", lambda name: build)
     monkeypatch.setattr(sdk_select, "GO_DRIVER_BINARY", OFFLINE_BINARY)
     monkeypatch.setattr(sdk_select, "RESULTS_ROOT", tmp_path / "results")
     made: list[DriverSdk] = []
@@ -198,7 +166,7 @@ def test_a_place_and_a_cancel_go_through_the_go_driver_and_its_wire_bodies(
         assert client.count("place_order") == 0 and client.count("cancel_order") == 0
         hello = [x for x in _ledger(session) if x.get("type") == "driver_hello"]
         assert hello and hello[0]["sdk"] == "go" and hello[0]["protocol"] == 2
-        assert hello[0]["version"] == "2.2.0"
+        assert hello[0]["version"] == _sdk_version()
     finally:
         session.sdk.close()
         gate.release_run_lock(session)
@@ -270,8 +238,9 @@ def test_the_go_driver_is_stopped_with_its_session_and_leaves_no_process(
 
 
 def test_the_real_go_driver_refuses_to_start_by_hand() -> None:
-    _require(offline=False)
-    binary = GO_ROOT / sdk_select.GO_DRIVER_BINARY  # the real driver, as the harness starts it
+    binary = (
+        _stored_build() / sdk_select.GO_DRIVER_BINARY
+    )  # the real driver, as the harness starts it
     done = subprocess.run(  # noqa: S603 - the harness's own command in a fake empty environment
         [str(binary)],
         env={},

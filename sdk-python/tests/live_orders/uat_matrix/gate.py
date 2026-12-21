@@ -859,6 +859,24 @@ class MatrixSession:
             if run_id != self.run_id and (root / run_id / LEDGER_NAME).exists()
         ]
 
+    def sibling_exit_legs(self) -> frozenset[str]:
+        """The CO / BO legs the group's other SDK runs listed at their teardown: noted open
+        after their exit_order and still open after their one cancel (acknowledged or refused)
+        (``exit_leg_left`` in their ledgers; read-only, never a call). A leg only noted
+        ``exit_leg_open`` (teardown skipped, or a cancel with an unknown outcome) is not one."""
+        found: set[str] = set()
+        for path in self.sibling_ledgers():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and record.get("type") == "exit_leg_left":
+                    order_id = str(record.get("order_id") or "").strip()
+                    if order_id:
+                        found.add(order_id)
+        return frozenset(found)
+
     def mock_refusal(self) -> str | None:
         """In mock mode, why no new order may be placed or modified now: the switch checked
         again (``mock_session.refusal``) against today's IST date (``today``) and the client's
@@ -1169,8 +1187,14 @@ def _start_run(
         session.ledger.note(preflight_key, **preflight.record())
         if fields:
             session.ledger.note("mock_session", **fields)
+        listed = session.sibling_exit_legs() if session.uat else frozenset()
+        if listed:  # an earlier SDK's listed CO / BO legs (UAT only): started past, never touched
+            session.ignored_open = session.ignored_open | listed
+            session.ledger.note("group_exit_legs", order_ids=sorted(listed))
         try:
-            check_open_orders(client, session.ledger, ignored, guard=session.guard, sleep=sleep)
+            check_open_orders(
+                client, session.ledger, session.ignored_open, guard=session.guard, sleep=sleep
+            )
         except StopRun as stop:
             # A resumed run may have open orders of its own: they are cancelled (once) before
             # the refusal; the foreign ones are never touched. A CHECK THE ACCOUNT that leaves

@@ -30,14 +30,17 @@ SDK_CODES: dict[str, str] = {
     "java": "v",
     "dotnet": "n",
     "go": "g",
+    "rust": "r",
 }
 
 
 class SdkUnderTest(Protocol):
     """One SDK as the matrix sees it: identity plus the eleven state-changing calls."""
 
-    name: str  # ``python``, ``javascript``, ``java``, ``dotnet``, ``go`` (the registry key)
-    # one letter in order tags: ``p`` Python, ``j`` JavaScript, ``v`` Java, ``n`` .NET, ``g`` Go
+    # the registry key: ``python``, ``javascript``, ``java``, ``dotnet``, ``go`` or ``rust``
+    name: str
+    # one letter in order tags: ``p`` Python, ``j`` JavaScript, ``v`` Java, ``n`` .NET, ``g`` Go,
+    # ``r`` Rust
     code: str
     version: str
     client_id: str

@@ -17,6 +17,18 @@ _HH_MM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _PRINTABLE_ASCII = re.compile(r"[\x20-\x7e]*")
 _SDK_TOKEN = f"tradesmart-python/{__version__}"
 
+# The effective environment of a client or stream (spec 6.8).
+Environment = Literal["production", "sandbox"]
+_ENVIRONMENTS = ("production", "sandbox")
+
+# The sandbox (TradeSmart's UAT server) addresses that replace the production defaults when
+# `environment="sandbox"` (spec 6.8). Use the setting, never these addresses set by hand: set by
+# hand, the client stays `production`. The script master is shared with production.
+SANDBOX_BASE_URL = "https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2"
+SANDBOX_WS_URL = "wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/"
+SANDBOX_AUTHORIZE_URL = "https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth"
+SANDBOX_SCRIPT_MASTER_BASE_URL = "https://v2api.tradesmartonline.in"
+
 
 def _is_int(value: object) -> bool:
     """An ``int`` that is not a ``bool``."""
@@ -85,6 +97,10 @@ class ClientConfig:
     # A leading ~ is expanded; a relative path is used as given, so it follows the current
     # working folder at each download (an absolute path is recommended).
     instruments_dir: str | Path | None = None
+    # "production" or "sandbox" (spec 6.8); None (not set): `from_env()` takes
+    # TRADESMART_ENVIRONMENT, else production. A client or stream keeps a resolved copy whose
+    # environment is set and whose addresses are the ones it uses.
+    environment: Environment | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -176,6 +192,11 @@ class ClientConfig:
             not isinstance(folder, (str, os.PathLike)) or not os.fspath(folder).strip()
         ):
             raise ConfigurationError("instruments_dir must be a non-empty path or None")
+        environment = self.environment
+        if environment is not None and (
+            not isinstance(environment, str) or environment not in _ENVIRONMENTS
+        ):
+            raise ConfigurationError("environment must be 'production' or 'sandbox'")
         object.__setattr__(self, "base_url", self.base_url.rstrip("/"))
 
 

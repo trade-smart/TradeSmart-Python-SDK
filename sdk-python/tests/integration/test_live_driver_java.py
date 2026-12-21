@@ -2,18 +2,19 @@
 
 Everything is offline. Every environment is a mapping given to the code under test: no real
 ``TRADESMART_LIVE_*`` variable is read or set, no account exists, no order is placed. The tests
-start the Java driver that the ``sdk-java`` driver profile built (``target/classes``,
-``target/driver-classes`` and the runtime jars of ``target/driver.classpath``) through the
+start the stored Java driver (``classes``, ``driver-classes`` and the runtime jars in ``lib``)
+through the
 registered factory (``sdk_select.build_sdk("java", ...)``: the build checks, the exact command and
 its log flags), with the main class swapped for ``DriverOffline``: the same program on the offline
 broker's in-memory transport, compiled into the same folder, so nothing can reach a network. The
 one test that starts the real ``Driver`` resolves its host name from a hosts file and talks to a
 loopback server only. They run only where a JDK is installed (the live-sdks image) and the driver
-build is current, and skip with that reason elsewhere.
+store holds this source's build, and skip with that reason elsewhere.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -29,7 +30,8 @@ from typing import Any
 
 import pytest
 
-from tests.live_orders.uat_matrix import calls, gate, sdk_select
+from tests.live_orders.safety import Refusal
+from tests.live_orders.uat_matrix import calls, driver_store, gate, sdk_select
 from tests.live_orders.uat_matrix.driver_process import DRIVER_RUN_ENV, DriverSdk
 from tests.live_orders.uat_matrix.run_group import RunGroup
 from tests.unit.test_uat_matrix_driver_process import _session
@@ -48,46 +50,36 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _unusable() -> str | None:
-    """Why the built Java driver cannot run here, or ``None``."""
+@functools.cache
+def _stored_build() -> Path:
+    """The stored build of this source, looked up and verified once (every stored file is hashed);
+    skips where it or a JDK is missing."""
     if JAVA is None:
-        return "java is not installed here (the live-sdks image has it)"
-    stale = sdk_select.java_build_refusal(JAVA_ROOT)
-    if stale is not None:
-        return f"the Java driver build is not usable here: {stale}"
-    return None
-
-
-def _require_build() -> None:
-    reason = _unusable()
-    if reason is not None:
-        pytest.skip(reason)
+        pytest.skip("java is not installed here (the live-sdks image has it)")
+    try:
+        return sdk_select.stored_driver("java")
+    except Refusal as exc:
+        pytest.skip(exc.reason)
 
 
 # -- the build the harness runs -------------------------------------------------------------------
 
 
-def _classpath_entries() -> list[str]:
-    text = (JAVA_ROOT / sdk_select.JAVA_CLASSPATH_FILE).read_text(encoding="utf-8")
-    return [e.strip() for e in text.split(os.pathsep) if e.strip()]  # as the harness reads it
-
-
 def test_the_driver_build_is_the_driver_package_alone_on_the_runtime_jars() -> None:
-    _require_build()
-    folder = JAVA_ROOT / sdk_select.JAVA_DRIVER_CLASSES
+    build = _stored_build()
+    folder = build / sdk_select.JAVA_DRIVER_CLASSES
     files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
-    assert files, "target/driver-classes is empty"
+    assert files, "driver-classes is empty"
     for name in files:  # the liveorders classes and nothing else: no resources, no services
         assert re.fullmatch(
             r"in/tradesmartonline/sdk/liveorders/Driver[A-Za-z$0-9]*\.class", name
         ), name
     assert "in/tradesmartonline/sdk/liveorders/Driver.class" in files
     assert "in/tradesmartonline/sdk/liveorders/DriverProtocol.class" in files
-    entries = _classpath_entries()
-    names = sorted(re.sub(r"-[0-9][^/]*\.jar$", "", Path(e).name) for e in entries)
+    entries = sorted((build / sdk_select.JAVA_LIBRARIES).iterdir())
+    names = [re.sub(r"-[0-9][^/]*\.jar$", "", entry.name) for entry in entries]
     assert names == ["jspecify", "slf4j-api"], entries  # the runtime scope: never a test jar
     for entry in entries:
-        assert Path(entry).is_absolute() and Path(entry).is_file(), entry
         with zipfile.ZipFile(entry) as jar:
             manifest = jar.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
         # A manifest Class-Path would pull jars onto the driver's classpath that nothing scanned.
@@ -95,8 +87,8 @@ def test_the_driver_build_is_the_driver_package_alone_on_the_runtime_jars() -> N
 
 
 def test_the_registered_command_is_the_harness_command() -> None:
-    _require_build()
-    command = sdk_select.java_command(JAVA_ROOT)
+    build = _stored_build()
+    command = sdk_select.java_command(build)
     error_file = sdk_select.RESULTS_ROOT / "driver-stderr" / "hs_err_%p.log"
     assert command[:6] == [
         "java",
@@ -109,10 +101,10 @@ def test_the_registered_command_is_the_harness_command() -> None:
     assert command[-1] == "in.tradesmartonline.sdk.liveorders.Driver"
     parts = command[6].split(os.pathsep)
     assert parts[:2] == [
-        str(JAVA_ROOT / "target" / "classes"),
-        str(JAVA_ROOT / "target" / "driver-classes"),
+        str(build / "classes"),
+        str(build / "driver-classes"),
     ]
-    assert parts[2:] == _classpath_entries()
+    assert parts[2:] == [str(jar) for jar in sorted((build / "lib").iterdir())]
     assert "test-classes" not in command[6]
 
 
@@ -123,7 +115,8 @@ def test_the_registered_command_is_the_harness_command() -> None:
 def offline_java(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Callable[..., Any]]:
     """A factory of sessions whose Java SDK is the built driver program on the offline broker
     (``DriverOffline``), started through the registered factory and the harness's own command."""
-    _require_build()
+    build = _stored_build()
+    monkeypatch.setattr(driver_store, "lookup", lambda name: build)
     monkeypatch.setattr(sdk_select, "JAVA_DRIVER_CLASS", OFFLINE_DRIVER_CLASS)
     monkeypatch.setattr(sdk_select, "RESULTS_ROOT", tmp_path / "results")
     made: list[DriverSdk] = []
@@ -247,8 +240,7 @@ def test_the_java_driver_is_stopped_with_its_session_and_leaves_no_process(
 
 
 def test_the_java_driver_refuses_to_start_by_hand() -> None:
-    _require_build()
-    command = sdk_select.java_command(JAVA_ROOT)  # the real Driver, as the harness starts it
+    command = sdk_select.java_command(_stored_build())  # the real Driver, as the harness starts it
     done = subprocess.run(  # noqa: S603 - the harness's own command in a fake empty environment
         [str(JAVA), *command[1:]],
         env={},
@@ -468,7 +460,7 @@ def test_the_harness_command_resolves_a_non_loopback_name_with_the_built_in_reso
     name is resolved from a hosts file (``jdk.net.hosts.file``, given to the launcher through
     ``JDK_JAVA_OPTIONS``, which only this test sets: the harness refuses it), so no DNS query is
     made, and it names the loopback address of a local server: nothing leaves the machine."""
-    _require_build()
+    build = _stored_build()
     _Probe.seen = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Probe)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -489,7 +481,7 @@ def test_the_harness_command_resolves_a_non_loopback_name_with_the_built_in_reso
             "PATH": os.environ.get("PATH", ""),
             "JDK_JAVA_OPTIONS": f"-Djdk.net.hosts.file={hosts}",
         }
-        command = sdk_select.java_command(JAVA_ROOT)
+        command = sdk_select.java_command(build)
         assert command[-1] == sdk_select.JAVA_DRIVER_CLASS  # the real driver, not the offline one
         done = subprocess.run(  # noqa: S603 - the harness's own command, a fake environment
             command,

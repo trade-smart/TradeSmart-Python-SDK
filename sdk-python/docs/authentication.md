@@ -8,7 +8,7 @@ same for every SDK and are described in [API access and login](../../docs/api-ac
 
 | Step of the flow | SDK |
 |---|---|
-| Authorise: open the login URL | `client.login_url()` or `build_authorize_url(app_key)` (the key is URL-quoted; the base is `ClientConfig.authorize_url`) |
+| Authorise: open the login URL | `client.login_url()` or `build_authorize_url(app_key)` (the key is URL-quoted; the base is `ClientConfig.authorize_url`, production's login page unless you pass `authorize_url=`; in the sandbox use `client.login_url()`, which follows the client's environment) |
 | Checksum: SHA-256 of App Key + Secret Key + code | `compute_checksum(app_key, secret_key, code)` (all three must be non-empty, otherwise `ConfigurationError`) |
 | Exchange: `POST /GenAcsTok` | `client.generate_session(code)`: builds the checksum, sends the call, parses the result into an `AccessToken` and stores it on the client |
 | Use: `Authorization: Bearer <access_token>` | every later client call and the WebSocket login |
@@ -121,6 +121,26 @@ service publishes its port on your machine's `127.0.0.1` only. This service alwa
 Docker volume that the repository's other compose services (`dev`, `py311`, ...) mount, so
 `from_env()` finds the token there and the next login finds the keys.
 
+For the [sandbox](sandbox.md), add `--sandbox` (with your sandbox user id):
+
+```bash
+docker compose run --rm --service-ports login --sandbox --client-id YOUR_SANDBOX_USER_ID
+```
+
+The container sees only the variables the compose file passes to it; the `login` service passes
+`TRADESMART_ENVIRONMENT` and the sandbox client id, App Key, Secret Key and access token variables
+(when set on your machine), as well as the production ones. A token-file variable names a path
+inside the container, so leave `TRADESMART_TOKEN_FILE` and `TRADESMART_SANDBOX_TOKEN_FILE` unset
+for the Docker login (the token goes to the Docker volume). The command asks for the sandbox App
+Key and Secret Key (the prompts start with `Sandbox`); its first line says `SANDBOX:` when it runs
+in the sandbox.
+
+Only the `login` service passes `TRADESMART_ENVIRONMENT` and the sandbox variables. In the other
+services (`dev`, `py311`, ...), select the sandbox in the config
+(`ClientConfig(environment="sandbox")`), pass `--sandbox` to `logout` and `token-path`, or add
+`-e TRADESMART_ENVIRONMENT` (and the sandbox variables, such as `-e TRADESMART_SANDBOX_CLIENT_ID`)
+to `docker compose run`.
+
 **Docker, your own image:** publish the port on the loopback only and let the command listen on
 the container's address (IPv4 addresses only), for example
 `docker run --rm -it -p 127.0.0.1:8080:8080 YOUR_IMAGE python -m tradesmart login --listen-host 0.0.0.0`,
@@ -146,6 +166,20 @@ same Client ID (an `AccessToken`, so the 06:00 IST check applies; an expired one
 `TradeSmart.from_env()` then uses it: no keys or tokens in your code. `python -m tradesmart
 token-path` shows the file, `python -m tradesmart logout` deletes it. Step-by-step:
 [Getting started](getting-started.md#3-log-in-once-a-day).
+
+### The sandbox login
+
+`python -m tradesmart login --sandbox` logs in to TradeSmart's sandbox instead (all three commands,
+`login`, `token-path` and `logout`, take `--sandbox`; so does `TRADESMART_ENVIRONMENT=sandbox`).
+It uses the sandbox login page, reads only the `TRADESMART_SANDBOX_*` variables and keeps its
+token in `sandbox-token.json`, in the same per-user folder as the default `token.json` (it stays
+there even when `TRADESMART_TOKEN_FILE` moves the production file; `TRADESMART_SANDBOX_TOKEN_FILE`
+or `--token-file` moves it), so a sandbox login never overwrites your production one. Its saved
+keys are in `sandbox-credentials.json` beside the token file in use (the sandbox token file, or
+the `--token-file` path), never in `credentials.json`. `--sandbox` together
+with `TRADESMART_ENVIRONMENT=production` is a usage error (exit 2, nothing sent). The command
+refuses to save over or remove a file that holds the other environment's login. Everything else
+on this page is the same. Full guide: [The sandbox](sandbox.md).
 
 ## Using the SDK in your own login flow
 
@@ -185,7 +219,8 @@ SDK guarantees:
   `AuthenticationError` telling you to restart the login, for the same reason.
 - Every error answer from `GenAcsTok` (`stat: Not_Ok` or an HTTP error status) is raised as
   `AuthenticationError` (message `GenAcsTok failed: <emsg>`, or `GenAcsTok failed (no error
-  message from the server)` when the answer has no usable `emsg`), without secrets. Provably-unsent
+  message from the server)` when the answer has no usable `emsg`; either is followed by
+  ` (this client: <environment>, <host>)`), without secrets. Provably-unsent
   failures keep their own types (`NetworkError`, `RequestTimeoutError` for connect failures):
   the code was not used, so you may try again with it.
 - `app_key` and `secret_key` are required for `generate_session()` (otherwise

@@ -263,3 +263,54 @@ def test_delete_removes_the_whole_file(tmp_path: Path) -> None:
     assert _key_store.delete(path) is True
     assert not path.exists()
     assert _key_store.delete(path) is False
+
+
+# ----------------------------------------------------------------------------- environments (6.8)
+
+
+def test_sandbox_keys_file_name(tmp_path: Path) -> None:
+    assert _key_store.SANDBOX_FILE_NAME == "sandbox-credentials.json"
+    assert _key_store.file_name("production") == "credentials.json"
+    assert _key_store.file_name("sandbox") == "sandbox-credentials.json"
+    token = tmp_path / "sandbox-token.json"
+    assert _key_store.path_for(token, _key_store.file_name("sandbox")) == (
+        tmp_path / "sandbox-credentials.json"
+    )
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="symbolic links")
+@pytest.mark.parametrize("target_name", ["credentials.json", "uat-credentials.json"])
+def test_sandbox_keys_linking_to_another_environment_refused(
+    tmp_path: Path, target_name: str
+) -> None:
+    (tmp_path / target_name).write_text("{}", encoding="utf-8")
+    link = tmp_path / "sandbox-credentials.json"
+    link.symlink_to(tmp_path / target_name)
+    problem = _key_store.foreign_link(link, "sandbox")
+    assert problem == (
+        f"{link} is a link to another environment's saved keys ({target_name}); remove the "
+        "link (each environment keeps its own keys)."
+    )
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="symbolic links")
+def test_production_keys_linking_to_sandbox_keys_refused(tmp_path: Path) -> None:
+    (tmp_path / "sandbox-credentials.json").write_text("{}", encoding="utf-8")
+    link = tmp_path / "credentials.json"
+    link.symlink_to(tmp_path / "sandbox-credentials.json")
+    assert _key_store.foreign_link(link, "production") is not None
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="symbolic links")
+def test_keys_linking_to_their_own_name_are_accepted(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "sandbox-credentials.json").write_text("{}", encoding="utf-8")
+    link = tmp_path / "sandbox-credentials.json"
+    link.symlink_to(real / "sandbox-credentials.json")
+    assert _key_store.foreign_link(link, "sandbox") is None
+    assert _key_store.foreign_link(tmp_path / "credentials.json", "production") is None
+    assert (
+        _key_store.foreign_link(tmp_path / "nothing" / "sandbox-credentials.json", "sandbox")
+        is None
+    )

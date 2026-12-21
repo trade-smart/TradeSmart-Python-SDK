@@ -387,3 +387,226 @@ def test_load_still_rejects_a_timestamp_without_offset(tmp_path: Path) -> None:
     )
     with pytest.raises(store.TokenFileError):
         store.load(target)
+
+
+# ----------------------------------------------------------------------------- environments (6.8)
+
+
+def test_sandbox_default_path_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TRADESMART_TOKEN_FILE")
+    monkeypatch.delenv("TRADESMART_SANDBOX_TOKEN_FILE", raising=False)
+    monkeypatch.setattr(store, "_os_name", lambda: "posix")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    production = store.token_path()
+    assert store.token_path("production") == production
+    assert store.token_path("sandbox") == production.parent / "sandbox-token.json"
+    # TRADESMART_TOKEN_FILE is production's: ignored in sandbox.
+    monkeypatch.setenv("TRADESMART_TOKEN_FILE", str(tmp_path / "mine.json"))
+    assert store.token_path("sandbox") == production.parent / "sandbox-token.json"
+    # TRADESMART_SANDBOX_TOKEN_FILE wins in sandbox (same rules), and production ignores it.
+    monkeypatch.setenv("TRADESMART_SANDBOX_TOKEN_FILE", " ~/s.json ")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert store.token_path("sandbox") == tmp_path / "s.json"
+    assert store.token_path() == tmp_path / "mine.json"
+    monkeypatch.setenv("TRADESMART_SANDBOX_TOKEN_FILE", "  ")
+    assert store.token_path("sandbox") == production.parent / "sandbox-token.json"
+
+
+def test_sandbox_default_path_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TRADESMART_SANDBOX_TOKEN_FILE", raising=False)
+    monkeypatch.setattr(store, "_os_name", lambda: "nt")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert store.token_path("sandbox") == tmp_path / "Roaming" / "tradesmart" / "sandbox-token.json"
+
+
+def test_sandbox_save_writes_field(tmp_path: Path) -> None:
+    target = tmp_path / "sandbox-token.json"
+    store.save("TEST123", _token(), target, environment="sandbox")
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data == {
+        "client_id": "TEST123",
+        "access_token": "test-access-token",
+        "issued_at": "2026-11-10T09:15:00+05:30",
+        "expires_at": "2026-11-11T06:00:00+05:30",
+        "environment": "sandbox",
+    }
+
+
+def test_sandbox_save_default_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRADESMART_SANDBOX_TOKEN_FILE", str(tmp_path / "s.json"))
+    assert store.save("TEST123", _token(), environment="sandbox") == tmp_path / "s.json"
+
+
+def test_production_save_writes_no_field(tmp_path: Path) -> None:
+    target = tmp_path / "token.json"
+    store.save("TEST123", _token(), target, environment="production")
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert list(data) == ["client_id", "access_token", "issued_at", "expires_at"]
+
+
+def _login_with(target: Path, **extra: object) -> None:
+    content: dict[str, object] = {
+        "client_id": "TEST123",
+        "access_token": "test-access-token",
+        "issued_at": "2026-11-10T09:15:00+05:30",
+        "expires_at": "2026-11-11T06:00:00+05:30",
+    }
+    content.update(extra)
+    _write_private(target, json.dumps(content))
+
+
+def test_load_mismatch_refused(tmp_path: Path) -> None:
+    target = tmp_path / "t.json"
+    store.save("TEST123", _token(), target, environment="sandbox")
+    with pytest.raises(store.TokenFileError) as caught:
+        store.load(target)
+    assert str(caught.value) == (
+        f"the saved login at {target} is for the sandbox; log in with: python -m tradesmart login"
+    )
+    assert store.load(target, environment="sandbox") is not None
+
+    store.save("TEST123", _token(), target)
+    with pytest.raises(store.TokenFileError) as caught:
+        store.load(target, environment="sandbox")
+    assert str(caught.value) == (
+        f"the saved login at {target} is for production; log in with: "
+        "python -m tradesmart login --sandbox"
+    )
+    assert "test-access-token" not in str(caught.value)
+
+
+def test_copied_production_file_refused_in_sandbox(tmp_path: Path) -> None:
+    production = tmp_path / "token.json"
+    store.save("TEST123", _token(), production)
+    copy = tmp_path / "sandbox-token.json"
+    _write_private(copy, production.read_text(encoding="utf-8"))
+    with pytest.raises(store.TokenFileError) as caught:
+        store.load(copy, environment="sandbox")
+    assert "is for production" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("value", "environment"),
+    [("sandbox", "sandbox"), (" Sandbox\n", "sandbox"), ("PRODUCTION", "production")],
+)
+def test_load_reads_the_field_trimmed_any_case(
+    tmp_path: Path, value: str, environment: str
+) -> None:
+    target = tmp_path / "t.json"
+    _login_with(target, environment=value)
+    assert store.load(target, environment=environment) is not None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["uat", "", "  ", None, 1, True, ["sandbox"], {"a": 1}, "ſandbox", "productıon"],
+)
+def test_load_refuses_an_unknown_environment(tmp_path: Path, value: object) -> None:
+    target = tmp_path / "t.json"
+    _login_with(target, environment=value)
+    for environment in ("production", "sandbox"):
+        with pytest.raises(store.TokenFileError) as caught:
+            store.load(target, environment=environment)  # type: ignore[arg-type]
+        assert str(caught.value) == f"the saved login at {target} has an invalid 'environment'"
+
+
+def test_environment_is_checked_before_the_other_fields(tmp_path: Path) -> None:
+    target = tmp_path / "t.json"
+    _write_private(target, json.dumps({"environment": "sandbox", "issued_at": "yesterday"}))
+    with pytest.raises(store.TokenFileError) as caught:
+        store.load(target)
+    assert "is for the sandbox" in str(caught.value)
+
+
+def test_file_environment(tmp_path: Path) -> None:
+    target = tmp_path / "t.json"
+    assert store.file_environment(target) is None  # absent
+    store.save("TEST123", _token(), target)
+    assert store.file_environment(target) == "production"
+    store.save("TEST123", _token(), target, environment="sandbox")
+    assert store.file_environment(target) == "sandbox"
+    _write_private(target, json.dumps({"environment": " SANDBOX "}))  # other fields not judged
+    assert store.file_environment(target) == "sandbox"
+    for text in (
+        "{not json",
+        "[]",
+        json.dumps({"environment": "uat"}),
+        json.dumps({"environment": 3}),
+    ):
+        _write_private(target, text)
+        assert store.file_environment(target) is None
+    target.write_bytes(b"\xff\xfe")
+    assert store.file_environment(target) is None
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    assert store.file_environment(folder) is None
+
+
+def test_refuse_save_and_logout(tmp_path: Path) -> None:
+    target = tmp_path / "t.json"
+    arg = "'<arg>'"  # the path as one command-line argument, as the login command quotes it
+    for environment in ("production", "sandbox"):
+        assert store.refuse_save(target, environment, path_arg=arg) is None  # type: ignore[arg-type]
+        assert store.refuse_logout(target, environment, path_arg=arg) is None  # type: ignore[arg-type]
+    store.save("TEST123", _token(), target)
+    assert store.refuse_save(target, "production", path_arg=arg) is None
+    assert store.refuse_save(target, "sandbox", path_arg=arg) == (
+        f"{target} holds a production login; use another --token-file, or remove it with: "
+        f"python -m tradesmart logout --token-file {arg}"
+    )
+    assert store.refuse_logout(target, "sandbox", path_arg=arg) == (
+        f"{target} holds a production login; not removed; remove it with: "
+        f"python -m tradesmart logout --token-file {arg}"
+    )
+    store.save("TEST123", _token(), target, environment="sandbox")
+    assert store.refuse_save(target, "sandbox", path_arg=arg) is None
+    assert store.refuse_save(target, "production", path_arg=arg, variable_set=True) == (
+        f"{target} holds a sandbox login; use another --token-file, or remove it with: "
+        f"python -m tradesmart logout --sandbox --token-file {arg} "
+        "(unset TRADESMART_ENVIRONMENT first)"
+    )
+    assert store.refuse_logout(target, "production", path_arg=arg, variable_set=True) == (
+        f"{target} holds a sandbox login; not removed; remove it with: "
+        f"python -m tradesmart logout --sandbox --token-file {arg} "
+        "(unset TRADESMART_ENVIRONMENT first)"
+    )
+    _write_private(target, "{not json")  # an unreadable environment is not judged
+    assert store.refuse_save(target, "sandbox", path_arg=arg) is None
+    assert store.refuse_logout(target, "production", path_arg=arg) is None
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
+def test_file_environment_never_blocks_on_a_fifo(tmp_path: Path) -> None:
+    import threading
+
+    target = tmp_path / "sandbox-token.json"
+    os.mkfifo(target)
+    results: list[object] = []
+
+    def judge() -> None:
+        results.append(store.refuse_save(target, "sandbox", path_arg="x"))
+        results.append(store.refuse_logout(target, "production", path_arg="x"))
+
+    worker = threading.Thread(target=judge, daemon=True)
+    worker.start()
+    worker.join(5)
+    blocked = worker.is_alive()
+    if blocked:  # release the blocked reader so the run can end
+        os.close(os.open(target, os.O_WRONLY | os.O_NONBLOCK))
+    assert not blocked, "the file-environment judge blocked on a FIFO"
+    assert results == [None, None]  # not a regular file: not judged
+
+
+def test_file_environment_judges_a_loose_mode_file(tmp_path: Path) -> None:
+    target = tmp_path / "t.json"
+    target.write_text(json.dumps({"client_id": "X"}), encoding="utf-8")
+    target.chmod(0o644)
+    assert store.file_environment(target) == "production"
+
+
+def test_file_environment_does_not_judge_a_file_over_the_cap(tmp_path: Path) -> None:
+    target = tmp_path / "t.json"
+    padding = " " * (1 << 20)
+    target.write_text('{"environment": "sandbox"}' + padding, encoding="utf-8")
+    assert store.file_environment(target) is None

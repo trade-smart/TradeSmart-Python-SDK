@@ -49,8 +49,8 @@ Also new in TradeSmart:
   **check `orders()` first, never resend blindly.** The SDK never retries state-changing calls.
 - **Automatic retries for reads only** (network errors, timeouts, HTTP 429, 5xx; 2 retries by
   default, `ClientConfig(max_retries=0)` disables them).
-- **Client-side rate limits** per client instance: order calls (`place_order`, `modify_order`, `cancel_order` and `exit_order` counted together) 10/s (configurable up to 30 with an exchange-approved algo ID: `order_rate_limit_per_second` and `algo_id`) and 600/min (`order_rate_limit_per_minute`), so a cancel can wait or raise `RateLimitError` too; `quote` and
-  `historical_data` 100/s and 1,000/min each. By default a call waits for a free slot;
+- **Client-side rate limits** per client instance: order calls (`place_order`, `modify_order`, `cancel_order` and `exit_order` counted together) 10/s (configurable up to 30 with an exchange-approved algo ID: `order_rate_limit_per_second` and `algo_id`) and 600/min (`order_rate_limit_per_minute`), so a cancel can wait or raise `RateLimitError` too; `quote` 100/s and 1,000/min,
+  `historical_data` 100/s and 500/min. By default a call waits for a free slot;
   `ClientConfig(rate_limit_mode="raise")` raises `RateLimitError` instead. Two client
   instances do not share a limit, so use one client per account and process.
 - **Prices are `Decimal`** in every model; do not mix them with `float` arithmetic. Price
@@ -233,6 +233,9 @@ TradeSmart documents no unrealised P&L field per position; only `realized_pnl`.
 | `on_noreconnect(ws)` | `on_error(exc)` with `NetworkError("reconnect attempts exhausted")` | Terminal. |
 | `on_order_update(ws, data)` | `on_order_update(msg)` | `OrderUpdate` with `order_id`, `status`, `filled_quantity`, `average_price`, `reject_reason`, … |
 
+Use one stream per login: TradeSmart closes the older stream when a second one opens, so 1,000
+instruments is in practice the limit of the whole login ([Streaming](../streaming.md#instruments)).
+
 Kite's ticks are decoded from a binary feed; TradeSmart's feed is JSON and arrives as typed
 messages (`TouchlineFeed.last_price`, `.volume`, `.open` … `.close`, `.bp1` / `.sp1`). All
 callbacks run one at a time on one dedicated thread, never on the socket reader; keep them
@@ -278,6 +281,8 @@ print(rows[0].keys())
 ```
 
 ## Port a strategy
+
+Run the ported code in the [sandbox](../sandbox.md) first.
 
 A small strategy: buy one share when the last 5-minute close is above the average close, then
 check what happened to the order.

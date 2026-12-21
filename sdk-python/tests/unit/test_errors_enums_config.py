@@ -210,3 +210,18 @@ def test_order_rate_limit_per_minute_refused(value):
 def test_per_minute_below_per_second_refused():
     with pytest.raises(ConfigurationError, match="order_rate_limit_per_minute"):
         ClientConfig(order_rate_limit_per_second=10, order_rate_limit_per_minute=5)
+
+
+def test_config_environment_defaults_to_not_set() -> None:
+    assert ClientConfig().environment is None
+    assert ClientConfig(environment="sandbox").environment == "sandbox"
+    assert ClientConfig(environment="production").environment == "production"
+
+
+@pytest.mark.parametrize(
+    "value", ["uat", "Sandbox", "PRODUCTION", " sandbox ", "", 0, False, ["sandbox"]]
+)
+def test_config_environment_is_validated(value: object) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        ClientConfig(environment=value)  # type: ignore[arg-type]
+    assert str(caught.value) == "environment must be 'production' or 'sandbox'"

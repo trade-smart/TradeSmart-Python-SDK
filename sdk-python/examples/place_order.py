@@ -6,7 +6,8 @@ With the flag it places a REAL order on your account.
 
 Credentials (live only): ``TradeSmart.from_env()`` -- the login saved by
 ``python -m tradesmart login``, or ``TRADESMART_CLIENT_ID`` and ``TRADESMART_ACCESS_TOKEN``.
-The dry run uses ``TRADESMART_CLIENT_ID`` when set (else a placeholder) and needs no login.
+The dry run uses ``TRADESMART_CLIENT_ID`` (``TRADESMART_SANDBOX_CLIENT_ID`` in the sandbox) when
+set, else a placeholder, and needs no login.
 
 Dry run:   ``python examples/place_order.py --symbol SBIN-EQ --price 500``
 Real order: ``python examples/place_order.py --symbol SBIN-EQ --price 500 \\
@@ -20,6 +21,11 @@ says the status is unknown: check ``orders()``.
 Every order carries a unique ``tag`` (``--tag``, else generated). If placing it ends in
 ``OrderStatusUnknownError``, the script looks for that tag in the order book and never sends the
 order a second time.
+
+Try it in the sandbox first (TradeSmart's test environment, not your live account): run
+``python -m tradesmart login --sandbox`` once, then run the script with
+``TRADESMART_ENVIRONMENT=sandbox`` set in the same shell (see docs/sandbox.md). The script prints
+the environment (``Environment: sandbox`` or ``Environment: production``) before anything is sent.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from enum import Enum
 from typing import TypeVar
 
 from tradesmart import (
+    SANDBOX_BASE_URL,
     ClientConfig,
     Exchange,
     OrderRejectedError,
@@ -111,7 +118,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     price = args.price
     if price is None and not args.live and args.order_type in _LIMIT_TYPES:
         price = _DEMO_PRICE
-    client_id = os.environ.get("TRADESMART_CLIENT_ID") or "YOUR_CLIENT_ID"  # dry run only
+    # Dry run only: the environment, address and client id a live run's from_env() would use when
+    # the config does not set the environment (the live run also refuses a value other than
+    # "production" or "sandbox").
+    sandbox = os.environ.get("TRADESMART_ENVIRONMENT", "").strip().lower() == "sandbox"
+    environment = "sandbox" if sandbox else "production"
+    base_url = SANDBOX_BASE_URL if sandbox else ClientConfig().base_url
+    id_variable = "TRADESMART_SANDBOX_CLIENT_ID" if sandbox else "TRADESMART_CLIENT_ID"
+    client_id = os.environ.get(id_variable) or "YOUR_CLIENT_ID"
     tag = args.tag or f"po-{secrets.token_hex(3)}"  # short and unique per run
     order = {
         "exchange": args.exchange,
@@ -132,8 +146,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     if not args.live:
+        print(f"Environment: {environment}")
         print("DRY RUN -- nothing was sent. Request that would be sent:")
-        print(f"POST {ClientConfig().base_url}/{call.spec.name}")
+        print(f"POST {base_url}/{call.spec.name}")
         print(json.dumps(call.payload, indent=2))
         print("(sent as the body jData=<compact JSON>, with &, + and % percent-encoded)")
         print(f"Re-run with {LIVE_FLAG} to place this as a REAL order.")
@@ -146,6 +161,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     with client:
+        # Before anything is sent: which account this order goes to.
+        print(f"Environment: {client.environment} (REST {client.config.base_url})")
         order_id: str | None
         try:
             order_id = client.place_order(**order)

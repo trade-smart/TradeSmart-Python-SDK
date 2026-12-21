@@ -5,9 +5,11 @@ TradeSmart's official Python client for the
 find instruments, place and manage orders, and stream live prices and order updates, from plain
 Python scripts or `asyncio` programs.
 
-> **Version 2.4.0.** Trading involves real money: read the
+> **Version 2.5.0.** Trading involves real money: read the
 > [Orders guide](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/orders.md)
-> before sending anything that changes state.
+> before sending anything that changes state, and try your program in the
+> [sandbox](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/sandbox.md)
+> first.
 
 ## What you get
 
@@ -18,6 +20,8 @@ Python scripts or `asyncio` programs.
   orders; OCO (one-cancels-other) exits. Orders are never retried automatically, and an unclear outcome is reported, not guessed.
 - **Market data:** instrument search, the script master, quotes, candles, option chains, option Greeks.
 - **Live streaming:** prices and order updates over a WebSocket that reconnects and resubscribes by itself.
+- **The sandbox:** TradeSmart's test environment, a separate login and account, reached with
+  `ClientConfig(environment="sandbox")` and `python -m tradesmart login --sandbox`; from 2.5.0.
 - **Typed results:** Pydantic models, with prices as `Decimal`.
 - **Offline testing:** `OfflineBroker` runs your strategy against a local fake broker, with no account
   or network.
@@ -72,6 +76,31 @@ with TradeSmart.from_env() as client:  # uses the saved login
 [Your first order in 10 minutes](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/getting-started.md):
 API access, install, login, and a first order placed, checked, modified and cancelled.
 
+## Sandbox
+
+TradeSmart runs a sandbox, a test environment with its own login and user id. Ask
+`support@tradesmartonline.in` (or call 022 6120 8000) for access, then, from 2.5.0:
+
+```bash
+python -m tradesmart login --sandbox
+```
+
+*Illustrative:*
+
+```python
+from tradesmart import ClientConfig, TradeSmart
+
+client = TradeSmart.from_env(config=ClientConfig(environment="sandbox"))
+if client.environment != "sandbox":
+    raise SystemExit(repr(client))  # check before any order
+```
+
+Name the environment in the config of any program that places orders. Setting
+`TRADESMART_ENVIRONMENT=sandbox` instead also works, but only in the shell that sets it: anywhere
+else the same program runs in production. Versions before 2.5.0 ignore the variable. The sandbox
+login is kept apart from your production login. Full guide:
+[The sandbox](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/sandbox.md).
+
 ## User guide
 
 | Page | What is in it |
@@ -85,6 +114,7 @@ API access, install, login, and a first order placed, checked, modified and canc
 | [Market data](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/market-data.md) | Search, script master, quotes, candles, option chains |
 | [Option Greeks and analytics](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/option-analytics.md) | Implied volatility, Greeks, chain snapshots, put-call ratio, max pain |
 | [Streaming](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/streaming.md) | Live prices and order updates |
+| [Sandbox](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/sandbox.md) | TradeSmart's test environment: access, login, the switch, how it differs |
 | [Testing your strategy offline](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/testing.md) | `OfflineBroker`: fills, rejections, lost replies, dropped streams |
 | [Configuration](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/configuration.md) | Settings, rate limits, retries, logging |
 | [Troubleshooting](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/troubleshooting.md) | Error messages and what to do |

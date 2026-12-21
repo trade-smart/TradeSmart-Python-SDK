@@ -141,6 +141,10 @@ class CancelReport:
     # CO / BO legs of ours open after their exit_order, read again at the teardown: id ->
     # final status ("COMPLETE (filled n)" when it filled after the exit; "unreadable").
     exit_legs: dict[str, str] = field(default_factory=dict)
+    # CO / BO legs noted open after their exit_order and still open after their one cancel:
+    # listed (``exit_legs``, the CO/BO EXIT LEGS notice), never stuck, no breaker trip, no CHECK
+    # THE ACCOUNT (owner, 21 Dec 2026: UAT acknowledged the cancel and left the leg open).
+    exit_legs_left: list[str] = field(default_factory=list)
 
 
 # -- helpers ----------------------------------------------------------------------------------
@@ -894,10 +898,12 @@ def cancel_ours(session: MatrixSession) -> CancelReport:
     is handled once. Never touches an order that is not ours, nor an ignored (stuck on UAT) one,
     nor one with an unknown outcome (CHECK THE ACCOUNT, interrupted, or an intent without its
     outcome). An order still open after ``confirm_seconds`` is stuck: its segment's breaker trips
-    and a ``stuck`` line goes to the ledger. With an SDK under test other than Python (a
-    driver), a row ours by id is cancelled only when it carries the ledger's tag for that id (or
-    is the order a GTT of ours placed, ``gtt_order_tag``); otherwise ``tag_mismatch`` (listed
-    in the end-of-session CHECK THE ACCOUNT notice, never cancelled).
+    and a ``stuck`` line goes to the ledger; a CO / BO leg noted open after its exit_order is
+    listed instead on UAT (``exit_legs_left``, an ``exit_leg_left`` line; owner, 21 Dec 2026).
+    With an SDK under test other than Python (a driver), a row ours by id is cancelled only
+    when it carries the ledger's tag for that id (or is the order a GTT of ours placed,
+    ``gtt_order_tag``); otherwise ``tag_mismatch`` (listed in the end-of-session CHECK THE
+    ACCOUNT notice, never cancelled).
     """
     report = CancelReport()
     ledger = session.ledger
@@ -983,7 +989,13 @@ def _confirm(session: MatrixSession, sent: dict[str, str], report: CancelReport)
         if not waiting or session.clock() >= deadline:
             break
         session.sleep(session.poll_interval)
+    # UAT only (owner, 21 Dec 2026): a mock session on production keeps the stuck rule.
+    exit_legs = set(session.ledger.exit_legs_open()) if session.uat else set()
     for order_id, segment in waiting.items():
+        if order_id in exit_legs:  # listed only; never cancelled again
+            report.exit_legs_left.append(order_id)
+            session.ledger.note("exit_leg_left", order_id=order_id, segment=segment)
+            continue
         report.not_final.append(order_id)
         session.guard.note_stuck(segment, order_id)
         session.ledger.note("stuck", order_id=order_id, segment=segment)
@@ -1007,6 +1019,7 @@ def stop_run(session: MatrixSession, stop: StopRun) -> CancelReport:
         tag_mismatch=report.tag_mismatch,
         untouched=report.untouched,
         book_unreadable=report.book_unreadable,
+        exit_legs_left=report.exit_legs_left,
     )
     return report
 
@@ -1056,6 +1069,7 @@ def teardown(session: MatrixSession) -> CancelReport | None:
         tag_mismatch=report.tag_mismatch,
         untouched=report.untouched,
         book_unreadable=report.book_unreadable,
+        exit_legs_left=report.exit_legs_left,
         exit_legs=report.exit_legs,
         **extra,
     )

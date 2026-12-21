@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import dataclasses
 import inspect
 import json
 import logging
@@ -17,17 +18,27 @@ import httpx
 from pydantic import SecretStr
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.frames import CloseCode
 
 from tradesmart._client_core import check_expiry, env_kwargs
 from tradesmart._contract_cache import AsyncContractCache
+from tradesmart._environments import (
+    Source,
+    announce,
+    auth_note,
+    effective,
+    resolve,
+    resolve_from_env,
+)
 from tradesmart._logging import get_logger
 from tradesmart._text import VALUE_LIMIT, redact_and_clean
 from tradesmart._transport.sync_http import pool_limits
 from tradesmart.auth import AccessToken
-from tradesmart.config import ClientConfig, header_user_agent
+from tradesmart.config import ClientConfig, Environment, header_user_agent
 from tradesmart.enums import Exchange
 from tradesmart.errors import (
     AuthenticationError,
+    ConfigurationError,
     NetworkError,
     RequestTimeoutError,
     TradeSmartError,
@@ -87,6 +98,14 @@ _STATE_CALLBACK_OF: contextvars.ContextVar[AsyncTradeSmartStream | None] = conte
     "tradesmart_state_callback_of", default=None
 )
 
+CONNECTION_LOST = "WebSocket connection lost; reconnecting"
+# A normal close (1000) is what the server does to an older stream of a login (observed 2026-12-20).
+CLOSED_BY_SERVER = (
+    "WebSocket connection closed by the server (code 1000); reconnecting. "
+    "If this repeats, another stream is probably using this login: "
+    "TradeSmart keeps only the newest stream connection of a login"
+)
+
 _SNAPSHOT_TYPES = (TouchlineAck, TouchlineFeed, DepthAck, DepthFeed)
 _TOUCHLINE_TYPES = (TouchlineAck, TouchlineFeed)
 _DEPTH_TYPES = (DepthAck, DepthFeed)
@@ -104,13 +123,16 @@ class _NoFrameLogger(logging.LoggerAdapter):  # type: ignore[type-arg]
         return level > logging.DEBUG and self.logger.isEnabledFor(level)
 
 
-def env_identity(config: ClientConfig) -> tuple[str, str | AccessToken]:
+def env_identity(
+    config: ClientConfig, *, source: Source = "default"
+) -> tuple[str, str | AccessToken]:
     """Client id and token for a stream's ``from_env()`` (``TRADESMART_APP_KEY`` is ignored).
 
     A stream cannot log in, so without a usable token this raises ``ConfigurationError``
     (``AuthenticationError`` for an expired saved login) naming ``python -m tradesmart login``.
+    ``source``: what decided the environment (the errors' notes depend on it, spec 6.8).
     """
-    kwargs, _ = env_kwargs(config, allow_app_key=False)
+    kwargs, _ = env_kwargs(config, allow_app_key=False, source=source)
     token: str | AccessToken = kwargs["access_token"]  # never None without an app key
     return kwargs["client_id"], token
 
@@ -118,6 +140,27 @@ def env_identity(config: ClientConfig) -> tuple[str, str | AccessToken]:
 def client_identity(client: TradeSmart | AsyncTradeSmart) -> tuple[str, str | AccessToken]:
     """Client id and current token of a REST client (no network; raises if missing/expired)."""
     return client.client_id, client._creds.current_token()
+
+
+def client_config(
+    client: TradeSmart | AsyncTradeSmart, config: ClientConfig | None
+) -> ClientConfig:
+    """The config of a stream made from ``client`` (spec 2.6, 6.8).
+
+    The client's resolved config when none is passed; a passed config whose environment is not
+    set takes the client's; one that sets the other environment is a ``ConfigurationError``.
+    """
+    if config is None:
+        return client.config
+    if config.environment is None:
+        return dataclasses.replace(config, environment=client.environment)
+    if config.environment != client.environment:
+        raise ConfigurationError(
+            f"the config's environment '{config.environment}' differs from the client's "
+            f"'{client.environment}'; leave environment unset in the stream's config (or pass "
+            "no config) and the stream takes the client's"
+        )
+    return config
 
 
 def _reconnect_delay(
@@ -154,7 +197,8 @@ class AsyncTradeSmartStream:
     ``on_message`` and the snapshot cache, so a callback-only consumer retains
     nothing. If you consume via ``async for``, start iterating before
     subscribing. A terminal error is always raised by the iterator, after the
-    messages received before it.
+    messages received before it. A callback-only consumer reads it as
+    :attr:`error` (for example in ``on_state_change`` when the state is ``CLOSED``).
 
     Call ``close()`` only after you have what you need: it does not wait for a
     lagging ``on_message``. Messages ``on_message`` has not received yet are
@@ -188,7 +232,8 @@ class AsyncTradeSmartStream:
             if isinstance(access_token, AccessToken)
             else SecretStr(access_token)
         )
-        self._config = config if config is not None else ClientConfig()
+        # The resolved configuration (spec 6.8): environment set, final addresses.
+        self._config = resolve(config if config is not None else ClientConfig(), from_env=False)
         self._on_message = on_message
         self._on_state_change = on_state_change
         self._state = StreamState.DISCONNECTED
@@ -216,6 +261,7 @@ class AsyncTradeSmartStream:
         self._closing = False  # stop requested (close() or terminal error)
         self._user_closed = False  # close() called: no further on_message calls
         self._undelivered = 0  # buffered messages on_message never got (logged on close)
+        self._silence_handle: asyncio.TimerHandle | None = None  # the reader's silence timer
         self._undelivered_updates = 0  # ... of which order/position updates
         self._ended = False  # CLOSED reached and the delivery buffer ended
         self._error: TradeSmartError | None = None
@@ -228,6 +274,7 @@ class AsyncTradeSmartStream:
         self._state_tasks_cancelled = False  # close() cancelled some (warned once)
         # Bounds and cancels them when close() was called from a state callback.
         self._state_reaper: asyncio.Future[None] | None = None
+        announce(self._config)
 
     @classmethod
     def from_env(
@@ -242,9 +289,15 @@ class AsyncTradeSmartStream:
         Same precedence as ``AsyncTradeSmart.from_env()``, but ``TRADESMART_APP_KEY`` is ignored:
         a stream cannot log in. Without a usable token this raises ``ConfigurationError``
         (``AuthenticationError`` for an expired saved login) naming ``python -m tradesmart login``.
+
+        The environment (spec 6.8) is the config's ``environment`` when set, else
+        ``TRADESMART_ENVIRONMENT``, else production; a variable that names the other environment
+        while the config sets one is a ``ConfigurationError``. In the sandbox only the
+        ``TRADESMART_SANDBOX_*`` variables and the sandbox token file are read
+        (``python -m tradesmart login --sandbox``).
         """
-        config = config if config is not None else ClientConfig()
-        client_id, token = env_identity(config)
+        config, source = resolve_from_env(config if config is not None else ClientConfig())
+        client_id, token = env_identity(config, source=source)
         return cls(
             client_id,
             token,
@@ -264,24 +317,48 @@ class AsyncTradeSmartStream:
     ) -> AsyncTradeSmartStream:
         """Build a stream with the client id and current token of a REST client (sync or async).
 
-        Uses ``client.config`` unless ``config`` is given. Nothing is sent; raises
+        Uses ``client.config`` (resolved: a sandbox client gives a sandbox stream) unless
+        ``config`` is given; a given config without an environment takes the client's, one
+        naming the other environment raises ``ConfigurationError``. Nothing is sent; raises
         ``AuthenticationError`` if the client has no token or its token has expired.
         """
         client_id, token = client_identity(client)
         return cls(
             client_id,
             token,
-            config=config if config is not None else client.config,
+            config=client_config(client, config),
             on_message=on_message,
             on_state_change=on_state_change,
         )
 
     def __repr__(self) -> str:
-        return f"AsyncTradeSmartStream(client_id={self._client_id!r}, state={self._state.value})"
+        return (
+            f"AsyncTradeSmartStream(client_id={self._client_id!r}, "
+            f"environment={self.environment!r}, state={self._state.value})"
+        )
+
+    @property
+    def environment(self) -> Environment:
+        """The effective environment, ``production`` or ``sandbox`` (read-only, spec 6.8)."""
+        return effective(self._config)
 
     @property
     def state(self) -> StreamState:
         return self._state
+
+    @property
+    def error(self) -> TradeSmartError | None:
+        """The terminal error, or ``None`` (read-only).
+
+        Set when the stream ends with an error (a login refused on a reconnect, reconnects
+        exhausted, a heartbeat failure), before ``on_state_change`` reports ``CLOSED``, so a
+        consumer that uses ``on_message`` without iterating can read it there; the iterator
+        raises the same object. ``None`` while the stream runs, after ``close()`` and after a
+        failed ``connect()`` (which raises its error). Messages received before the error may
+        still reach ``on_message`` after ``CLOSED`` is reported; calling ``close()`` there
+        discards them (one WARNING).
+        """
+        return self._error
 
     @property
     def reconnect_count(self) -> int:
@@ -597,16 +674,17 @@ class AsyncTradeSmartStream:
 
         The contracts come from the script master of ``exchange`` (``NFO``, ``BFO``, ``MCX``,
         ``CDS``, ``BCD``): the option rows whose ``Symbol`` is ``symbol`` as filed (``NIFTY``,
-        ``BANKNIFTY``; on BFO the SENSEX options are ``BSXOPT``) and whose expiry is
-        ``expiry`` (a ``datetime`` counts as its date, an aware one as its IST day; ``None``:
-        the nearest one not yet past its close). The window is ``count`` (1 to 50) listed
-        strikes at or below the centre and ``count`` above it, each with CE and PE. The centre
-        is ``strike``, or with ``strike=None`` the ``underlying``'s price (one instrument key
-        such as ``"NSE|26000"`` or ``("NSE", "26000")``): its known price when the client or
-        another chain already holds the underlying (the first window is then in place when this
-        returns), else the price of its first acknowledgement or tick; until then the chain is
-        empty. ``auto_recenter=True`` follows the underlying (2 listed strikes away, at most
-        once per 5 s). A chain created with ``underlying`` holds that key until it is closed.
+        ``BANKNIFTY``; on BFO the common name, ``SENSEX``, or the code in the file, ``BSXOPT``)
+        and whose expiry is ``expiry`` (a ``datetime`` counts as its date, an aware one as its
+        IST day; ``None``: the nearest one not yet past its close). The window is ``count``
+        (1 to 50) listed strikes at or below the centre and ``count`` above it, each with CE and
+        PE. The centre is ``strike``, or with ``strike=None`` the ``underlying``'s price
+        (one instrument key such as ``"NSE|26000"`` or ``("NSE", "26000")``): its known
+        price when the client or another chain already holds the underlying (the first
+        window is then in place when this returns), else the price of its first
+        acknowledgement or tick; until then the chain is empty. ``auto_recenter=True``
+        follows the underlying (2 listed strikes away, at most once per 5 s). A chain
+        created with ``underlying`` holds that key until it is closed.
 
         Raises ``ValueError`` for bad arguments (before anything is downloaded) or when no
         contract matches (before anything is subscribed), ``TypeError`` for an ``on_update``
@@ -710,7 +788,8 @@ class AsyncTradeSmartStream:
             await ws.close()
             status = redact_and_clean(str(ack.status), VALUE_LIMIT)
             raise AuthenticationError(
-                f"WebSocket authentication rejected (s={status})",
+                f"WebSocket authentication rejected (s={status})"
+                f"{auth_note(self._config, 'stream')}",
                 endpoint="WebSocket",
                 http_status=None,
                 raw=ack.raw,
@@ -797,21 +876,55 @@ class AsyncTradeSmartStream:
             await self._terminate(NetworkError(f"Stream failed: {type(exc).__name__}"))
 
     async def _read(self) -> bool:
-        """Dispatch frames until the connection ends; True if it went silent (dead)."""
+        """Dispatch frames until the connection ends; True if it went silent (dead).
+
+        Silence is watched by one timer per connection, not a timeout per frame: each frame
+        only records the time; the timer re-arms itself until ``silence`` has really passed
+        since the last frame, then aborts the socket, which ends ``recv()``.
+        """
         ws = self._ws
+        if ws is None:
+            return False
         silence = 2 * self._config.heartbeat_interval
-        while ws is not None and not self._closing:
+        loop = asyncio.get_running_loop()
+        last = loop.time()
+        silent = False
+
+        def check() -> None:
+            nonlocal silent
+            due = last + silence
+            if loop.time() < due:
+                self._silence_handle = loop.call_at(due, check)
+                return
+            self._silence_handle = None
+            silent = True
             try:
-                raw = await asyncio.wait_for(ws.recv(), silence)
-            except TimeoutError:
-                _log.warning("No WebSocket message for %.1fs; reconnecting", silence)
-                return True
-            except ConnectionClosed:
-                if not self._closing:
-                    _log.warning("WebSocket connection lost; reconnecting")
-                return False
-            self._dispatch(parse_message(raw))
-        return False
+                ws.transport.abort()
+            except Exception:  # never leave the socket unwatched: try again after `silence`
+                silent = False
+                _log.exception("Could not abort a silent WebSocket; trying again in %.1fs", silence)
+                self._silence_handle = loop.call_at(loop.time() + silence, check)
+
+        self._silence_handle = loop.call_at(last + silence, check)
+        try:
+            while not self._closing:
+                try:
+                    raw = await ws.recv()
+                except ConnectionClosed as exc:
+                    if silent:
+                        _log.warning("No WebSocket message for %.1fs; reconnecting", silence)
+                        return True
+                    if not self._closing:
+                        normal = exc.rcvd is not None and exc.rcvd.code == CloseCode.NORMAL_CLOSURE
+                        _log.warning(CLOSED_BY_SERVER if normal else CONNECTION_LOST)
+                    return False
+                last = loop.time()
+                self._dispatch(parse_message(raw))
+            return False
+        finally:
+            handle, self._silence_handle = self._silence_handle, None
+            if handle is not None:
+                handle.cancel()
 
     async def _reconnect(self) -> None:
         """Reconnect, re-auth and restore; ``ak`` Not_Ok (AuthenticationError) is terminal.

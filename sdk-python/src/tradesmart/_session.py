@@ -7,7 +7,7 @@ The clients wrap the token exchange in the same ``try``/``except`` shell::
     except AuthenticationError:
         raise
     except APIError as exc:
-        raise as_authentication_error(exc) from exc
+        raise as_authentication_error(exc, auth_note(config, "client")) from exc
     except OrderStatusUnknownError as exc:
         raise unknown_outcome(exc) from exc
     except ResponseParseError:
@@ -35,14 +35,15 @@ def token_call(creds: Credentials, code: str) -> Call[AccessToken]:
     return gen_acs_tok_call(app_key, secret_key, code)
 
 
-def as_authentication_error(exc: APIError) -> AuthenticationError:
+def as_authentication_error(exc: APIError, note: str = "") -> AuthenticationError:
     """Re-express a failed GenAcsTok as an AuthenticationError (no secrets in the message).
 
     The message is ``GenAcsTok failed: <emsg>``, or ``GenAcsTok failed (no error message
-    from the server)`` without a usable ``emsg``; never a doubled prefix or ``None``.
+    from the server)`` without a usable ``emsg``, followed by ``note`` (the client's environment
+    and host, spec 4.2); never a doubled prefix or ``None``.
     """
     return AuthenticationError(
-        failure_message("GenAcsTok", exc.emsg),
+        failure_message("GenAcsTok", exc.emsg) + note,
         endpoint=exc.endpoint,
         http_status=exc.http_status,
         emsg=exc.emsg,

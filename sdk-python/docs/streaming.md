@@ -20,8 +20,11 @@ A stream logs in with your **Client ID** and **access token**. Three ways to giv
   `python -m tradesmart login` (see [Getting started](getting-started.md#3-log-in-once-a-day)).
   `TRADESMART_APP_KEY` is ignored: a stream cannot log in by itself. Without a usable login it
   raises `ConfigurationError` (`AuthenticationError` if the saved login has expired) naming
-  `python -m tradesmart login`.
-- **`from_client(client)`** — the client id, current token and `config` of a `TradeSmart` or
+  `python -m tradesmart login`. Its environment is the config's `environment`, else
+  `TRADESMART_ENVIRONMENT`, else production; in the [sandbox](sandbox.md) it reads the
+  `TRADESMART_SANDBOX_*` variables and `sandbox-token.json`. It never follows a client you built:
+  use `from_client()` or pass the same config.
+- **`from_client(client)`** — the client id, current token and `config` (so its environment) of a `TradeSmart` or
   `AsyncTradeSmart` you already have (pass `config` to override). Nothing is sent; it raises
   `AuthenticationError` if the client has no token or its token has expired.
 - **The constructor** — `TradeSmartStream(client_id, access_token, ...)` with a token you
@@ -41,6 +44,19 @@ an invalid key, or an argument that is not a key or a list of keys (`22`, `None`
 `RequestValidationError`. `snapshot(key)` normalises its key the same way. Find tokens with `client.search_instruments()` or the script master
 (see [Market data](market-data.md)). At most **1,000** touchline + depth subscriptions per
 connection; more raises `SubscriptionLimitError` before anything is sent.
+
+**Use one stream per login.** TradeSmart keeps only the newest stream connection of a login: when a
+second one opens, in the same program or in another, the server closes the first. Both streams then
+reconnect and close each other again and again, and each misses updates meanwhile. Run one stream and
+share its data. The 1,000 subscriptions are therefore in practice the limit of the whole login. The
+sign is this WARNING of the logger `tradesmart.stream`, repeated:
+
+```text
+WebSocket connection closed by the server (code 1000); reconnecting. If this repeats, another stream is probably using this login: TradeSmart keeps only the newest stream connection of a login
+```
+
+No log line appears until you set up logging ([Logging](configuration.md#logging)); without it, the sign is a reconnect
+count (`stream.reconnect_count`) that keeps rising.
 
 ## `TradeSmartStream` (callbacks)
 
@@ -169,7 +185,11 @@ asyncio.run(main())
 - `async with` calls `connect()` and `close()`. `connect()` raises `NetworkError`,
   `RequestTimeoutError` or `AuthenticationError`; it does not retry the first connect.
 - A terminal error (reconnects exhausted, login refused) is raised by the `async for` loop,
-  after the messages received before it.
+  after the messages received before it. A callback-only consumer reads it as
+  `stream.error` (for example in `on_state_change` when the state is `CLOSED`; messages
+  received before it may still reach `on_message` afterwards; calling `close()` there discards
+  them, with one WARNING). It stays `None` after `close()` and after a failed `connect()`, which
+  raises its error.
 
 **Callbacks**
 
@@ -184,6 +204,32 @@ asyncio.run(main())
   the ones still running (including the call for `CLOSED`) up to 2 seconds, then cancels them
   with one WARNING. Called from such a callback (or a task it started or returned), `close()`
   returns without waiting; the callbacks still get the same 2 seconds.
+
+### Callbacks only, without iterating (async)
+
+A consumer that only needs `on_message` can skip `async for` (no second queue, no extra task per
+message) and learn why the stream ended from `stream.error` when the state turns `CLOSED`:
+
+*Illustrative:*
+
+```python
+from tradesmart import AsyncTradeSmartStream, StreamMessage, StreamState
+
+
+async def on_message(msg: StreamMessage) -> None:
+    ...  # your handling
+
+
+async def on_state(state: StreamState) -> None:
+    if state is StreamState.CLOSED and stream.error is not None:
+        print(f"stream ended: {stream.error}")  # e.g. log in again, then create a new stream
+
+
+stream = AsyncTradeSmartStream.from_env(on_message=on_message, on_state_change=on_state)
+```
+
+Messages received before the error can still reach `on_message` after `CLOSED` is reported, so
+let them drain before calling `close()` (a `close()` discards the ones not delivered yet).
 
 ### After a reconnect: catch up (async)
 
@@ -241,7 +287,7 @@ are `None`. `stream.snapshot("NSE|22")` returns the latest merged values for one
 | Heartbeat | Sent every `heartbeat_interval` (30 s). No frame at all for 60 s → the connection is treated as dead and the stream reconnects. `stream.heartbeat_acks` counts the server's replies (`hk`). |
 | Reconnect | Exponential backoff with jitter (1 s base, 60 s cap), at most `reconnect_max_attempts` (20; `None` = unlimited). Exhausted → terminal `NetworkError`. |
 | Restore | After every re-login all subscriptions are sent again, once. |
-| Login refused | `AuthenticationError`, terminal and never retried (e.g. an expired token). Log in again and create a new stream. |
+| Login refused | `AuthenticationError` (its message ends with `(this stream: <environment>, <host>)`), terminal and never retried (e.g. an expired token). Log in again and create a new stream. |
 | Token expiry | With an `AccessToken`, the 06:00 IST expiry is checked before connecting and before every reconnect attempt. An expired token ends the stream with `AuthenticationError` instead of retrying. A connected stream is not ended at 06:00 by the SDK. |
 | Close | The closing handshake waits at most 2 s; a server that does not answer is then disconnected. |
 | States | `stream.state`: `DISCONNECTED → CONNECTING → AUTHENTICATING → CONNECTED ⇄ RECONNECTING → CLOSED`. |

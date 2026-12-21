@@ -41,6 +41,27 @@ environment variables (or `.env` file) and log in again.
 **IPv4 for now.** Register an IPv4 static IP. IPv6 clients must use a separate API domain, which
 TradeSmart has not yet published.
 
+## The sandbox (test environment)
+
+TradeSmart also offers a **sandbox**: its UAT (test) server, where you can try your program before it
+trades on your live account. Orders placed there stay in the sandbox and never touch your live account
+or money. The sandbox has its own user id (different from your production Client ID), its own App Key
+and Secret Key, and its own registered static IP.
+
+1. **Ask for access.** Email support@tradesmartonline.in or call 022 6120 8000. TradeSmart enables
+   the sandbox for you and sends your sandbox user id.
+2. **Create the keys.** Log in to the sandbox web terminal `https://webuat.tradesmartonline.in/` with
+   that id, create an App Key and Secret Key with the Redirect URL `http://127.0.0.1:8080/callback`,
+   and register your static IP on it.
+3. **Log in and select it.** Run your SDK's login command with `--sandbox`, and select the
+   sandbox in your program with the `environment` setting or `TRADESMART_ENVIRONMENT=sandbox`.
+
+The SDK then reads the sandbox's own variables (`TRADESMART_SANDBOX_CLIENT_ID`,
+`TRADESMART_SANDBOX_APP_KEY`, `TRADESMART_SANDBOX_SECRET_KEY`, `TRADESMART_SANDBOX_ACCESS_TOKEN`,
+`TRADESMART_SANDBOX_TOKEN_FILE`) and keeps the sandbox login in `sandbox-token.json`, apart from your
+live login. The [sandbox guide](../sdk-python/docs/sandbox.md) has the details: hours, fills and the
+order types it accepts.
+
 ## The flow
 
 ```

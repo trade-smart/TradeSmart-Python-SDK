@@ -212,7 +212,7 @@ auto_recenter=False, on_update=None)`:
 
 - **Series.** `exchange` is one with options in the script master (`NFO`, `BFO`, `MCX`, `CDS`,
   `BCD`). `symbol` is the script master's `Symbol` as filed (`NIFTY`, `BANKNIFTY`; on BFO the
-  SENSEX options are `BSXOPT`). `expiry` is a `date`; a `datetime` counts as its date (an aware
+  common name, `SENSEX`, or the code in the file, `BSXOPT`). `expiry` is a `date`; a `datetime` counts as its date (an aware
   one as its IST calendar day). `underlying` is one key, `"NSE|26000"` or `("NSE", "26000")`. `expiry=None` takes the nearest expiry not yet past its close. Bad
   arguments (`count` outside 1 to 50, `auto_recenter` without `underlying`, neither `strike`
   nor `underlying`) raise `ValueError` before anything is downloaded; no matching contract

@@ -15,7 +15,10 @@ is earlier.
 
 ``main()`` runs it against ``tradesmart.testing.OfflineBroker``, an in-memory broker: no account,
 keys, network or market hours (a GTT fires there only when ``broker.trigger_gtt()`` is called).
-``buy_below(TradeSmart.from_env(), ...)`` would place a real GTT on your account.
+``buy_below(TradeSmart.from_env(), ...)`` would place a real GTT on your account. To try it against
+TradeSmart's sandbox instead, run ``python -m tradesmart login --sandbox`` and set
+``TRADESMART_ENVIRONMENT=sandbox`` (see docs/sandbox.md); print ``client.environment`` before the
+first GTT.
 
 Run:  python gtt_alert.py
 Guide: docs/gtt.md.

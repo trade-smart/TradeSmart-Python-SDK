@@ -35,6 +35,10 @@ def steady_cfg(srv: MockWsServer) -> ClientConfig:
     return replace(cfg(srv), heartbeat_interval=0.2)
 
 
+#: One touchline tick, as the server pushes it.
+FRAME = {"t": "tf", "e": "NSE", "tk": "22", "lp": "100.50"}
+
+
 # --- brief tests -------------------------------------------------------------
 
 
@@ -82,6 +86,11 @@ async def test_auth_ack_other_status_is_rejected(bad: str):
             await stream.connect()
 
 
+def _note(srv) -> str:
+    # The reject names the stream's environment and WebSocket host (with its non-default port).
+    return f" (this stream: production, 127.0.0.1:{srv.url.rsplit(':', 1)[1].rstrip('/')})"
+
+
 async def test_auth_reject_status_is_cleaned():
     # The server's status word is shown in the message: control and bidi characters become spaces
     # and a long value is cut to VALUE_LIMIT code points plus an ellipsis. exc.raw keeps the text.
@@ -90,7 +99,7 @@ async def test_auth_reject_status_is_cleaned():
         stream = AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv))
         with pytest.raises(AuthenticationError) as info:
             await stream.connect()
-        assert str(info.value) == "WebSocket authentication rejected (s=bad X)"
+        assert str(info.value) == f"WebSocket authentication rejected (s=bad X){_note(srv)}"
         assert info.value.raw["s"] == "bad\u202eX"
 
     async with MockWsServer() as srv:
@@ -98,7 +107,7 @@ async def test_auth_reject_status_is_cleaned():
         stream = AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv))
         with pytest.raises(AuthenticationError) as info:
             await stream.connect()
-        assert str(info.value) == f"WebSocket authentication rejected (s={'x' * 500}…)"
+        assert str(info.value) == f"WebSocket authentication rejected (s={'x' * 500}…){_note(srv)}"
         assert info.value.raw["s"] == "x" * 600
 
 
@@ -109,7 +118,7 @@ async def test_auth_reject_status_redacted_after_cleaning():
         stream = AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv))
         with pytest.raises(AuthenticationError) as info:
             await stream.connect()
-        assert str(info.value) == "WebSocket authentication rejected (s=Bearer ***)"
+        assert str(info.value) == f"WebSocket authentication rejected (s=Bearer ***){_note(srv)}"
 
 
 async def test_heartbeat_sent():
@@ -337,6 +346,112 @@ async def test_silent_socket_is_treated_as_dead_and_reconnected():
     assert StreamState.RECONNECTING in states
 
 
+async def test_frames_do_not_create_a_timer_each():
+    async with MockWsServer() as srv:
+        srv.ignore = {"h"}
+        got: list[object] = []
+        async with AsyncTradeSmartStream(
+            "TEST123", "tok", config=steady_cfg(srv), on_message=got.append
+        ):
+            loop = asyncio.get_running_loop()
+            calls = 0
+            real_call_at = loop.call_at
+
+            def counting_call_at(*args, **kwargs):  # call_later goes through call_at too
+                nonlocal calls
+                calls += 1
+                return real_call_at(*args, **kwargs)
+
+            loop.call_at = counting_call_at  # type: ignore[method-assign]
+            try:
+                for _ in range(300):
+                    await srv.send(FRAME)
+                await wait_until(lambda: len(got) >= 300)
+            finally:
+                del loop.call_at
+        assert srv.connections == 1
+        assert calls < 30  # was >= 300: one timeout per frame
+
+
+async def test_silence_is_detected_at_the_limit_not_before(caplog):
+    caplog.set_level(logging.WARNING, logger="tradesmart")
+    loop = asyncio.get_running_loop()
+    reconnecting_at: list[float] = []
+
+    def on_state(state: StreamState) -> None:
+        if state is StreamState.RECONNECTING and not reconnecting_at:
+            reconnecting_at.append(loop.time())
+
+    async with MockWsServer() as srv:
+        srv.ignore = {"h"}
+        async with AsyncTradeSmartStream(
+            "TEST123", "tok", config=steady_cfg(srv), on_state_change=on_state
+        ):
+            for _ in range(7):  # a frame every 0.2 s for 1.4 s, inside the 0.4 s limit
+                await srv.send(FRAME)
+                last_sent = loop.time()
+                await asyncio.sleep(0.2)
+            assert srv.connections == 1 and not reconnecting_at
+            await wait_until(lambda: bool(reconnecting_at))
+    gap = reconnecting_at[0] - last_sent
+    assert 0.38 <= gap <= 0.8, gap
+    assert "No WebSocket message for 0.4s; reconnecting" in caplog.text
+
+
+async def test_silence_timer_is_cancelled_when_the_stream_closes(caplog):
+    caplog.set_level(logging.WARNING, logger="tradesmart")
+    states: list[StreamState] = []
+    async with MockWsServer() as srv:
+        srv.ignore = {"h"}
+        s = AsyncTradeSmartStream(
+            "TEST123", "tok", config=steady_cfg(srv), on_state_change=states.append
+        )
+        async with s:
+            await srv.send(FRAME)
+            await wait_until(lambda: s._silence_handle is not None)  # the reader is running
+            handle = s._silence_handle  # the live timer, right before close()
+            assert handle is not None
+        assert handle.cancelled()
+        assert s._silence_handle is None
+        await asyncio.sleep(0.6)
+    assert StreamState.RECONNECTING not in states
+    assert "No WebSocket message" not in caplog.text
+
+
+async def test_silence_watch_retries_when_the_abort_fails(caplog):
+    caplog.set_level(logging.ERROR, logger="tradesmart")
+    async with MockWsServer() as srv:
+        srv.ignore = {"h"}
+        async with AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv)) as s:
+            assert s._ws is not None
+            transport = s._ws.transport
+            real_abort = transport.abort
+            calls = 0
+
+            def flaky_abort() -> None:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("abort failed")
+                real_abort()
+
+            transport.abort = flaky_abort  # type: ignore[method-assign]
+            await wait_until(lambda: srv.connections == 2, timeout=3)
+    assert calls >= 2
+    assert "Could not abort a silent WebSocket" in caplog.text
+
+
+async def test_reconnected_connection_keeps_running_while_frames_flow():
+    async with MockWsServer() as srv:
+        srv.ignore = {"h"}
+        async with AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv)) as s:
+            await wait_until(lambda: srv.connections == 2 and s.state is StreamState.CONNECTED)
+            for _ in range(6):  # 1.2 s of frames on the second connection
+                await srv.send(FRAME)
+                await asyncio.sleep(0.2)
+            assert srv.connections == 2
+
+
 async def test_reauth_failure_is_terminal_without_further_attempts():
     async with MockWsServer() as srv:
         s = AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv))
@@ -351,6 +466,49 @@ async def test_reauth_failure_is_terminal_without_further_attempts():
         with pytest.raises(AuthenticationError):  # the terminal error is sticky
             await asyncio.wait_for(s.__anext__(), 1)
         await s.close()
+
+
+async def test_error_is_none_while_running_and_after_close():
+    async with MockWsServer() as srv:
+        s = AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv))
+        assert s.error is None
+        async with s:
+            assert s.error is None
+        assert s.state is StreamState.CLOSED and s.error is None
+
+
+async def test_error_is_none_after_a_failed_connect():
+    async with MockWsServer(auth_ok=False) as srv:
+        s = AsyncTradeSmartStream("TEST123", "bad", config=steady_cfg(srv))
+        with pytest.raises(AuthenticationError):
+            await s.connect()
+        assert s.error is None  # pinned: connect() raises it; the property stays None
+
+
+async def test_terminal_error_is_readable_in_on_state_change_closed():
+    seen: list[TradeSmartError | None] = []
+    async with MockWsServer() as srv:
+        holder: list[AsyncTradeSmartStream] = []
+
+        def on_state(state: StreamState) -> None:
+            if state is StreamState.CLOSED:
+                seen.append(holder[0].error)
+
+        s = AsyncTradeSmartStream(
+            "TEST123", "tok", config=steady_cfg(srv), on_state_change=on_state
+        )
+        holder.append(s)
+        await s.connect()
+        srv.auth_ok = False
+        await srv.drop_all()
+        await wait_until(lambda: s.state is StreamState.CLOSED)
+        assert len(seen) == 1 and isinstance(seen[0], AuthenticationError)
+        assert s.error is seen[0]
+        with pytest.raises(AuthenticationError) as raised:  # the iterator raises the same object
+            await asyncio.wait_for(s.__anext__(), 1)
+        assert raised.value is s.error
+        await s.close()
+        assert s.error is seen[0]  # sticky after close()
 
 
 async def test_auth_timeout_raises_request_timeout():
@@ -691,3 +849,29 @@ async def test_close_without_backlog_logs_no_undelivered_warning(caplog):
         await wait_until(lambda: len(seen) == 1)
         await s.close()
     assert not any("undelivered" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (
+            1000,
+            "WebSocket connection closed by the server (code 1000); reconnecting. "
+            "If this repeats, another stream is probably using this login: "
+            "TradeSmart keeps only the newest stream connection of a login",
+        ),
+        (1001, "WebSocket connection lost; reconnecting"),
+    ],
+)
+async def test_a_normal_close_by_the_server_names_the_likely_second_stream(
+    caplog, code: int, expected: str
+) -> None:
+    caplog.set_level(logging.WARNING, logger="tradesmart")
+    async with (
+        MockWsServer() as srv,
+        AsyncTradeSmartStream("TEST123", "tok", config=steady_cfg(srv)) as stream,
+    ):
+        await srv.drop_all(code)
+        await wait_until(lambda: stream.reconnect_count == 1)
+    lines = [r.getMessage() for r in caplog.records if "; reconnecting" in r.getMessage()]
+    assert lines == [expected]

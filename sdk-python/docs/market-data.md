@@ -105,7 +105,7 @@ daily = client.daily_history("NSE", "SBIN-EQ", from_date=date(2026, 1, 1), to_da
 
 - `historical_data(exchange, token, from_date=None, to_date=None, interval=None)`: intraday
   candles, **newest first**. `interval` in minutes: `1, 3, 5, 10, 15, 30, 60, 120, 240`
-  (TradeSmart's default is 1). Limited to 100 calls per second and 1,000 per minute.
+  (TradeSmart's default is 1). Limited to 100 calls per second and 500 per minute.
 - `daily_history(exchange, tradingsymbol, from_date, to_date)`: daily candles; both dates are
   required.
 - **Dates** accept a timezone-aware `datetime`, a `date` or epoch seconds as an `int`. A naive

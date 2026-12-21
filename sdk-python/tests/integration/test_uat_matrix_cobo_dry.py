@@ -267,6 +267,33 @@ def test_an_sno_leg_not_tagged_as_ours_is_check_the_account(tmp_path: Path) -> N
         assert rig.market.cancels == []  # the leg is never touched
 
 
+def test_an_ignored_stuck_order_is_not_a_leg_of_a_new_entry(tmp_path: Path) -> None:
+    # UAT, 21 Dec 2026 (run 1221d4fa): a stop-loss leg left open by an earlier run, named in
+    # TRADESMART_LIVE_ORDER_UAT_IGNORE_OPEN, was taken for a foreign leg of a new SBIN cover
+    # order: CHECK THE ACCOUNT. An ignored order is no leg of the entry and is never touched.
+    for rig in _leg_rig(tmp_path, tagged=True):
+        assert isinstance(rig.market, LegMarket) and rig.market.leg_client is not None
+        stuck = rig.market.leg_client.place_order(
+            exchange="NSE", tradingsymbol="SBIN-EQ", quantity=1, transaction_type="SELL",
+            product="CO", order_type="SL-LMT", trigger_price=Decimal("700"),
+            price=Decimal("699"), book_loss_price=Decimal("5"), tag="sdkuat-earlier-p01k-1",
+        )  # fmt: skip
+        rig.broker.accept(stuck)
+        rig.session.ignored_open = frozenset({stuck})
+        [result] = cases_cobo.run_family(rig.run, _cases(CO_FILL)).values()
+        [leg] = rig.market.legs
+        assert result.verdict == batch.RECORD, result.reason
+        assert stuck not in result.reason
+        exit_record = rig.record(CO_FILL, "exit")
+        assert exit_record["legs"] == [leg] and exit_record["exit_order_id"] == leg
+        assert rig.session.guard.tripped("nse") is None
+        [payload] = rig.payloads("ExitSNOOrder")
+        assert payload["norenordno"] == leg
+        for call in ("ModifyOrder", "CancelOrder", "ExitSNOOrder"):
+            assert all(p.get("norenordno") != stuck for p in rig.payloads(call)), call
+        assert {o.id: o.status for o in rig.broker.orders}[stuck] == "TRIGGER_PENDING"
+
+
 def test_an_accepted_market_cover_order_counts_as_a_fill_and_is_exited(tmp_path: Path) -> None:
     for rig in _leg_rig(tmp_path, tagged=True, market="accept"):
         case_id = "cobo-nse-b-co-mkt-day-buy"
@@ -449,3 +476,61 @@ def test_a_leg_open_after_the_exit_is_read_again_at_the_teardown(tmp_path: Path)
         report = calls.teardown(rig.session)
         assert report is not None
         assert report.exit_legs == {leg: f"COMPLETE (filled {order.quantity})"}
+
+
+def _leg_left_open(rig: Rig) -> tuple[str, calls.CancelReport]:
+    """A CO fill case whose exit and teardown cancel are acknowledged and not applied."""
+    client: Any = rig.session.client
+    client.exit_order = lambda order_id, product: order_id  # acknowledged, no effect
+    cases_cobo.run_family(rig.run, _cases(CO_FILL))
+    assert isinstance(rig.market, LegMarket)
+    [leg] = rig.market.legs
+    rig.market.stuck = {"SBIN-EQ"}  # the cancel is acknowledged and not applied
+    report = calls.teardown(rig.session)
+    assert report is not None
+    assert rig.market.cancels.count(leg) == 1  # the one cancel is still sent
+    return leg, report
+
+
+def test_a_leg_still_open_after_the_teardown_cancel_is_listed_not_check(tmp_path: Path) -> None:
+    # UAT, 21 Dec 2026 (runs 1221d4ed, 1221d4fa, 1221c46e): the exit and the teardown's one
+    # cancel were acknowledged and the leg stayed open. Owner, 21 Dec 2026: such a leg is only
+    # listed (CO/BO EXIT LEGS): not stuck, no breaker trip, no CHECK THE ACCOUNT.
+    from tests.live_orders.safety import CHECK_THE_ACCOUNT
+    from tests.live_orders.uat_matrix import notice
+
+    for rig in _leg_rig(tmp_path, tagged=True, uat=True):
+        leg, report = _leg_left_open(rig)
+        assert report.not_final == [] and report.exit_legs_left == [leg]
+        assert not report.exit_legs[leg].startswith("CANCELED")
+        assert not rig.session.ledger.stuck(leg)
+        assert rig.session.guard.tripped("nse") is None
+        assert CHECK_THE_ACCOUNT not in (notice.leftover_notice(rig.session, report) or "")
+        listing = notice.exit_legs_notice(rig.session, report)
+        assert listing is not None and leg in listing
+
+
+def test_an_ordinary_order_still_open_after_the_teardown_cancel_stays_check(rig: Rig) -> None:
+    # Only a leg the run noted open after its exit is listed; any other order of ours still
+    # open after its cancel stays "not final" (CHECK THE ACCOUNT), as before.
+    rig.session.guard.reserve("other", 1)
+    plan = {
+        "exchange": "NSE", "tradingsymbol": "YESBANK-EQ", "quantity": 1,
+        "transaction_type": "BUY", "product": "MIS", "order_type": "LMT",
+        "price": Decimal("18.00"), "validity": "DAY",
+    }  # fmt: skip
+    placed = calls.place(rig.session, plan, CaseRef("other", "nse"))
+    assert placed.order_id is not None
+    rig.market.stuck = {"YESBANK-EQ"}
+    report = calls.teardown(rig.session)
+    assert report is not None
+    assert report.not_final == [placed.order_id] and report.exit_legs_left == []
+    assert rig.session.ledger.stuck(placed.order_id)
+
+
+def test_outside_uat_a_leg_still_open_after_its_cancel_stays_stuck(tmp_path: Path) -> None:
+    # The listing is UAT only (owner, 21 Dec 2026): a production mock session keeps the rule.
+    for rig in _leg_rig(tmp_path, tagged=True, uat=False):
+        leg, report = _leg_left_open(rig)
+        assert report.not_final == [leg] and report.exit_legs_left == []
+        assert rig.session.ledger.stuck(leg)

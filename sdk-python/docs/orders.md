@@ -97,7 +97,7 @@ server, which decides. Optional: `trigger_price`, `validity`, `tag`, `book_loss_
 acknowledges the request (`stat: Ok`); the reply does not say whether the order changed. On the
 production server a modify can be acknowledged and leave the order exactly as it was, with no
 refusal in its order history (seen twice on 28 Nov 2026, a futures and an options order; one new
-price was at the circuit limit); a modify can also be applied only in part (on UAT a change from
+price was at the circuit limit); a modify can also be applied only in part (in the sandbox a change from
 `LIMIT` to `SL-LMT` kept the type and stored the trigger). Confirm the change before relying on it:
 compare each field you changed with the order's row in `orders()` (one row per order) or with the
 order's update on the stream (`stream.subscribe_orders()`); `order_history(order_id)` may show no
@@ -118,9 +118,8 @@ acknowledged with an order id and then shows as `REJECTED` with a `rejreason`; c
 that is no longer open is acknowledged on NSE/NFO and then refused ("order is not open to
 cancel"), while MCX refuses it in the reply. Always confirm the final status in `client.orders()`.
 
-> **MCX:** MCX orders through the API are not yet enabled for TradeSmart (its exchange approval
-> is pending). Until then every MCX API order is rejected with a message like
-> "CTCLID not assigned" (`OrderRejectedError`, or `REJECTED` with that `rejreason`).
+> **MCX:** orders on MCX go through the API like those on the other exchanges. `quantity` is in
+> trade units, a whole multiple of the lot size (one CRUDEOIL lot is 100), and `MTF` is not offered.
 
 ### Price-band refusals
 

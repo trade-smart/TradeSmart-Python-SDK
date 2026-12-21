@@ -379,13 +379,14 @@ TRADESMART_ENV=uat TRADESMART_LIVE_TESTS=1 TRADESMART_LIVE_ORDER_TESTS=1 \
 Hours: on UAT the matrix runs **at any hour** (no market-hours refusal, no 15:30 fill cut-off,
 GTT writes included; `TRADESMART_LIVE_ORDER_OUTSIDE_HOURS` is not needed). A case that a closed
 market refuses or leaves unfilled is judged as on any other day: its refusal or non-fill is
-recorded; note it and decide when to run it again. The UAT hours: the server is up from 06:20 IST
-until the next beginning of day; the NSE simulation (cash and F&O 09:15-15:30 IST with a live
-feed, currency 09:15-17:00 IST); the BSE and MCX test markets from 10:00 IST until the next
-beginning of day, where prices move only when orders match there. The AMO family keeps its own
-windows: only **outside** each segment's session (kept clear on weekdays: NSE, NFO and BFO
-08:45-15:45 IST; MCX 08:30 to 00:10 IST the next morning, as MCX trades until 23:55 IST in
-winter), so run it as a separate evening or early-morning run (`-m "uat_matrix and m_amo"`).
+recorded; note it and decide when to run it again. The UAT hours: the server is not available
+from 05:00 to 07:30 IST (owner, 2026-12-16), and carry-forward positions are cleared overnight;
+the NSE simulation (cash and F&O 09:15-15:30 IST with a live feed, currency 09:15-17:00 IST);
+the BSE and MCX test markets from 10:00 IST until the next beginning of day, where prices move
+only when orders match there. The AMO family keeps its own windows: only **outside** each
+segment's session (kept clear on weekdays: NSE, NFO and BFO 08:45-15:45 IST; MCX 08:30 to
+00:10 IST the next morning, as MCX trades until 23:55 IST in winter), so run it as a separate
+evening or early-morning run (`-m "uat_matrix and m_amo"`).
 (The code keeps the market-hours rule for a session that is not UAT, which the matrix gate never
 opens.)
 
@@ -432,7 +433,7 @@ refusal is an environment limit of that case only; prices use the contract's tic
   after every state-changing call), `positions.jsonl` (what the run's fills left open),
   `contracts.json` (the day's instruments) and one JSON record per case. No account id is written.
   Every order carries the tag `sdkuat-<run>-<sdk><key>-<n>` (`<sdk>` is one letter: `p` Python, `j`
-  JavaScript, `v` Java, `n` .NET; at most 30 characters, 22 by default; tags written before the SDK code, `sdkuat-<run>-<key>-<n>`,
+  JavaScript, `v` Java, `n` .NET, `g` Go, `r` Rust; at most 30 characters, 22 by default; tags written before the SDK code, `sdkuat-<run>-<key>-<n>`,
   are still read by the matrix and the cleanup tool). `TRADESMART_LIVE_SDKS` (unset: `python`; `all`; or a
   comma list) selects the SDKs, one session each, run serially; only the eleven state-changing calls
   (the eight order and GTT calls and, since driver protocol 2, the three OCO calls) go through the SDK, every read stays on the Python client, and family M9 skips for other SDKs.
@@ -521,7 +522,9 @@ refusal is an environment limit of that case only; prices use the contract's tic
   after it is followed, never cancelled; the case is `record` (note `exit_leg_open`), the
   breaker is not tripped and the run goes on. The teardown re-reads those legs and the terminal
   summary lists them in a `CO/BO EXIT LEGS` line with their final status (a listing, never
-  CHECK THE ACCOUNT).
+  CHECK THE ACCOUNT). Since 21 Dec 2026 (UAT only) a leg still open after the teardown's one cancel is
+  listed the same way (never stuck, never cancelled again), the next SDK of the run starts past
+  it without touching it, and the cleanup tool lists it too.
 - **Modifies at the circuit edge** (M2, since 28 Nov 2026) are sent; a step whose new price or
   trigger sits at the lower or upper circuit, acknowledged `Ok` but not applied, is `record`
   ("acknowledged Ok, not applied: ..."); away from the circuit an ignored modify fails.

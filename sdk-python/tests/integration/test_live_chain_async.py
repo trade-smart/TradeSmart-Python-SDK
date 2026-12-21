@@ -82,6 +82,27 @@ def nifty_broker() -> Iterator[OfflineBroker]:
         yield broker
 
 
+@contextmanager
+def sensex_broker() -> Iterator[OfflineBroker]:
+    """BFO SENSEX options as the exchange files them: the ``Symbol`` is ``BSXOPT``."""
+    with OfflineBroker() as broker:
+        expiry = EXPIRIES[0]
+        for index, strike in enumerate((83900, 84000, 84100)):
+            for offset, option_type in enumerate(("CE", "PE")):
+                broker.add_instrument(
+                    "BFO",
+                    str(70000 + index * 2 + offset),
+                    f"SENSEX{expiry:%y%b}{strike}{option_type}".upper(),
+                    instrument="OPTIDX",
+                    expiry=expiry,
+                    strike=strike,
+                    option_type=option_type,
+                    underlying="BSXOPT",
+                    lot_size=20,
+                )
+        yield broker
+
+
 class FakeClock:
     def __init__(self) -> None:
         self.now = 1000.0
@@ -850,6 +871,17 @@ async def test_explicit_recenter_reads_the_current_script_master() -> None:
             assert [r.token for r in chain.rows()][-2:] == ["45000", "45001"]
             await chain.close()
         assert broker.requests == []
+
+
+async def test_chain_opens_by_common_name_and_recentres() -> None:
+    with sensex_broker() as broker:
+        async with broker.async_stream() as stream:
+            chain = await stream.option_chain("BFO", " sensex ", strike=84000, count=1)
+            assert chain.symbol == "SENSEX"
+            assert [r.token for r in chain.rows()] == ["70002", "70003", "70004", "70005"]
+            await chain.recenter(83900)
+            assert [r.token for r in chain.rows()] == ["70000", "70001", "70002", "70003"]
+            assert chain.snapshot().tradingsymbol == "SENSEX"
 
 
 async def test_recenter_on_a_vanished_expiry_raises_and_changes_nothing() -> None:

@@ -9,9 +9,10 @@ x-sdk: &sdk
     # The whole monorepo: tests load ../specifications/test-fixtures.
     - ..:/repo
     # Saved login of `python -m tradesmart login` (live tests) and the App Key / Secret it saved
-    # (credentials.json, owner-only, not encrypted): a Docker volume, never the repo. Remove the
+    # (credentials.json, owner-only, not encrypted; sandbox-token.json and
+    # sandbox-credentials.json for the sandbox): a Docker volume, never the repo. Remove the
     # token with `docker compose run --rm dev python -m tradesmart logout`; add --forget-keys to
-    # remove the saved keys too.
+    # remove the saved keys too, and --sandbox for the sandbox login.
     - tradesmart-login:/root/.config/tradesmart
   working_dir: /repo/sdk-python
   environment:
@@ -38,6 +39,7 @@ x-sdk: &sdk
     - TRADESMART_APP_KEY
     - TRADESMART_SECRET_KEY
     - TRADESMART_BASE_URL
+    # TRADESMART_ENV* belong to the live-test tooling, not to the sandbox switch.
     - TRADESMART_ENV
     - TRADESMART_ENV_BASE_URL
     - TRADESMART_ENV_WS_URL
@@ -58,6 +60,7 @@ services:
 
   # Browser login from Docker with an automatic redirect:
   #   docker compose run --rm --service-ports login --client-id <ID>
+  #   docker compose run --rm --service-ports login --sandbox --client-id <SANDBOX_ID>
   # The port is published on the host's loopback only (never 0.0.0.0); the redirect URL
   # registered with TradeSmart stays http://127.0.0.1:8080/callback.
   login:
@@ -67,6 +70,47 @@ services:
       args:
         PYTHON_VERSION: "3.12"
     image: tradesmart-sdk-dev:py3.12
+    # Its own list replaces the shared block's (a YAML merge is shallow), so it repeats every
+    # shared name, then adds the environment switch and the sandbox values (this service only).
+    # No sandbox token-file variable: a host path means nothing inside the container, whose
+    # volume holds both default token files.
+    environment:
+      - TRADESMART_LIVE_TESTS
+      - TRADESMART_LIVE_ORDER_TESTS
+      - TRADESMART_LIVE_ORDER_ACCOUNT
+      - TRADESMART_LIVE_ORDER_OUTSIDE_HOURS
+      - TRADESMART_LIVE_ORDER_FUNDED
+      - TRADESMART_LIVE_ORDER_FILLS
+      - TRADESMART_LIVE_ORDER_MAX_BALANCE
+      - TRADESMART_LIVE_ORDER_UAT_IGNORE_OPEN
+      - TRADESMART_LIVE_ORDER_UAT_MATRIX
+      - TRADESMART_LIVE_SDKS
+      - TRADESMART_UAT_RUN_ID
+      - TRADESMART_LIVE_MOCK_SESSION
+      - TRADESMART_LIVE_MOCK_CONFIRM
+      - TRADESMART_LIVE_MOCK_OCO
+      - TRADESMART_LIVE_MOCK_GTT
+      - TRADESMART_LIVE_MOCK_AMO
+      - TRADESMART_LIVE_MOCK_ORDER_RATE
+      - TRADESMART_CLIENT_ID
+      - TRADESMART_ACCESS_TOKEN
+      - TRADESMART_APP_KEY
+      - TRADESMART_SECRET_KEY
+      - TRADESMART_BASE_URL
+      # TRADESMART_ENV* belong to the live-test tooling, not to the sandbox switch.
+      - TRADESMART_ENV
+      - TRADESMART_ENV_BASE_URL
+      - TRADESMART_ENV_WS_URL
+      - TRADESMART_ENV_AUTHORIZE_URL
+      - TRADESMART_ENV_SCRIPT_MASTER_URL
+      - TRADESMART_ENV_APP_KEY
+      - TRADESMART_ENV_SECRET_KEY
+      - TRADESMART_TOKEN_FILE
+      - TRADESMART_ENVIRONMENT
+      - TRADESMART_SANDBOX_CLIENT_ID
+      - TRADESMART_SANDBOX_APP_KEY
+      - TRADESMART_SANDBOX_SECRET_KEY
+      - TRADESMART_SANDBOX_ACCESS_TOKEN
     ports:
       - "127.0.0.1:8080:8080"
     entrypoint: ["python", "-m", "tradesmart", "login", "--listen-host", "0.0.0.0"]

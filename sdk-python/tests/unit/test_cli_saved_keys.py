@@ -15,6 +15,7 @@ import respx
 from tests.conftest import BASE, fixture
 from tradesmart import _cli, _key_store
 from tradesmart.auth import compute_checksum
+from tradesmart.config import SANDBOX_AUTHORIZE_URL, SANDBOX_BASE_URL
 
 APP_KEY = "synthetic-app-key-A1"
 SECRET = "synthetic-secret-key-A1"
@@ -43,7 +44,9 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The browser step: records the login URL and returns the code (the URL is not printed)."""
     urls: list[str] = []
 
-    def receive(url: str, port: int, use_browser: bool, listen_host: str = "") -> str | None:
+    def receive(
+        url: str, port: int, use_browser: bool, listen_host: str = "", **_: object
+    ) -> str | None:
         urls.append(url)
         return "test-code"
 
@@ -60,7 +63,7 @@ def typed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     def fake_getpass(prompt: str = "") -> str:
         prompts.append(prompt)
         for label, value in answers.items():
-            if prompt.lower().startswith(label):
+            if prompt.lower().removeprefix("sandbox ").startswith(label):
                 return value
         raise AssertionError(f"unexpected prompt {prompt!r}")
 
@@ -747,3 +750,141 @@ def test_authentication_guide_states_the_review_caveats() -> None:
     assert "On a Windows computer" in text  # owner-only is enforced on POSIX, not on Windows
     assert "The printed URL contains your App Key" in text  # --no-browser
     assert "two logins at the same time" in text  # no locking
+
+
+# --- the sandbox keeps its own keys (spec 6.7, 6.8) ---------------------------------------------
+
+SANDBOX_FIRST_LINE = "SANDBOX: logging in to the TradeSmart sandbox (UAT), not your live account."
+
+
+@pytest.fixture
+def sandbox_keys_file(_no_saved_login: Path) -> Path:
+    """``sandbox-credentials.json`` beside the (temporary) sandbox token file."""
+    return _no_saved_login.parent / "sandbox-credentials.json"
+
+
+@pytest.fixture
+def sandbox_token_file(_no_saved_login: Path) -> Path:
+    return _no_saved_login.parent / "sandbox-token.json"
+
+
+def _sandbox_login(args: list[str]) -> tuple[int, respx.Route]:
+    with respx.mock(assert_all_mocked=True) as router:
+        route = router.post(f"{SANDBOX_BASE_URL}/GenAcsTok").respond(
+            200, json=fixture("gen_acs_tok_success")
+        )
+        rc = _cli.main(["login", "--sandbox", *args])
+    return rc, route
+
+
+def test_sandbox_login_uses_sandbox_login_page_and_files(
+    keys_file: Path,
+    sandbox_keys_file: Path,
+    sandbox_token_file: Path,
+    _no_saved_login: Path,
+    opened: list[str],
+    typed: list[str],
+    capsys: pytest.CaptureFixture[str],
+    logs: pytest.LogCaptureFixture,
+) -> None:
+    rc, route = _sandbox_login(["--client-id", "test123"])
+    assert rc == 0
+    assert route.call_count == 1
+    assert len(opened) == 1 and opened[0].startswith(SANDBOX_AUTHORIZE_URL)
+    saved = json.loads(sandbox_token_file.read_text(encoding="utf-8"))
+    assert saved["environment"] == "sandbox"
+    assert saved["client_id"] == "TEST123"
+    assert _entries(sandbox_keys_file) == {"TEST123": {"app_key": APP_KEY, "secret_key": SECRET}}
+    assert not _no_saved_login.exists()  # production files untouched
+    assert not keys_file.exists()
+    out, _ = _assert_never_shown(capsys, logs)
+    lines = out.splitlines()
+    assert lines[0] == SANDBOX_FIRST_LINE
+    assert "Logged in to the SANDBOX as Test User (TEST123)." in lines
+    assert f"Saved the App Key and Secret key for TEST123 to {sandbox_keys_file}" in out
+    assert "python -m tradesmart logout --sandbox --forget-keys --client-id TEST123" in out
+
+
+def test_sandbox_login_never_reads_production_keys(
+    keys_file: Path,
+    sandbox_keys_file: Path,
+    opened: list[str],
+    typed: list[str],
+) -> None:
+    _key_store.put(keys_file, "TEST123", app_key=OTHER_APP_KEY, secret_key=OTHER_SECRET)
+    before = keys_file.read_bytes()
+    rc, route = _sandbox_login(["--client-id", "TEST123"])
+    assert rc == 0
+    assert len(typed) == 2  # the production entry for the same client id was not used
+    assert _sent_checksum(route) == compute_checksum(APP_KEY, SECRET, "test-code")
+    assert keys_file.read_bytes() == before
+    assert _key_store.client_ids(sandbox_keys_file) == ["TEST123"]
+
+
+def test_sandbox_saved_keys_are_used_without_prompting(
+    sandbox_keys_file: Path,
+    opened: list[str],
+    no_prompt: None,
+    capsys: pytest.CaptureFixture[str],
+    logs: pytest.LogCaptureFixture,
+) -> None:
+    _key_store.put(sandbox_keys_file, "TEST123", app_key=OTHER_APP_KEY, secret_key=OTHER_SECRET)
+    rc, route = _sandbox_login(["--client-id", "TEST123"])
+    assert rc == 0
+    assert _sent_checksum(route) == compute_checksum(OTHER_APP_KEY, OTHER_SECRET, "test-code")
+    out, _ = _assert_never_shown(capsys, logs)
+    assert f"saved for TEST123 in {sandbox_keys_file}" in out
+
+
+@pytest.mark.parametrize("client_id", [None, "TEST123"], ids=["every-id", "one-id"])
+def test_logout_sandbox_forget_keys(
+    client_id: str | None,
+    keys_file: Path,
+    sandbox_keys_file: Path,
+    sandbox_token_file: Path,
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+    logs: pytest.LogCaptureFixture,
+) -> None:
+    _key_store.put(keys_file, "TEST123", app_key=OTHER_APP_KEY, secret_key=OTHER_SECRET)
+    _key_store.put(sandbox_keys_file, "TEST123", app_key=APP_KEY, secret_key=SECRET)
+    _no_saved_login.write_text("{}", encoding="utf-8")
+    sandbox_token_file.write_text('{"environment": "sandbox"}', encoding="utf-8")
+    production = (_no_saved_login.read_bytes(), keys_file.read_bytes())
+    args = ["logout", "--sandbox", "--forget-keys"]
+    args += ["--client-id", client_id] if client_id else []
+    assert _cli.main(args) == 0
+    assert not sandbox_token_file.exists()
+    assert not sandbox_keys_file.exists()  # the last entry gone: the file is deleted
+    assert (_no_saved_login.read_bytes(), keys_file.read_bytes()) == production
+    _assert_never_shown(capsys, logs)
+
+
+def test_sandbox_forget_hint_names_the_sandbox_logout(
+    sandbox_keys_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sandbox_keys_file.parent.mkdir(parents=True, exist_ok=True)
+    sandbox_keys_file.write_text("garbage", encoding="utf-8")
+    assert _cli.main(["logout", "--sandbox", "--forget-keys", "--client-id", "TEST123"]) == 1
+    assert "`python -m tradesmart logout --sandbox --forget-keys`" in capsys.readouterr().err
+
+
+def test_sandbox_keys_file_linked_to_production_keys_is_refused(
+    keys_file: Path,
+    sandbox_keys_file: Path,
+    no_prompt: None,
+    capsys: pytest.CaptureFixture[str],
+    logs: pytest.LogCaptureFixture,
+) -> None:
+    _key_store.put(keys_file, "TEST123", app_key=OTHER_APP_KEY, secret_key=OTHER_SECRET)
+    sandbox_keys_file.symlink_to(keys_file)
+    before = keys_file.read_bytes()
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        assert _cli.main(["login", "--sandbox", "--client-id", "TEST123"]) == 2
+    assert not router.calls
+    assert keys_file.read_bytes() == before
+    _, err = _assert_never_shown(capsys, logs)
+    assert str(sandbox_keys_file) in err and "another environment" in err
+    assert _cli.main(["logout", "--sandbox", "--forget-keys", "--client-id", "TEST123"]) == 1
+    assert keys_file.read_bytes() == before
+    assert sandbox_keys_file.is_symlink()

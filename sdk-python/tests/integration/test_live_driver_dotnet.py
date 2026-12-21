@@ -7,19 +7,21 @@ without the two order opt-ins (the offline program never reads them, and its env
 holds them). The tests start the test-only console program
 ``sdk-dotnet/tests/TradeSmart.LiveDriver.Offline`` (the real driver's protocol loop,
 ``Driver.Serve``, with a client of an ``OfflineBroker`` on loopback, so nothing can reach a
-network) through the registered factory (``sdk_select.build_sdk("dotnet", ...)``: the build and
-host-variable checks and the harness's ``dotnet <dll>`` command), with the dll swapped for the
+network) through the registered factory (``sdk_select.build_sdk("dotnet", ...)``: the stored
+build, the host-variable checks and the harness's ``dotnet <dll>`` command), with the dll
+swapped for the
 offline program's. The one test of the real driver starts it as the harness does, with an empty
 environment, and checks that it refuses to start. They run only where the .NET runtime is installed
-(the live-sdks image) and both builds are current, and skip with that reason elsewhere. Build both
-first, from ``sdk-dotnet/``: the driver with the harness's build command (``BUILD_COMMAND``
-below), then the offline program with the same command on ``tests/TradeSmart.LiveDriver.Offline``.
+(the live-sdks image) and the driver store holds this source's build, and skip with
+that reason elsewhere.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator
@@ -29,7 +31,8 @@ from typing import Any
 
 import pytest
 
-from tests.live_orders.uat_matrix import calls, gate, sdk_select
+from tests.live_orders.safety import Refusal
+from tests.live_orders.uat_matrix import calls, driver_store, gate, sdk_select
 from tests.live_orders.uat_matrix.driver_process import DriverSdk
 from tests.live_orders.uat_matrix.run_group import RunGroup
 from tests.unit.test_uat_matrix_driver_process import _session
@@ -39,17 +42,8 @@ from tradesmart import OcoLeg, OrderRejectedError, OrderType
 REPO = Path(__file__).resolve().parents[3]
 DOTNET_ROOT = REPO / "sdk-dotnet"
 DOTNET = shutil.which("dotnet")
-OFFLINE_PROJECT = Path("tests", "TradeSmart.LiveDriver.Offline")
-OFFLINE_DLL = Path(
-    OFFLINE_PROJECT, "bin", "Release", "net10.0", "TradeSmart.LiveDriver.Offline.dll"
-)
+OFFLINE_DLL = Path("offline", "TradeSmart.LiveDriver.Offline.dll")
 OPT_INS = ("TRADESMART_LIVE_TESTS", "TRADESMART_LIVE_ORDER_TESTS")
-# The build command of the real driver, exactly as the harness names it (not incremental: an
-# incremental build does not rewrite the driver dll after an implementation-only SDK change).
-BUILD_COMMAND = (
-    "docker compose run --rm dev dotnet build tests/TradeSmart.LiveDriver -c Release --no-restore"
-    " --no-incremental"
-)
 
 # The .NET folder holds the driver; a single-language export has no such folder.
 pytestmark = pytest.mark.skipif(
@@ -57,27 +51,27 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _offline_refusal() -> str | None:
-    """Why the offline program's build cannot be used: the harness's own check with the dll swapped
-    for the offline one and the offline project among the sources."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(sdk_select, "DOTNET_DRIVER_DLL", OFFLINE_DLL)
-        patch.setattr(sdk_select, "DOTNET_SOURCES", (*sdk_select.DOTNET_SOURCES, OFFLINE_PROJECT))
-        return sdk_select.dotnet_build_refusal(DOTNET_ROOT)
-
-
-def _require(*, offline: bool) -> None:
+@functools.cache
+def _stored_build() -> Path:
+    """The stored build of this source, looked up and verified once (every stored file is hashed);
+    skips where it (or what runs it) is missing."""
     if DOTNET is None:
         pytest.skip("dotnet is not installed here (the live-sdks image has the .NET runtime)")
-    stale = _offline_refusal() if offline else sdk_select.dotnet_build_refusal(DOTNET_ROOT)
-    if stale is not None:
-        pytest.skip(f"the .NET driver build is not usable here: {stale}")
+    try:
+        return sdk_select.stored_driver("dotnet")
+    except Refusal as exc:
+        pytest.skip(exc.reason)
 
 
-def test_the_build_command_the_harness_names_is_the_ruling() -> None:
-    assert sdk_select.DOTNET_BUILD_COMMAND == BUILD_COMMAND
-    dll = Path("tests", "TradeSmart.LiveDriver", "bin", "Release", "net10.0")
-    assert dll / "TradeSmart.LiveDriver.dll" == sdk_select.DOTNET_DRIVER_DLL
+def _sdk_version() -> str:
+    """The version this source declares (``Directory.Build.props``)."""
+    text = (DOTNET_ROOT / "Directory.Build.props").read_text(encoding="utf-8")
+    found = re.search(r"<Version>([^<]+)</Version>", text)
+    assert found is not None
+    return found.group(1)
+
+
+def test_the_matrix_selects_the_driver_by_name() -> None:
     assert sdk_select.selected_sdks({"TRADESMART_LIVE_SDKS": "dotnet"}) == ["dotnet"]
 
 
@@ -95,9 +89,9 @@ def offline_dotnet(
 ) -> Iterator[Callable[..., gate.MatrixSession]]:
     """A factory of sessions whose .NET SDK is the offline program, started through the registered
     factory and the harness's own command (``dotnet <dll>``)."""
-    _require(offline=True)
+    build = _stored_build()
+    monkeypatch.setattr(driver_store, "lookup", lambda name: build)
     monkeypatch.setattr(sdk_select, "DOTNET_DRIVER_DLL", OFFLINE_DLL)
-    monkeypatch.setattr(sdk_select, "DOTNET_SOURCES", (*sdk_select.DOTNET_SOURCES, OFFLINE_PROJECT))
     monkeypatch.setattr(sdk_select, "RESULTS_ROOT", tmp_path / "results")
     made: list[DriverSdk] = []
 
@@ -176,7 +170,7 @@ def test_a_place_and_a_cancel_go_through_the_dotnet_driver_and_its_wire_bodies(
         assert client.count("place_order") == 0 and client.count("cancel_order") == 0
         hello = [x for x in _ledger(session) if x.get("type") == "driver_hello"]
         assert hello and hello[0]["sdk"] == "dotnet" and hello[0]["protocol"] == 2
-        assert hello[0]["version"] == "2.2.0"
+        assert hello[0]["version"] == _sdk_version()
     finally:
         session.sdk.close()
         gate.release_run_lock(session)
@@ -248,8 +242,9 @@ def test_the_dotnet_driver_is_stopped_with_its_session_and_leaves_no_process(
 
 
 def test_the_real_dotnet_driver_refuses_to_start_by_hand() -> None:
-    _require(offline=False)
-    dll = DOTNET_ROOT / sdk_select.DOTNET_DRIVER_DLL  # the real driver, as the harness starts it
+    dll = (
+        _stored_build() / sdk_select.DOTNET_DRIVER_DLL
+    )  # the real driver, as the harness starts it
     done = subprocess.run(  # noqa: S603 - the harness's own command in a fake empty environment
         [str(DOTNET), str(dll)],
         env={},

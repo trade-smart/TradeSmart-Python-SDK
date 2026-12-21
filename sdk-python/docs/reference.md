@@ -50,6 +50,16 @@ quoted for your shell.
 (and, with `--forget-keys`, the saved keys).
 Exit codes: `0` success, `1` login failed, `2` usage or configuration error.
 
+**Sandbox.** `login`, `token-path` and `logout` take `--sandbox` (and honour
+`TRADESMART_ENVIRONMENT=sandbox`): the command then uses the sandbox login page, reads only the
+`TRADESMART_SANDBOX_*` variables, and saves to `sandbox-token.json` and `sandbox-credentials.json`
+in the same per-user folder as the default `token.json`, even when `TRADESMART_TOKEN_FILE` moves the production file (the sandbox token file carries `"environment": "sandbox"`;
+`TRADESMART_SANDBOX_TOKEN_FILE` overrides the location). `login` prints `SANDBOX: logging in to the
+TradeSmart sandbox (UAT), not your live account.` first (`token-path --sandbox` prints only the path) and `Logged in to the SANDBOX as <NAME>
+(<ID>).` on success. `--sandbox` with `TRADESMART_ENVIRONMENT=production` is exit code 2
+(`--sandbox conflicts with TRADESMART_ENVIRONMENT=production; remove one`), and a token file that
+holds the other environment's login is never overwritten or removed. Guide: [The sandbox](sandbox.md).
+
 **How `from_env()` decides:** `TRADESMART_CLIENT_ID` and `TRADESMART_ACCESS_TOKEN` win when set
 (a `TRADESMART_ACCESS_TOKEN` without `TRADESMART_CLIENT_ID` raises `ConfigurationError`: an
 environment token is never paired with the saved login's client id); otherwise the token
@@ -59,7 +69,9 @@ client id than `TRADESMART_CLIENT_ID` is ignored. The saved token keeps its expi
 `TRADESMART_APP_KEY` is not set; otherwise the client's first call raises it), and any call made
 after 06:00 by a running client raises it too — run `python -m tradesmart login` again. With no
 usable token (and no `TRADESMART_APP_KEY` for a login in code) `from_env()` raises
-`ConfigurationError` naming that command.
+`ConfigurationError` naming that command. In the sandbox the lookup uses the
+`TRADESMART_SANDBOX_*` twins and `sandbox-token.json`
+([Configuration](configuration.md#environments-production-and-sandbox)).
 
 ## Authentication
 
@@ -444,8 +456,8 @@ with client, stream:  # stream: start() on entry (raises the connect error), sto
   `reconnect_count` counts successful reconnects.
 - **`AsyncTradeSmartStream`**: `async with` connects and closes; **start iterating
   (`async for`) before you subscribe**; optional `on_message` (plain or async) and
-  `on_state_change`; a terminal error is raised by the iterator; `reconnect_count` counts
-  successful reconnects.
+  `on_state_change`; a terminal error is raised by the iterator and kept in `error` for a
+  callback-only consumer; `reconnect_count` counts successful reconnects.
 - Without a client, `TradeSmartStream.from_env(on_order_update=...)` uses the login saved by
   `python -m tradesmart login` directly.
 
@@ -453,6 +465,7 @@ with client, stream:  # stream: start() on entry (raises the connect error), sto
 |---|---|
 | Instruments | `"EXCH\|TOKEN"` strings or `(exchange, token)` tuples, a list or a single one; validated and de-duplicated. |
 | Subscription limit | 1,000 per connection (touchline + depth keys); more raises `SubscriptionLimitError` before anything is sent. |
+| Streams per login | One. TradeSmart closes the older stream of a login when a newer one connects (WARNING `WebSocket connection closed by the server (code 1000) ...`); two streams then close each other in a loop. |
 | Heartbeat | `{"t":"h"}` every `heartbeat_interval` (30 s); no frame for `2 × heartbeat_interval` → reconnect. A failing heartbeat task stops the stream with a terminal `NetworkError`. |
 | Reconnect | Capped exponential backoff with jitter (`reconnect_backoff_base` 1 s, `reconnect_backoff_cap` 60 s), at most `reconnect_max_attempts` (20; `None` = unlimited); exhaustion → terminal `NetworkError("reconnect attempts exhausted")`. |
 | Auth failure | `ak` with `s=Not_Ok` → `AuthenticationError`; terminal, never retried. |
@@ -549,14 +562,15 @@ mode) is not retried either.
 
 ## Rate limits
 
-TradeSmart's documented limits are enforced client-side by a thread-safe sliding-window limiter,
-one per client instance:
+The SDK enforces these limits client-side with a thread-safe sliding-window limiter, one per
+client instance. The candle limit (`tpseries`) is the SDK's own: TradeSmart documents 1,000 per
+minute.
 
 | Group | Endpoints | Per second | Per minute |
 |---|---|---|---|
 | `orders` | `PlaceOrder`, `ModifyOrder`, `CancelOrder`, `ExitSNOOrder` (+ `PlaceMultiOrder` via `request()`), one shared count | `order_rate_limit_per_second` (default 10; up to 30 with `algo_id`) | `order_rate_limit_per_minute` (default 600, the most) |
 | `quotes` | `GetQuotes` (+ `GetQuotesMultiple` via `request()`) | 100 | 1,000 |
-| `tpseries` | `TPSeries` | 100 | 1,000 |
+| `tpseries` | `TPSeries` | 100 | 500 |
 | `option_chain` | `GetOptionChain` (`option_chain()`, the first call of `option_chain_snapshot()`, and `request("GetOptionChain", ...)`) | 5 | 60 |
 | — | all other REST endpoints | no limit | no limit |
 
@@ -621,7 +635,8 @@ logging.getLogger("tradesmart").setLevel(logging.DEBUG)  # per-request lines
   after `stop()`'s timeout; undelivered messages discarded by an async-stream `close()`; a
   timestamp in an unrecognised format (logged once per format shape, for at most 50 shapes per
   process, never the value).
-- ERROR: stream stopped by a terminal error; callback exceptions (with traceback).
+- ERROR: stream stopped by a terminal error; callback exceptions (with traceback); a silent
+  socket that could not be aborted (the silence watch tries again after the same limit).
 - **Redaction:** a filter on every `tradesmart` logger masks values of the keys `authorization`,
   `access_token`, `accesstoken`, `susertoken`, `refresh_token`, `checksum`, `code`, `secret_key`,
   `app_key`, `password` (case-insensitive) in dicts, JSON-like text and `key=value` pairs, and
@@ -640,10 +655,10 @@ logging.getLogger("tradesmart").setLevel(logging.DEBUG)  # per-request lines
 
 | Field | Default | Meaning |
 |---|---|---|
-| `base_url` | `https://v2api.tradesmartonline.in/NorenWClientAPIv2` | REST base URL (`http(s)://`; trailing `/` stripped). Change it (with the other three URLs) only to reach another TradeSmart environment, such as a test environment TradeSmart gives you. |
-| `ws_url` | `wss://v2api.tradesmartonline.in/NorenWSAPI/` | WebSocket URL (`ws(s)://`). |
-| `authorize_url` | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` | OAuth login page. |
-| `script_master_base_url` | `https://v2api.tradesmartonline.in` | Host of the `<EXCH>_symbols.txt.zip` files. |
+| `base_url` | `https://v2api.tradesmartonline.in/NorenWClientAPIv2` | REST base URL (`http(s)://`; trailing `/` stripped). For the sandbox set `environment="sandbox"` instead (never its addresses by hand). |
+| `ws_url` | `wss://v2api.tradesmartonline.in/NorenWSAPI/` | WebSocket URL (`ws(s)://`) (sandbox: set `environment`, never this address by hand). |
+| `authorize_url` | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` | OAuth login page (sandbox: set `environment`, never this address by hand). |
+| `script_master_base_url` | `https://v2api.tradesmartonline.in` | Host of the `<EXCH>_symbols.txt.zip` files (sandbox: set `environment`, never this address by hand). |
 | `connect_timeout` | `5.0` | Seconds to establish a TCP/TLS connection (REST and script master). |
 | `read_timeout` | `10.0` | Seconds to wait for response data (REST and script master). |
 | `max_retries` | `2` | Retries for read endpoints (`>= 0`; `0` disables). |
@@ -654,7 +669,7 @@ logging.getLogger("tradesmart").setLevel(logging.DEBUG)  # per-request lines
 | `order_rate_limit_per_second` | `10` | Order calls (place, modify, cancel, exit) per second the client sends (integer 1 to 30). Most TradeSmart accounts are limited to 10; a higher rate needs an exchange-approved strategy and its algo ID, so a value above 10 requires `algo_id` (else `ConfigurationError`). |
 | `order_rate_limit_per_minute` | `600` | Order calls (place, modify, cancel, exit) per rolling 60 seconds (integer 1 to 600, at least `order_rate_limit_per_second`). TradeSmart allows 600 per user per minute, modifications and cancellations included; lower it if your account is still on a lower limit. A call that would wait longer than `order_rate_limit_max_wait` for this window raises `RateLimitError` and sends nothing. |
 | `algo_id` | `None` | Exchange-approved algo ID, sent as `algo_id` on every `PlaceOrder` and `ModifyOrder` (so on every `place_sliced_order` slice); the per-call `algo_id=` of `place_order`, `modify_order` and `place_sliced_order` overrides it. TradeSmart requires it for more than 10 orders per second. A non-blank string or `None`. Not sent on any other endpoint. |
-| `user_agent` | `"tradesmart-python/2.4.0"` | `User-Agent` for REST, script-master and WebSocket requests. The SDK token `tradesmart-python/<version>` is always sent: a value without it is sent as `"<your value> tradesmart-python/<version>"`. Printable ASCII only: control characters (CR, LF, tab, ...) and non-ASCII text are rejected with `ConfigurationError`. |
+| `user_agent` | `"tradesmart-python/2.5.0"` | `User-Agent` for REST, script-master and WebSocket requests. The SDK token `tradesmart-python/<version>` is always sent: a value without it is sent as `"<your value> tradesmart-python/<version>"`. Printable ASCII only: control characters (CR, LF, tab, ...) and non-ASCII text are rejected with `ConfigurationError`. |
 | `log_payloads` | `False` | Log (redacted) request payloads at DEBUG. |
 | `check_token_expiry` | `True` | Raise `AuthenticationError` locally when the held `AccessToken` has passed `expires_at` (TradeSmart's 06:00 IST rule). `False` lets the server decide. |
 | `heartbeat_interval` | `30.0` | Seconds between stream heartbeats; `2×` this is the dead-socket timeout and the "stable connection" time. |
@@ -670,6 +685,7 @@ logging.getLogger("tradesmart").setLevel(logging.DEBUG)  # per-request lines
 | `script_master_recheck_minutes` | `15` | Minutes between conditional re-checks (`If-Modified-Since`) of a cached script-master file the server had not regenerated since the last refresh; in between the file is used as is (integer `>= 1`). |
 | `script_master_timeout` | `300` | Seconds for one script-master download, from sending the request to the end of the body; number above 0, at most 300. Python only. |
 | `instruments_dir` | `None` | Folder for the cached script master when no `dest_dir` is given (`None`: `~/.cache/tradesmart`); a non-empty path, `~` expanded. |
+| `environment` | `None` | `"production"`, `"sandbox"` or `None` (not set: `from_env()` takes `TRADESMART_ENVIRONMENT`, else production). In the sandbox every address left at its default is replaced by `SANDBOX_BASE_URL`, `SANDBOX_WS_URL`, `SANDBOX_AUTHORIZE_URL` and `SANDBOX_SCRIPT_MASTER_BASE_URL` (production's script master); any other value is kept, except the production host in `base_url`, `ws_url` or `authorize_url` (`ConfigurationError`). |
 
 All timeouts, backoff values, the heartbeat interval and `keepalive_expiry` must be finite
 numbers `> 0`; `order_rate_limit_max_wait` a finite number `>= 0` (NaN and infinity raise
@@ -679,6 +695,13 @@ integers (a float or a bool is rejected). `script_master_timeout` is at most 300
 The URLs, `user_agent` and
 `script_master_refresh_time` must be strings; `log_payloads` and `check_token_expiry` must be
 `True` or `False`. A wrong type raises `ConfigurationError` too.
+
+**Sandbox names** (`from tradesmart import ...`): `Environment` (`Literal["production", "sandbox"]`),
+`SANDBOX_BASE_URL`, `SANDBOX_WS_URL`, `SANDBOX_AUTHORIZE_URL` and `SANDBOX_SCRIPT_MASTER_BASE_URL`
+(the addresses of [The sandbox](sandbox.md)); `.environment` on the clients and the streams.
+Variables: `TRADESMART_ENVIRONMENT` and `TRADESMART_SANDBOX_CLIENT_ID`,
+`TRADESMART_SANDBOX_ACCESS_TOKEN`, `TRADESMART_SANDBOX_APP_KEY`, `TRADESMART_SANDBOX_SECRET_KEY`
+and `TRADESMART_SANDBOX_TOKEN_FILE` ([Configuration](configuration.md#environments-production-and-sandbox)).
 
 **Custom HTTP client.** Pass `http_client=httpx.Client(...)` (or `httpx.AsyncClient` for
 `AsyncTradeSmart`) for proxies or custom TLS. The SDK uses it as-is: its own connection settings
@@ -721,10 +744,11 @@ the enum member, the common word (any case) or TradeSmart's code (`TransactionTy
 | Method | Endpoint | Returns |
 |---|---|---|
 | `TradeSmart(client_id, *, access_token=None, app_key=None, secret_key=None, config=None, http_client=None)` | — | client |
-| `TradeSmart.from_env(*, config=None)` | — | client from the `TRADESMART_*` environment variables, else the saved login ([login](#the-login-command-in-detail)) |
+| `TradeSmart.from_env(*, config=None)` | — | client from the `TRADESMART_*` environment variables, else the saved login ([login](#the-login-command-in-detail)); in the sandbox the `TRADESMART_SANDBOX_*` twins and `sandbox-token.json` ([Configuration](configuration.md#environments-production-and-sandbox)) |
 | `TradeSmart.login_url()` | — (builds the OAuth URL from `app_key`) | `str` |
 | `TradeSmart.generate_session(code)` | `GenAcsTok` (never retried) | `AccessToken` (also stored on the client) |
 | `TradeSmart.set_access_token(token: str \| AccessToken)` | — | `None` |
+| `TradeSmart.environment` | — | `"production"` or `"sandbox"`: the effective environment (read-only; shown in `repr`) |
 | `TradeSmart.profile()` | `UserDetails` | `UserDetails` |
 | `TradeSmart.margins()` | `Limits` | `Limits` (funds, limits and margins) |
 | `TradeSmart.positions()` | `PositionBook` | `list[Position]` |
@@ -769,8 +793,8 @@ through to the server, which decides whether it is allowed.
 
 The same constructor arguments (`http_client` is an `httpx.AsyncClient`) and the same methods
 with the same parameters and return values. `AsyncTradeSmart.from_env()`,
-`AsyncTradeSmart.login_url()` and `AsyncTradeSmart.set_access_token()` are plain methods; every
-other method is a coroutine:
+`AsyncTradeSmart.login_url()` and `AsyncTradeSmart.set_access_token()` are plain methods and
+`AsyncTradeSmart.environment` a property; every other method is a coroutine:
 
 `await AsyncTradeSmart.generate_session(code)`, `AsyncTradeSmart.profile()`,
 `AsyncTradeSmart.margins()`, `AsyncTradeSmart.positions()`, `AsyncTradeSmart.holdings()`,
@@ -795,7 +819,7 @@ flight), `AsyncTradeSmart.buildup()`,
 | Method | Notes |
 |---|---|
 | `AsyncTradeSmartStream(client_id, access_token, *, config=None, on_message=None, on_state_change=None)` | `access_token`: `str` or `AccessToken` (an expired `AccessToken` raises `AuthenticationError` in `connect()` unless `check_token_expiry=False`) |
-| `AsyncTradeSmartStream.from_env(*, config=None, on_message=None, on_state_change=None)` | `TRADESMART_CLIENT_ID` + `TRADESMART_ACCESS_TOKEN`, else the saved login; `TRADESMART_APP_KEY` is ignored (a stream cannot log in) |
+| `AsyncTradeSmartStream.from_env(*, config=None, on_message=None, on_state_change=None)` | `TRADESMART_CLIENT_ID` + `TRADESMART_ACCESS_TOKEN`, else the saved login; `TRADESMART_APP_KEY` is ignored (a stream cannot log in); in the sandbox the `TRADESMART_SANDBOX_*` twins and `sandbox-token.json` ([Configuration](configuration.md#environments-production-and-sandbox)) |
 | `AsyncTradeSmartStream.from_client(client, *, config=None, on_message=None, on_state_change=None)` | client id and current token of a `TradeSmart` or `AsyncTradeSmart` (default `config`: the client's); raises `AuthenticationError` without a usable token |
 | `AsyncTradeSmartStream.connect()` / `AsyncTradeSmartStream.close()` | coroutines; also via `async with` |
 | `AsyncTradeSmartStream.subscribe_touchline(instruments)` / `AsyncTradeSmartStream.unsubscribe_touchline(instruments)` | wire `t` / `u` |
@@ -803,6 +827,8 @@ flight), `AsyncTradeSmart.buildup()`,
 | `AsyncTradeSmartStream.subscribe_orders()` / `AsyncTradeSmartStream.unsubscribe_orders()` | wire `o` (for `actid` = client id) / `uo` |
 | `AsyncTradeSmartStream.subscribe_positions()` / `AsyncTradeSmartStream.unsubscribe_positions()` | wire `p` / `up` |
 | `AsyncTradeSmartStream.snapshot(key)` / `AsyncTradeSmartStream.state` | `dict \| None` / `StreamState` |
+| `AsyncTradeSmartStream.environment` | `"production"` or `"sandbox"` (read-only) |
+| `AsyncTradeSmartStream.error` | `TradeSmartError \| None` (read-only): the terminal error, set before `on_state_change` reports `CLOSED` (the iterator raises the same object); `None` while running, after `close()` and after a failed `connect()` |
 | `AsyncTradeSmartStream.reconnect_count` / `AsyncTradeSmartStream.heartbeat_acks` | `int`: successful reconnects (0 until the first) / heartbeat replies (`hk`) received |
 | `AsyncTradeSmartStream.option_chain(exchange, symbol, *, expiry=None, strike=None, count=25, underlying=None, auto_recenter=False, on_update=None)` | coroutine; `AsyncLiveOptionChain` fed by touchline ticks, contracts from the script master, no REST calls (`rows()`, `snapshot()`, `recenter(strike)`, `close()`, `async with`) |
 | `TradeSmartStream(client_id, access_token, *, config=None, on_touchline=None, on_depth=None, on_order_update=None, on_position=None, on_connect=None, on_disconnect=None, on_error=None, on_message=None, on_reconnect=None)` | every callback runs on the `tradesmart-callbacks` thread; `with stream:` = `start()` / `stop()` |
@@ -813,6 +839,7 @@ flight), `AsyncTradeSmart.buildup()`,
 | `TradeSmartStream.subscribe_orders()` / `TradeSmartStream.unsubscribe_orders()` | 〃 |
 | `TradeSmartStream.subscribe_positions()` / `TradeSmartStream.unsubscribe_positions()` | 〃 |
 | `TradeSmartStream.snapshot(key)` / `TradeSmartStream.state` | `dict \| None` / `StreamState` |
+| `TradeSmartStream.environment` | `"production"` or `"sandbox"` (read-only) |
 | `TradeSmartStream.reconnect_count` / `TradeSmartStream.heartbeat_acks` | `int`: successful reconnects (0 until the first; already counted when `on_reconnect` runs) / heartbeat replies (`hk`) received |
 | `TradeSmartStream.option_chain(exchange, symbol, *, expiry=None, strike=None, count=25, underlying=None, auto_recenter=False, on_update=None)` | blocks until the chain is subscribed (needs a started stream); `LiveOptionChain`, the blocking twin of `AsyncLiveOptionChain`: same parameters and rules, no REST calls (`rows()`, `snapshot()`, `recenter(strike)`, `close()`, `with chain:`); `on_update(chain, row)` must be a plain function and runs on the `tradesmart-callbacks` thread; `stop()` closes the stream's chains |
 
@@ -968,7 +995,7 @@ rows = client.request("OrderBook", {}, state_changing=False, expect="list")
 | HTTP **403** / `AuthenticationError` although the token is fresh | Compare the machine's public IP with the **Primary** and **Secondary Static IP** of your app on the API Dashboard (changeable at most 2 times per day). An IPv6 machine: use IPv4 for now. Last resort: `support@tradesmartonline.in`. |
 | `OrderStatusUnknownError` | The order (or GTT) may or may not exist. **Do not resend.** Find it by its `tag` in `orders()` (a GTT or OCO: in `pending_gtts()`; an OCO row may not show the tag, so compare its symbol, quantity and triggers too). |
 | `OrderRejectedError` | Read `exc.emsg` (margin, price band, MKT not allowed for API orders, …); fix the request instead of retrying. |
-| `OrderRejectedError` "CTCLID not assigned" on an `MCX` order | MCX orders through the API are not yet enabled for TradeSmart; nothing to fix on your side. |
+| `OrderRejectedError` "CTCLID not assigned" on an `MCX` order | MCX orders through the API are enabled, so this is not expected: send the order number and time to `support@tradesmartonline.in`. |
 | `RateLimitError` with `http_status=None` | The SDK's own limiter: wait `exc.retry_after` seconds; nothing was sent. |
 | `historical_data()` misses today | A `date` means 00:00 IST; pass `datetime.now(timezone.utc)` as `to_date`. |
 
@@ -1008,6 +1035,7 @@ ones that call TradeSmart use the login saved by `python -m tradesmart login` (o
 | [`oco_exit.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/oco_exit.py) | an OCO exit on the offline broker (no login): a fresh last price checked to lie between the two triggers, a SELL OCO with LIMIT legs, the stop-loss moved with `modify_oco` (read back with `stop_loss` / `target`), an unknown outcome looked up in `pending_gtts()` (never resent), cancelled |
 | [`live_option_chain.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/live_option_chain.py) | a live option chain on the offline broker's stream (no login): the window around a strike, rows filled by ticks, PCR from `snapshot()`, an explicit `recenter()`, `auto_recenter` following the underlying, and no REST request at all |
 | [`offline_strategy_test.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/offline_strategy_test.py) | a strategy and its tests on the offline broker (no login): a fill, a rejection, a lost reply found by its tag, a dropped stream |
+| [`sandbox_check.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/sandbox_check.py) | read-only sandbox check after `login --sandbox`: environment, profile, cash, one quote, up to three ticks; places no order |
 | [`first_call.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/first_call.py) | profile, funds, positions, order book |
 | [`market_data.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/market_data.py) | search, quote, security info, intraday and daily candles, script master |
 | [`stream_sync.py`](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/examples/stream_sync.py) | `TradeSmartStream.from_env()` with callbacks |
@@ -1026,9 +1054,6 @@ ones that call TradeSmart use the login saved by `python -m tradesmart login` (o
   in pieces. **OCO (one-cancels-other) orders** have their own methods (`place_oco`, `modify_oco`,
   `cancel_oco`, see [OCO orders](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/oco.md)). Plain GTTs: see
   [GTT orders](https://github.com/trade-smart/TradeSmart-Python-SDK/blob/main/sdk-python/docs/gtt.md).
-- **MCX orders through the API are not yet enabled** for TradeSmart: they are rejected with
-  "CTCLID not assigned" (or acknowledged and then `REJECTED` with that reason). Nothing to fix on
-  your side.
 - **ModifyOrder success response shape is unconfirmed**: the SDK treats `stat: Ok` as accepted
   and returns the acknowledgement's id (else the id you passed); confirm the change with
   `order_history()`.
@@ -1037,12 +1062,17 @@ ones that call TradeSmart use the login saved by `python -m tradesmart login` (o
   limit; `keepalive_expiry` (50 s) stays below the server's idle timeout measured on the live
   server (about 60 s); `script_master_refresh_time` (07:00 IST) is the observed daily refresh of
   the script-master files.
-- **No public test environment**: TradeSmart's API documentation describes no sandbox. The SDK
-  is tested against mocks built from TradeSmart's official examples, the offline broker and
-  TradeSmart's live API (the source repository's opt-in live suites: read-only by default; order
-  tests follow the safety gates of the SDK behaviour specification, section 14, and the live
-  order suite's README in the source repository). The four URLs in `ClientConfig` (`base_url`, `ws_url`,
-  `authorize_url`, `script_master_base_url`) are configurable.
+- **The sandbox is not the live market**: from 2.5.0 TradeSmart's sandbox (a test environment
+  TradeSmart enables for each client on request) is reached with `ClientConfig(environment="sandbox")`
+  or `TRADESMART_ENVIRONMENT=sandbox`, never by setting its addresses by hand ([The sandbox](sandbox.md)).
+  An order there fills only against a matching opposite order, `MARKET` and `SL-MKT` API orders
+  are refused, and data may differ (trading symbols and tokens are production's, but some
+  contracts may be unknown to the sandbox). The SDK itself is tested against mocks built from
+  TradeSmart's official examples, the offline broker and TradeSmart's live API (the source
+  repository's opt-in live suites: read-only by default; order tests follow the safety gates of
+  the SDK behaviour specification, section 14, and the live order suite's README in the source
+  repository). The four URLs in `ClientConfig` (`base_url`, `ws_url`, `authorize_url`,
+  `script_master_base_url`) are production's; the `environment` setting replaces them in the sandbox.
 - **Holdings response shape is unconfirmed**: the docs have no example response. The SDK requires
   a JSON array; if a live account returns an object you will get `ResponseParseError` — please
   report it with `exc.body` (remove personal data).

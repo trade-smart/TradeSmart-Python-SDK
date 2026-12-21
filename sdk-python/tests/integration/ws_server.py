@@ -64,10 +64,10 @@ class MockWsServer:
         for ws in list(self._active):
             await ws.send(json.dumps(msg))
 
-    async def drop_all(self) -> None:
+    async def drop_all(self, code: int = 1000) -> None:
         """Close every open connection from the server side."""
         for ws in list(self._active):
-            await ws.close()
+            await ws.close(code)
 
     async def _handle(self, ws: ServerConnection) -> None:
         self.connections += 1

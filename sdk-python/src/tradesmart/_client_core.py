@@ -5,10 +5,19 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal
 
 from tradesmart import _token_store
+from tradesmart._environments import (
+    VARIABLE,
+    VARIABLE_NOTE,
+    VARIABLES,
+    Source,
+    effective,
+    login_command,
+)
 from tradesmart._transport.codec import OK_STATS
 from tradesmart.auth import AccessToken
 from tradesmart.config import ClientConfig
@@ -16,7 +25,11 @@ from tradesmart.endpoints.base import Call, EndpointSpec
 from tradesmart.errors import AuthenticationError, ConfigurationError
 from tradesmart.models.base import WireValue, to_wire_value
 
-LOGIN_HINT = "run `python -m tradesmart login`"
+
+def login_hint(config: ClientConfig) -> str:
+    """``run `<login command>``` of the environment of a resolved ``config`` (spec 6.8)."""
+    return f"run `{login_command(effective(config))}`"
+
 
 # Rate group by endpoint name, used by the low-level ``request()`` escape hatch.
 RATE_GROUPS = {
@@ -161,6 +174,30 @@ def clean_token(token: str | AccessToken | None) -> str | AccessToken | None:
     return value
 
 
+@dataclass(frozen=True)
+class MissingToken:
+    """Why a ``from_env()`` client has no usable token (never secret), in three parts so the
+    delayed error keeps the rules of spec 6.8: ``problem``; ``tail``, ``"; run `<login>`"`` or
+    ``""`` when the problem already names the login command; ``note``, the variable note or the
+    sandbox-login pointer (with its leading space) or ``""``, always at the very end.
+
+    ``pointer_in_config``: ``None``, or the ``in_config`` of the sandbox-login pointer, which
+    :attr:`note` then works out when the error is raised (a client that builds never looks for
+    the per-user folder)."""
+
+    problem: str
+    tail: str
+    fixed_note: str
+    pointer_in_config: bool | None = None
+
+    @property
+    def note(self) -> str:
+        """The note at the very end of the delayed error, worked out now."""
+        if self.pointer_in_config is None:
+            return self.fixed_note
+        return _sandbox_login_note(in_config=self.pointer_in_config)
+
+
 class Credentials:
     """Holds the access token and app keys privately (never exposed or shown in repr)."""
 
@@ -181,7 +218,7 @@ class Credentials:
         self._app_key = app_key
         self._secret_key = secret_key
         # Why from_env() found no usable token (e.g. the saved login expired); never secret.
-        self.missing_token_reason: str | None = None
+        self.missing_token_reason: MissingToken | None = None
 
     def set_token(self, token: str | AccessToken) -> None:
         self._token = clean_token(token)
@@ -217,17 +254,23 @@ class Credentials:
             blank = not token
         if blank:
             token = None
-        if token is None and self.missing_token_reason:
+        missing = self.missing_token_reason
+        if token is None and missing is not None:
             raise AuthenticationError(
-                f"No access token set: {self.missing_token_reason}; {LOGIN_HINT} "
-                "or call generate_session()",
+                f"No access token set: {missing.problem}{missing.tail} or call "
+                f"generate_session(){missing.note}",
                 endpoint="",
                 http_status=None,
             )
         if token is None:
+            build = (
+                "from_env() and environment='sandbox' (or TRADESMART_ENVIRONMENT=sandbox)"
+                if effective(self._config) == "sandbox"
+                else "from_env()"
+            )
             raise AuthenticationError(
                 "No access token set; call generate_session() or set_access_token(), or "
-                f"{LOGIN_HINT} and build the client with from_env()",
+                f"{login_hint(self._config)} and build the client with {build}",
                 endpoint="",
                 http_status=None,
             )
@@ -244,10 +287,29 @@ def check_expiry(token: AccessToken, config: ClientConfig) -> None:
     if config.check_token_expiry and token.is_expired():
         raise AuthenticationError(
             f"Access token expired at {token.expires_at} "
-            f"(tokens are valid until 06:00 IST); log in again, e.g. {LOGIN_HINT}",
+            f"(tokens are valid until 06:00 IST); log in again, e.g. {login_hint(config)}",
             endpoint="",
             http_status=None,
         )
+
+
+def _sandbox_login_note(*, in_config: bool) -> str:
+    """For a production ``from_env()`` that found no saved login: a pointer to the per-user
+    default sandbox login when that file exists (never read; never a path from a
+    ``TRADESMART_SANDBOX_*`` variable, which production does not read); else ``""``.
+
+    ``in_config``: the config itself set ``production``, where the variable would conflict, so
+    the pointer names only the config.
+    """
+    try:
+        path = _token_store.default_token_path("sandbox")
+        exists = path.exists()
+    except (OSError, RuntimeError):  # no home folder (RuntimeError), or a path it cannot stat
+        return ""
+    if not exists:
+        return ""
+    how = "in the config" if in_config else f"or {VARIABLE}=sandbox"
+    return f" (a sandbox login exists at {path}; for the sandbox set environment sandbox {how})"
 
 
 def _env(name: str) -> str | None:
@@ -256,37 +318,65 @@ def _env(name: str) -> str | None:
 
 
 def env_kwargs(
-    config: ClientConfig, *, allow_app_key: bool = True
-) -> tuple[dict[str, Any], str | None]:
-    """Constructor arguments from the ``TRADESMART_*`` variables, else the saved login.
+    config: ClientConfig, *, allow_app_key: bool = True, source: Source = "default"
+) -> tuple[dict[str, Any], MissingToken | None]:
+    """Constructor arguments from the environment's variables, else its saved login.
 
-    Client id: ``TRADESMART_CLIENT_ID``, else the token file's. Token: ``TRADESMART_ACCESS_TOKEN``
-    (only together with ``TRADESMART_CLIENT_ID``), else the token file's (as an ``AccessToken``,
-    so the 06:00 IST check applies) when it was issued for the same client id. Without a usable
-    token (and without ``TRADESMART_APP_KEY`` for a programmatic login; ignored when
-    ``allow_app_key`` is False, e.g. for a stream) this raises, pointing at
-    ``python -m tradesmart login``. Every value is stripped; a blank one counts as unset.
+    ``config`` is resolved (spec 6.8): its environment decides which variables and which token
+    file are read; production reads ``TRADESMART_*``, the sandbox only ``TRADESMART_SANDBOX_*``
+    (neither reads the other's). Client id: ``<CLIENT_ID>``, else the token file's. Token:
+    ``<ACCESS_TOKEN>`` (only together with ``<CLIENT_ID>``), else the token file's (as an
+    ``AccessToken``, so the 06:00 IST check applies) when it was issued for the same client id
+    and environment. Without a usable token (and without ``<APP_KEY>`` for a programmatic
+    login; ignored when ``allow_app_key`` is False, e.g. for a stream) this raises, pointing at
+    the environment's login command. Every value is stripped; a blank one counts as unset.
+
+    ``source``: what decided the environment (spec 6.8). When the variable chose the sandbox,
+    every error (and the delayed one, through the returned :class:`MissingToken`) ends with the
+    variable note. In production, when no saved login exists and the per-user default sandbox
+    token file does (existence only, never read), the error points at it, naming only the
+    config when the config set production.
     """
-    client_id = _env("TRADESMART_CLIENT_ID")
-    access_token: str | AccessToken | None = _env("TRADESMART_ACCESS_TOKEN")
-    app_key = _env("TRADESMART_APP_KEY") if allow_app_key else None
+    environment = effective(config)
+    names = VARIABLES[environment]
+    hint = login_hint(config)
+    note = f" {VARIABLE_NOTE}" if source == "variable" and environment == "sandbox" else ""
+    client_id = _env(names.client_id)
+    access_token: str | AccessToken | None = _env(names.access_token)
+    app_key = _env(names.app_key) if allow_app_key else None
     if access_token is not None and client_id is None:
         # Never pair a token from the environment with the saved login's client id.
         raise ConfigurationError(
-            "TRADESMART_ACCESS_TOKEN is set but TRADESMART_CLIENT_ID is not; set both, or "
-            f"unset TRADESMART_ACCESS_TOKEN and {LOGIN_HINT} to use the saved login"
+            f"{names.access_token} is set but {names.client_id} is not; set both, or "
+            f"unset {names.access_token} and {hint} to use the saved login{note}"
         )
-    path = _token_store.token_path()
+    path = _token_store.token_path(environment)
     saved: _token_store.SavedLogin | None = None
     problem = f"there is no saved login at {path}"
+    # "; <hint>", or nothing when the problem already names the login command (spec 6.8).
+    tail = f"; {hint}"
+    # The sandbox-login pointer's in_config when it applies, else None: worked out only when an
+    # error is raised, so a client that builds never looks for the per-user folder.
+    pointer: bool | None = None
+
+    def final_note() -> str:
+        return note if pointer is None else _sandbox_login_note(in_config=pointer)
+
     if client_id is None or access_token is None:
         try:
-            saved = _token_store.load(path)
+            saved = _token_store.load(path, environment=environment)
+        except _token_store.OtherEnvironmentLoginError as exc:
+            problem, tail = str(exc), ""
         except _token_store.TokenFileError as exc:
             problem = str(exc)
+        else:
+            if saved is None and environment == "production":
+                pointer = source == "config"
     if client_id is None:
         if saved is None:
-            raise ConfigurationError(f"TRADESMART_CLIENT_ID is not set and {problem}; {LOGIN_HINT}")
+            raise ConfigurationError(
+                f"{names.client_id} is not set and {problem}{tail}{final_note()}"
+            )
         client_id = saved.client_id
     expired = False
     if access_token is None and saved is not None:
@@ -303,18 +393,20 @@ def env_kwargs(
     if access_token is None and app_key is None:
         if expired:
             raise AuthenticationError(
-                f"No usable access token: {problem}; {LOGIN_HINT}", endpoint="", http_status=None
+                f"No usable access token: {problem}{tail}{final_note()}",
+                endpoint="",
+                http_status=None,
             )
         raise ConfigurationError(
-            f"No access token: TRADESMART_ACCESS_TOKEN is not set and {problem}; {LOGIN_HINT}"
+            f"No access token: {names.access_token} is not set and {problem}{tail}{final_note()}"
         )
     kwargs = {
         "client_id": client_id,
         "access_token": access_token,
         "app_key": app_key,
-        "secret_key": _env("TRADESMART_SECRET_KEY"),
+        "secret_key": _env(names.secret_key),
     }
-    return kwargs, (problem if access_token is None else None)
+    return kwargs, (MissingToken(problem, tail, note, pointer) if access_token is None else None)
 
 
 def build_raw_call(

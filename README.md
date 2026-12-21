@@ -2,7 +2,7 @@
 
 The official Python SDK for the [TradeSmart API V2](https://apidocs.tradesmartonline.in/v2/), from
 TradeSmart Fintech Securities Limited. Log in, read your account, find instruments, place and manage
-orders, and stream live prices and order updates from your own Python code. Version **2.4.0**.
+orders, and stream live prices and order updates from your own Python code. Version **2.5.0**. **TradeSmart SDK behaviour 2.0 — full.**
 
 ## Install
 
@@ -44,9 +44,9 @@ with TradeSmart.from_env() as client:  # uses the saved login
 - **[Your first order in 10 minutes](sdk-python/docs/getting-started.md)**: API access, login, and a
   first order placed, checked, modified and cancelled.
 - [User guide](sdk-python/docs/README.md): orders, GTT and OCO orders, streaming, market data, option Greeks,
-  offline testing, configuration.
-- [Reference](sdk-python/docs/reference.md): every method, model, enum and error.
-- [Troubleshooting](sdk-python/docs/troubleshooting.md) and [examples](sdk-python/examples/).
+  offline testing, configuration, and the [sandbox](sdk-python/docs/sandbox.md) (TradeSmart's test environment).
+- [Reference](sdk-python/docs/reference.md), [troubleshooting](sdk-python/docs/troubleshooting.md) and
+  [examples](sdk-python/examples/).
 
 Trading involves real money. The SDK never retries an order on its own and tells you when an
 order's outcome is unknown; read the [Orders guide](sdk-python/docs/orders.md) before running a strategy.

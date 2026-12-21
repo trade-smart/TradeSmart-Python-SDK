@@ -44,8 +44,8 @@ if str(SDK_ROOT) not in sys.path:  # `tests.integration.ws_server` (ws_connect_a
 
 import httpx
 
+from tradesmart import _cli, _environments, _key_store, _token_store, round_to_tick
 from tradesmart import _option_contracts as oc
-from tradesmart import _token_store, round_to_tick
 from tradesmart import instruments as _instruments
 from tradesmart._client_core import (
     ACK_ID_FIELDS,
@@ -76,7 +76,13 @@ from tradesmart.analytics import (
 )
 from tradesmart.auth import AccessToken, compute_checksum, next_expiry
 from tradesmart.client import TradeSmart
-from tradesmart.config import ClientConfig
+from tradesmart.config import (
+    SANDBOX_AUTHORIZE_URL,
+    SANDBOX_BASE_URL,
+    SANDBOX_WS_URL,
+    ClientConfig,
+    Environment,
+)
 from tradesmart.endpoints.gtt import cancel_gtt_call, modify_gtt_call, place_gtt_call
 from tradesmart.endpoints.market import to_epoch
 from tradesmart.endpoints.oco import cancel_oco_call, modify_oco_call, place_oco_call
@@ -90,6 +96,7 @@ from tradesmart.endpoints.orders import (
 from tradesmart.errors import (
     APIError,
     AuthenticationError,
+    ConfigurationError,
     NetworkError,
     NotFoundError,
     RateLimitError,
@@ -111,6 +118,7 @@ from tradesmart.models.gtt import Gtt, TriggeredGtt
 from tradesmart.models.oco import OcoLeg
 from tradesmart.stream.delivery import DeliveryBuffer
 from tradesmart.stream.protocol import format_keys, parse_message
+from tradesmart.stream.sync_stream import TradeSmartStream
 
 # ----------------------------------------------------------------------------- small helpers
 
@@ -461,6 +469,8 @@ _CONFIG_UA = f"tradesmart-python/{__version__}"
 
 # Settings only this SDK has: left out of the shared vectors.
 _PYTHON_ONLY_CONFIG = frozenset({"script_master_timeout"})
+# Settings whose cases live in a file of their own (``environment``: environment.json, 6.8).
+_OWN_FILE_CONFIG = frozenset({"environment"})
 
 _NON_FINITE = {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}
 
@@ -476,7 +486,7 @@ def eval_config(i: dict[str, Any]) -> dict[str, Any]:
         values = asdict(ClientConfig(**overrides))
     except Exception as exc:
         return {**_error(exc), "message": str(exc)}
-    for name in _PYTHON_ONLY_CONFIG:
+    for name in _PYTHON_ONLY_CONFIG | _OWN_FILE_CONFIG:
         values.pop(name, None)
     if values["user_agent"] == _CONFIG_UA:
         values["user_agent"] = "tradesmart-python/<version>"
@@ -4518,6 +4528,1080 @@ def _stream_backlog_cases() -> list[Any]:
     ]
 
 
+# ----------------------------------------------------------------------------- environment (6.8)
+
+# Every variable the environment switch reads (spec 6.8), and the folder variables of the default
+# token file; the evaluator clears them all and sets only what a case gives.
+_ENV_NAMES = (
+    "TRADESMART_ENVIRONMENT",
+    *_environments.VARIABLES["production"],
+    *_environments.VARIABLES["sandbox"],
+)
+_SYNTHETIC_CREDENTIALS = {
+    "TRADESMART_CLIENT_ID": "PRODID1",
+    "TRADESMART_ACCESS_TOKEN": "production-token-1",
+    "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1",
+    "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+}
+_ADDRESS_FIELDS = ("base_url", "ws_url", "authorize_url", "script_master_base_url")
+
+
+@contextmanager
+def _isolated_environment(values: dict[str, str]) -> Iterator[Path]:
+    """Only ``values`` of the switch's variables set; the default token folder and the current
+    folder an empty temporary folder (yielded); everything restored afterwards."""
+    saved = dict(os.environ)
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            for name in _ENV_NAMES:
+                os.environ.pop(name, None)
+            os.environ["XDG_CONFIG_HOME"] = folder
+            os.environ["APPDATA"] = folder
+            os.environ.update(values)
+            os.chdir(folder)
+            yield Path(folder)
+        finally:
+            os.chdir(cwd)
+            os.environ.clear()
+            os.environ.update(saved)
+
+
+def _named(message: str) -> dict[str, Any]:
+    """The variables and the login command a (not pinned) message names (spec 6.8: in the sandbox
+    only the ``TRADESMART_SANDBOX_*`` names and the sandbox login command), and how many times
+    that login command appears (never a second login hint)."""
+    names = sorted(name for name in _ENV_NAMES if name in message)
+    login: Environment | None = None
+    if _environments.login_command("sandbox") in message:
+        login = "sandbox"
+    elif _environments.login_command("production") in message:
+        login = "production"
+    count = 0
+    if login is not None:
+        pattern = re.escape(_environments.login_command(login))
+        if login == "production":
+            pattern += "(?! --sandbox)"
+        count = len(re.findall(pattern, message))
+    return {"names": names, "login_for": login, "login_count": count}
+
+
+def _eval_resolve(i: dict[str, Any]) -> dict[str, Any]:
+    variables = dict(_SYNTHETIC_CREDENTIALS)
+    if i["variable"] is not None:
+        variables["TRADESMART_ENVIRONMENT"] = i["variable"]
+    with _isolated_environment(variables), _captured("tradesmart") as records:
+        try:
+            config = ClientConfig(**i["config"])
+            if i["stream"]:
+                stream = (
+                    TradeSmartStream.from_env(config=config)
+                    if i["from_env"]
+                    else TradeSmartStream("X", "tok", config=config)
+                )
+                resolved, environment = stream._stream._config, stream.environment
+            else:
+                with (
+                    TradeSmart.from_env(config=config)
+                    if i["from_env"]
+                    else TradeSmart("X", config=config)
+                ) as client:
+                    resolved, environment = client.config, client.environment
+        except ConfigurationError as exc:
+            return {**_error(exc), "message": str(exc)}
+        result = {name: getattr(resolved, name) for name in _ADDRESS_FIELDS}
+        warnings = [r.getMessage() for r in records if r.levelno >= logging.WARNING]
+        return {**result, "environment": environment, "warnings": warnings}
+
+
+# The notes a from_env() error may end with (spec 6.8), as the vectors write them.
+_NOTES = (
+    " " + _environments.VARIABLE_NOTE,
+    " (a sandbox login exists at <path>; for the sandbox set environment sandbox or "
+    "TRADESMART_ENVIRONMENT=sandbox)",
+    " (a sandbox login exists at <path>; for the sandbox set environment sandbox in the config)",
+)
+
+
+def _ends_with(message: str, folder: Path) -> str | None:
+    """The pinned note ``message`` ends with (``<path>`` for the default sandbox token file),
+    or ``None``."""
+    text = message.replace(str(folder / "tradesmart" / "sandbox-token.json"), "<path>")
+    return next((note for note in _NOTES if text.endswith(note)), None)
+
+
+_FOLDER_MARK = "<token-folder>"
+
+
+def _write_saved(folder: Path, saved: dict[str, Any]) -> None:
+    """Each ``name: existing`` of ``saved`` as a file in the default token folder."""
+    for name, existing in saved.items():
+        path = folder / "tradesmart" / name
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _write_existing(path, existing)
+
+
+def _eval_variables(i: dict[str, Any]) -> dict[str, Any]:
+    variables = dict(i["set"])
+    if i["variable"] is not None:
+        variables["TRADESMART_ENVIRONMENT"] = i["variable"]
+    with _isolated_environment(variables) as folder:
+        # <token-folder>: the per-user default token folder, where the saved files are written.
+        for name, value in variables.items():
+            os.environ[name] = value.replace(_FOLDER_MARK, str(folder / "tradesmart"))
+        _write_saved(folder, i["saved"])
+        config = ClientConfig(**i["config"])
+        try:
+            if i["stream"]:
+                stream = TradeSmartStream.from_env(config=config)
+                inner = stream._stream
+                return {
+                    "environment": stream.environment,
+                    "client_id": inner._client_id,
+                    "access_token": inner._token.get_secret_value(),
+                }
+            client = TradeSmart.from_env(config=config)
+        except (ConfigurationError, AuthenticationError) as exc:
+            return {
+                **_error(exc),
+                **_named(str(exc)),
+                "ends_with": _ends_with(str(exc), folder),
+            }
+        with client:
+            creds = client._creds
+            token = creds._token
+            return {
+                "environment": client.environment,
+                "client_id": client.client_id,
+                "access_token": token if isinstance(token, str) or token is None else "<saved>",
+                "app_key": creds._app_key,
+                "secret_key": creds._secret_key,
+            }
+
+
+def _login_content(extra: dict[str, Any]) -> dict[str, Any]:
+    content: dict[str, Any] = {
+        "client_id": "TEST123",
+        "access_token": "synthetic-token",
+        "issued_at": "2026-11-10T09:15:30+05:30",
+        "expires_at": "2026-11-11T06:00:00+05:30",
+    }
+    content.update(extra)
+    return content
+
+
+def _write_existing(path: Path, existing: Any) -> None:
+    """``existing``: ``None`` no file, ``"not_json"`` a file that is not JSON, else the extra
+    fields of a login (``{}`` a production login of released versions)."""
+    if existing is None:
+        return
+    text = "{not json" if existing == "not_json" else json.dumps(_login_content(existing))
+    path.write_text(text, encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+def _eval_token_file_environment(i: dict[str, Any]) -> dict[str, Any]:
+    operation = i["operation"]
+    environment = i["environment"]
+    if operation == "default_path":
+        with _isolated_environment(i["set"]) as folder:
+            path = _token_store.token_path(environment)
+            # The default lies in the production default's folder; a variable names its own file.
+            source = "default" if path.parent == folder / "tradesmart" else "variable"
+            return {"name": path.name, "from": source}
+    if operation == "keys_file_name":
+        return {"name": _key_store.file_name(environment)}
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "token-file.json"
+        # The path as one command-line argument, as the login command quotes it.
+        path_arg = _cli._command_arg(str(path))[0]
+
+        def placeholder(text: str) -> str:
+            return text.replace(path_arg, "<path-arg>").replace(str(path), "<path>")
+
+        if operation == "write":
+            issued = datetime.fromisoformat("2026-11-10T09:15:30+05:30")
+            token = AccessToken.model_validate(
+                {
+                    "access_token": "synthetic-token",
+                    "issued_at": issued,
+                    "expires_at": next_expiry(issued),
+                }
+            )
+            _token_store.save("TEST123", token, path, environment=environment)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return {"keys": list(data), "environment": data.get("environment")}
+        _write_existing(path, i["existing"])
+        if operation == "read":
+            try:
+                saved = _token_store.load(path, environment=environment)
+            except _token_store.TokenFileError as exc:
+                return {"error": "invalid", "message": placeholder(str(exc))}
+            assert saved is not None
+            return {"client_id": saved.client_id}
+        refuse = _token_store.refuse_save if operation == "save" else _token_store.refuse_logout
+        variable = i["variable"]
+        variable_set = variable is not None and variable.strip() != ""
+        problem = refuse(path, environment, path_arg=path_arg, variable_set=variable_set)
+        if problem is None:
+            return {"allowed": True}
+        return {"error": "refused", "message": placeholder(problem)}
+
+
+def _eval_auth_note(i: dict[str, Any]) -> dict[str, Any]:
+    config = _environments.resolve(ClientConfig(**i["config"]), from_env=False)
+    return {"note": _environments.auth_note(config, i["side"])}
+
+
+def _eval_server_auth(i: dict[str, Any]) -> dict[str, Any]:
+    sent: list[httpx.Request] = []
+    reply = {"status": i["status"], "body": i["body"]}
+    with _scripted_client([reply], sent, **i["config"]) as client:
+        try:
+            client.margins()
+        except APIError as exc:
+            return {**_error(exc), "message": str(exc)}
+    raise AssertionError("the reply was expected to fail")
+
+
+def _eval_generate_session(i: dict[str, Any]) -> dict[str, Any]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(i["status"], text=i["body"], request=request)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    config = ClientConfig(**{**_FAST, **i["config"]})
+    with TradeSmart(
+        "TEST123",
+        app_key="APPKEY-SYNTH",
+        secret_key="SECRET-SYNTH",
+        config=config,
+        http_client=http,
+    ) as client:
+        try:
+            client.generate_session("synthetic-code")
+        except AuthenticationError as exc:
+            return {**_error(exc), "message": str(exc)}
+    raise AssertionError("the reply was expected to fail")
+
+
+# The public export allows the sandbox host only inside the three published sandbox URLs, so a
+# vector writes it on its own as <sandbox-host> (<SANDBOX-HOST> in upper case).
+_HOST_MARK = "<sandbox-host>"
+_HOST_MARK_UPPER = "<SANDBOX-HOST>"
+
+
+def _host_marks(value: Any, *, real: bool) -> Any:
+    if isinstance(value, dict):
+        return {key: _host_marks(item, real=real) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_host_marks(item, real=real) for item in value]
+    if not isinstance(value, str):
+        return value
+    host = _environments.SANDBOX_HOST
+    if real:
+        return value.replace(_HOST_MARK, host).replace(_HOST_MARK_UPPER, host.upper())
+    urls = (SANDBOX_BASE_URL, SANDBOX_WS_URL, SANDBOX_AUTHORIZE_URL)
+    kept = {f"\0{index}\0": url for index, url in enumerate(urls)}
+    for mark, url in kept.items():
+        value = value.replace(url, mark)
+    value = value.replace(host, _HOST_MARK).replace(host.upper(), _HOST_MARK_UPPER)
+    for mark, url in kept.items():
+        value = value.replace(mark, url)
+    return value
+
+
+def eval_environment(i: dict[str, Any]) -> dict[str, Any]:
+    return _host_marks(_eval_environment(_host_marks(i, real=True)), real=False)
+
+
+def _eval_environment(i: dict[str, Any]) -> dict[str, Any]:
+    function = i["function"]
+    if function == "resolve":
+        return _eval_resolve(i)
+    if function == "variables":
+        return _eval_variables(i)
+    if function == "auth_note":
+        return _eval_auth_note(i)
+    if function == "server_auth":
+        return _eval_server_auth(i)
+    if function == "generate_session":
+        return _eval_generate_session(i)
+    return _eval_token_file_environment(i)
+
+
+def _environment_cases() -> list[Any]:
+    def resolve(
+        name: str,
+        config: dict[str, Any],
+        variable: str | None = None,
+        *,
+        from_env: bool = False,
+        stream: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
+        return name, {
+            "function": "resolve",
+            "config": config,
+            "variable": variable,
+            "from_env": from_env,
+            "stream": stream,
+        }
+
+    def variables(
+        name: str,
+        values: dict[str, str],
+        variable: str | None = None,
+        *,
+        stream: bool = False,
+        config: dict[str, Any] | None = None,
+        saved: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        return name, {
+            "function": "variables",
+            "set": values,
+            "variable": variable,
+            "stream": stream,
+            "config": config or {},
+            "saved": saved or {},
+        }
+
+    def token_file(
+        name: str, operation: str, environment: str, **more: Any
+    ) -> tuple[str, dict[str, Any]]:
+        if operation in ("save", "logout"):
+            more.setdefault("variable", None)
+            more.setdefault("sandbox_flag", environment == "sandbox" and more["variable"] is None)
+        return name, {
+            "function": "token_file",
+            "operation": operation,
+            "environment": environment,
+            **more,
+        }
+
+    def auth_note(name: str, config: dict[str, Any], side: str) -> tuple[str, dict[str, Any]]:
+        return name, {"function": "auth_note", "config": config, "side": side}
+
+    def server_auth(
+        name: str, config: dict[str, Any], status: int, body: str
+    ) -> tuple[str, dict[str, Any]]:
+        return name, {"function": "server_auth", "config": config, "status": status, "body": body}
+
+    def generate_session(
+        name: str, config: dict[str, Any], status: int, body: str
+    ) -> tuple[str, dict[str, Any]]:
+        return name, {
+            "function": "generate_session",
+            "config": config,
+            "status": status,
+            "body": body,
+        }
+
+    sandbox_host = _environments.SANDBOX_HOST
+
+    sandbox = {"environment": "sandbox"}
+    production = {"environment": "production"}
+    production_values = {
+        "TRADESMART_CLIENT_ID": "PRODID1",
+        "TRADESMART_ACCESS_TOKEN": "production-token-1",
+        "TRADESMART_APP_KEY": "production-app-key-1",
+        "TRADESMART_SECRET_KEY": "production-secret-1",
+    }
+    sandbox_values = {
+        "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1",
+        "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+        "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+        "TRADESMART_SANDBOX_SECRET_KEY": "sandbox-secret-1",
+    }
+    both = {**production_values, **sandbox_values}
+    resolved_sandbox = {
+        "environment": "sandbox",
+        "base_url": SANDBOX_BASE_URL,
+        "ws_url": SANDBOX_WS_URL,
+        "authorize_url": SANDBOX_AUTHORIZE_URL,
+        "read_timeout": 20,
+    }
+    by_hand = {
+        "base_url": SANDBOX_BASE_URL,
+        "ws_url": SANDBOX_WS_URL,
+        "authorize_url": SANDBOX_AUTHORIZE_URL,
+    }
+    file_sandbox = {"environment": "sandbox"}
+    return [
+        # the setting
+        resolve("not_set_is_production", {}),
+        resolve("not_set_from_env_without_variable_is_production", {}, from_env=True),
+        resolve("production_keeps_the_defaults", production),
+        resolve("sandbox_replaces_the_defaults", sandbox),
+        resolve(
+            "sandbox_keeps_a_hand_set_base_url",
+            {**sandbox, "base_url": "https://proxy.example/api"},
+        ),
+        resolve("sandbox_keeps_a_hand_set_ws_url", {**sandbox, "ws_url": "ws://127.0.0.1:8765/"}),
+        resolve(
+            "sandbox_base_url_with_trailing_slash_counts_as_the_default",
+            {**sandbox, "base_url": "https://v2api.tradesmartonline.in/NorenWClientAPIv2/"},
+        ),
+        resolve(
+            "sandbox_refuses_the_production_host_in_base_url",
+            {**sandbox, "base_url": "https://v2api.tradesmartonline.in/other"},
+        ),
+        resolve(
+            "sandbox_refuses_the_production_host_in_ws_url_any_case",
+            {**sandbox, "ws_url": "wss://V2API.tradesmartonline.in/x/"},
+        ),
+        resolve(
+            "sandbox_refuses_the_production_host_in_authorize_url_with_a_port",
+            {**sandbox, "authorize_url": "https://v2api.tradesmartonline.in:443/OAuthlogin/x"},
+        ),
+        resolve(
+            "sandbox_refuses_the_production_host_with_a_trailing_dot",
+            {**sandbox, "base_url": "https://v2api.tradesmartonline.in./NorenWClientAPIv2"},
+        ),
+        # IDNA turns U+3002, U+FF0E and U+FF61 into "."; a non-ASCII host is refused first.
+        resolve(
+            "sandbox_refuses_unicode_full_stop_host_in_base_url",
+            {**sandbox, "base_url": "https://v2api。tradesmartonline.in/NorenWClientAPIv2"},
+        ),
+        resolve(
+            "sandbox_refuses_unicode_full_stop_host_in_ws_url",
+            {**sandbox, "ws_url": "wss://v2api．tradesmartonline.in/NorenWSAPI/"},
+        ),
+        resolve(
+            "sandbox_refuses_unicode_full_stop_host_in_authorize_url",
+            {
+                **sandbox,
+                "authorize_url": "https://v2api｡tradesmartonline.in/OAuthlogin/authorize/oauth",
+            },
+        ),
+        resolve(
+            "sandbox_refuses_a_non_ascii_proxy_host",
+            {**sandbox, "base_url": "https://prøxy.example/api"},
+        ),
+        resolve(
+            "sandbox_non_ascii_test_comes_before_the_production_host_test",
+            {
+                **sandbox,
+                "base_url": "https://v2api.tradesmartonline.in/other",
+                "ws_url": "wss://v2api。tradesmartonline.in/x/",
+            },
+        ),
+        resolve(
+            "production_keeps_a_non_ascii_host",
+            {"base_url": "https://prøxy.example/api"},
+        ),
+        # U+212A (Kelvin sign) lower-cases to an ASCII "k"; the raw host is tested.
+        resolve(
+            "sandbox_refuses_a_kelvin_sign_host_in_base_url",
+            {**sandbox, "base_url": "https://proKy.example/api"},
+        ),
+        resolve(
+            "sandbox_refuses_a_kelvin_sign_host_in_ws_url",
+            {**sandbox, "ws_url": "wss://proKy.example/x/"},
+        ),
+        resolve(
+            "sandbox_refuses_a_kelvin_sign_host_in_authorize_url",
+            {**sandbox, "authorize_url": "https://proKy.example/OAuthlogin/authorize/oauth"},
+        ),
+        # A "%" or "\" anywhere in the authority (between the first "//" and the next "/",
+        # "?" or "#"): a browser decodes it to another host, so it is refused in the sandbox.
+        resolve(
+            "sandbox_refuses_a_percent_encoded_host_in_base_url",
+            {**sandbox, "base_url": "https://v2api%2Etradesmartonline.in/NorenWClientAPIv2"},
+        ),
+        resolve(
+            "sandbox_refuses_a_percent_encoded_host_in_ws_url",
+            {**sandbox, "ws_url": "wss://v2api%2Etradesmartonline.in/NorenWSAPI/"},
+        ),
+        resolve(
+            "sandbox_refuses_a_percent_encoded_host_in_authorize_url",
+            {
+                **sandbox,
+                "authorize_url": "https://v2api%2Etradesmartonline.in/OAuthlogin/authorize/oauth",
+            },
+        ),
+        resolve(
+            "sandbox_refuses_a_backslash_user_info_host_in_base_url",
+            {**sandbox, "base_url": "https://v2api.tradesmartonline.in\\@x.example/api"},
+        ),
+        resolve(
+            "sandbox_refuses_a_backslash_user_info_host_in_ws_url",
+            {**sandbox, "ws_url": "wss://v2api.tradesmartonline.in\\@x.example/x/"},
+        ),
+        resolve(
+            "sandbox_refuses_a_backslash_user_info_host_in_authorize_url",
+            {**sandbox, "authorize_url": "https://v2api.tradesmartonline.in\\@x.example/oauth"},
+        ),
+        resolve(
+            "sandbox_refuses_a_percent_in_a_non_production_host",
+            {**sandbox, "base_url": "https://proxy%2Dsandbox.example/api"},
+        ),
+        resolve(
+            "sandbox_refuses_a_percent_in_the_user_info",
+            {**sandbox, "authorize_url": "https://user%40@proxy.example/oauth"},
+        ),
+        resolve(
+            "sandbox_refuses_a_backslash_in_a_non_production_host",
+            {**sandbox, "ws_url": "wss://proxy.example\\x/y/"},
+        ),
+        resolve(
+            "sandbox_keeps_a_percent_outside_the_authority",
+            {**sandbox, "base_url": "https://proxy.example/a%20b?c=%2E#%25"},
+        ),
+        resolve(
+            "sandbox_production_host_with_a_percent_in_the_path_is_the_production_host",
+            {**sandbox, "base_url": "https://v2api.tradesmartonline.in/a%2Eb"},
+        ),
+        resolve(
+            "sandbox_non_ascii_test_comes_before_the_encoded_host_test",
+            {
+                **sandbox,
+                "base_url": "https://v2api%2Etradesmartonline.in/x",
+                "ws_url": "wss://v2api。tradesmartonline.in/x/",
+            },
+        ),
+        resolve(
+            "sandbox_encoded_host_test_comes_before_the_production_host_test",
+            {
+                **sandbox,
+                "base_url": "https://v2api.tradesmartonline.in/other",
+                "authorize_url": "https://v2api%2Etradesmartonline.in/x",
+            },
+        ),
+        resolve(
+            "production_keeps_an_encoded_host",
+            {"base_url": "https://proxy%2Dsandbox.example/api"},
+        ),
+        resolve(
+            "sandbox_script_master_with_an_encoded_host_is_allowed",
+            {**sandbox, "script_master_base_url": "https://proxy%2Dsandbox.example"},
+        ),
+        resolve(
+            "sandbox_ws_url_without_its_trailing_slash_is_hand_set_and_refused",
+            {**sandbox, "ws_url": "wss://v2api.tradesmartonline.in/NorenWSAPI"},
+        ),
+        resolve(
+            "sandbox_host_that_merely_contains_the_production_host_is_kept",
+            {**sandbox, "base_url": "https://v2api.tradesmartonline.in.example/api"},
+        ),
+        resolve(
+            "sandbox_script_master_on_the_production_host_is_allowed",
+            {**sandbox, "script_master_base_url": "https://v2api.tradesmartonline.in/other"},
+        ),
+        resolve("production_with_sandbox_addresses_by_hand_stays_production", by_hand),
+        resolve("config_value_uat_refused", {"environment": "uat"}),
+        resolve("config_value_is_exact_case_refused", {"environment": "Sandbox"}),
+        resolve("config_value_is_exact_padding_refused", {"environment": " sandbox"}),
+        resolve("config_value_blank_refused", {"environment": ""}),
+        resolve("config_value_not_a_string_refused", {"environment": True}),
+        # TRADESMART_ENVIRONMENT
+        resolve("constructor_ignores_variable", {}, "sandbox"),
+        resolve("constructor_ignores_a_bad_variable", {}, "uat"),
+        resolve("variable_selects_sandbox", {}, "sandbox", from_env=True),
+        resolve("variable_trimmed_case_ignored", {}, " Sandbox ", from_env=True),
+        resolve("variable_production", {}, "PRODUCTION", from_env=True),
+        resolve("variable_blank_is_unset", {}, " \t", from_env=True),
+        resolve("variable_uat_refused", {}, "uat", from_env=True),
+        resolve("variable_sandbox1_refused", {}, "sandbox1", from_env=True),
+        resolve("variable_prod_refused", {}, "prod", from_env=True),
+        # ASCII-only case folding (U+017F long s, U+0131 dotless i are never folded).
+        resolve("variable_non_ascii_lookalike_refused", {}, "ſandbox", from_env=True),
+        resolve("variable_non_ascii_dotless_i_refused", {}, "productıon", from_env=True),
+        resolve(
+            "variable_bad_refused_even_when_the_config_sets_the_environment",
+            production,
+            "uat",
+            from_env=True,
+        ),
+        resolve(
+            "variable_sandbox_conflicts_with_config_production",
+            production,
+            " SANDBOX ",
+            from_env=True,
+        ),
+        resolve(
+            "variable_production_conflicts_with_config_sandbox",
+            sandbox,
+            "production",
+            from_env=True,
+        ),
+        resolve("variable_matching_the_config_is_fine", sandbox, "sandbox", from_env=True),
+        resolve("config_not_set_takes_variable", {"read_timeout": 20}, "sandbox", from_env=True),
+        resolve("resolved_sandbox_config_reused_stays_sandbox", resolved_sandbox),
+        resolve(
+            "resolved_sandbox_config_reused_in_from_env_stays_sandbox",
+            resolved_sandbox,
+            from_env=True,
+        ),
+        # production with an address on the sandbox host: one WARNING per field, never a refusal
+        resolve("production_sandbox_host_in_base_url_warns", {"base_url": SANDBOX_BASE_URL}),
+        resolve(
+            "production_sandbox_host_in_ws_url_warns_any_case",
+            {"ws_url": SANDBOX_WS_URL.replace(sandbox_host, _HOST_MARK_UPPER)},
+        ),
+        resolve(
+            "production_sandbox_host_in_authorize_url_with_a_trailing_dot_warns",
+            {
+                **production,
+                "authorize_url": SANDBOX_AUTHORIZE_URL.replace(sandbox_host, _HOST_MARK + "."),
+            },
+        ),
+        resolve(
+            "resolved_sandbox_config_set_to_production_warns",
+            {**resolved_sandbox, "environment": "production"},
+        ),
+        resolve(
+            "resolved_sandbox_config_with_the_environment_cleared_warns",
+            {name: value for name, value in resolved_sandbox.items() if name != "environment"},
+        ),
+        resolve(
+            "resolved_sandbox_config_set_to_production_in_from_env_warns",
+            {**resolved_sandbox, "environment": "production"},
+            from_env=True,
+        ),
+        resolve(
+            "production_host_that_merely_contains_the_sandbox_host_does_not_warn",
+            {"base_url": f"https://{_HOST_MARK}.example/api"},
+        ),
+        resolve(
+            "stream_production_sandbox_host_in_ws_url_warns",
+            {"ws_url": SANDBOX_WS_URL},
+            stream=True,
+        ),
+        resolve(
+            "stream_resolved_sandbox_config_set_to_production_in_from_env_warns",
+            {**resolved_sandbox, "environment": "production"},
+            from_env=True,
+            stream=True,
+        ),
+        resolve("stream_sandbox_does_not_warn", sandbox, stream=True),
+        # the variables each environment reads
+        variables("production_reads_only_production_variables", both),
+        variables("sandbox_ignores_production_variables", both, "sandbox"),
+        variables(
+            "sandbox_values_are_trimmed",
+            {
+                "TRADESMART_SANDBOX_CLIENT_ID": " SANDID1 ",
+                "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1\n",
+            },
+            "sandbox",
+        ),
+        variables(
+            "sandbox_without_sandbox_values_names_the_sandbox_variables",
+            production_values,
+            "sandbox",
+        ),
+        variables("production_without_production_values_ignores_the_sandbox_ones", sandbox_values),
+        variables(
+            "sandbox_access_token_needs_the_sandbox_client_id",
+            {
+                "TRADESMART_CLIENT_ID": "PRODID1",
+                "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+            },
+            "sandbox",
+        ),
+        variables(
+            "sandbox_blank_client_id_is_unset",
+            {
+                "TRADESMART_SANDBOX_CLIENT_ID": "  ",
+                "TRADESMART_SANDBOX_ACCESS_TOKEN": "sandbox-token-1",
+            },
+            "sandbox",
+        ),
+        variables(
+            "sandbox_app_key_without_a_token_builds_a_client",
+            {
+                "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1",
+                "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+                "TRADESMART_APP_KEY": "production-app-key-1",
+            },
+            "sandbox",
+        ),
+        variables("stream_sandbox_ignores_production_variables", both, "sandbox", stream=True),
+        variables(
+            "stream_ignores_the_sandbox_app_key",
+            {
+                "TRADESMART_SANDBOX_CLIENT_ID": "SANDID1",
+                "TRADESMART_SANDBOX_APP_KEY": "sandbox-app-key-1",
+            },
+            "sandbox",
+            stream=True,
+        ),
+        # the note when TRADESMART_ENVIRONMENT (not the config) chose the sandbox
+        variables("sandbox_by_config_has_no_variable_note", production_values, config=sandbox),
+        variables(
+            "sandbox_by_config_and_the_matching_variable_has_no_variable_note",
+            production_values,
+            "sandbox",
+            config=sandbox,
+        ),
+        variables(
+            "stream_sandbox_by_variable_without_values_says_so",
+            production_values,
+            "sandbox",
+            stream=True,
+        ),
+        variables(
+            "sandbox_by_variable_expired_saved_login_says_so",
+            {},
+            "sandbox",
+            saved={"sandbox-token.json": file_sandbox},
+        ),
+        # the read refusal names the login command itself: no second login hint
+        variables(
+            "sandbox_by_variable_production_login_at_the_sandbox_path_is_refused",
+            {},
+            "sandbox",
+            saved={"sandbox-token.json": {}},
+        ),
+        variables(
+            "production_sandbox_login_at_the_production_path_is_refused",
+            {},
+            saved={"token.json": file_sandbox},
+        ),
+        # production without a saved login, and a sandbox login in the default folder
+        variables(
+            "production_without_a_login_points_at_the_default_sandbox_login",
+            {},
+            saved={"sandbox-token.json": file_sandbox},
+        ),
+        variables(
+            "production_client_id_without_a_token_points_at_the_default_sandbox_login",
+            {"TRADESMART_CLIENT_ID": "PRODID1"},
+            saved={"sandbox-token.json": file_sandbox},
+        ),
+        variables(
+            "stream_production_without_a_login_points_at_the_default_sandbox_login",
+            {},
+            stream=True,
+            saved={"sandbox-token.json": file_sandbox},
+        ),
+        variables(
+            "production_sandbox_login_note_checks_existence_only",
+            {},
+            saved={"sandbox-token.json": "not_json"},
+        ),
+        variables(
+            "production_ignores_a_sandbox_login_named_by_the_sandbox_variable",
+            {"TRADESMART_SANDBOX_TOKEN_FILE": "<token-folder>/named-sandbox.json"},
+            saved={"named-sandbox.json": file_sandbox},
+        ),
+        variables(
+            "production_with_an_unusable_production_login_has_no_sandbox_note",
+            {},
+            saved={"token.json": "not_json", "sandbox-token.json": file_sandbox},
+        ),
+        variables(
+            "sandbox_by_variable_other_client_saved_login_says_so",
+            {"TRADESMART_SANDBOX_CLIENT_ID": "SANDID9"},
+            "sandbox",
+            saved={"sandbox-token.json": file_sandbox},
+        ),
+        variables(
+            "sandbox_by_variable_unusable_saved_login_says_so",
+            {},
+            "sandbox",
+            saved={"sandbox-token.json": "not_json"},
+        ),
+        variables(
+            "production_missing_custom_token_file_points_at_the_default_sandbox_login",
+            {"TRADESMART_TOKEN_FILE": "<token-folder>/custom/token.json"},
+            saved={"sandbox-token.json": file_sandbox},
+        ),
+        variables(
+            "production_expired_login_has_no_sandbox_note",
+            {},
+            saved={"token.json": {}, "sandbox-token.json": file_sandbox},
+        ),
+        variables(
+            "production_by_config_points_at_the_sandbox_login_in_the_config",
+            {},
+            config=production,
+            saved={"sandbox-token.json": file_sandbox},
+        ),
+        variables(
+            "stream_production_by_config_points_at_the_sandbox_login_in_the_config",
+            {},
+            stream=True,
+            config=production,
+            saved={"sandbox-token.json": file_sandbox},
+        ),
+        # file names
+        token_file("default_token_file_production", "default_path", "production", set={}),
+        token_file("default_token_file_sandbox", "default_path", "sandbox", set={}),
+        token_file(
+            "sandbox_token_file_variable_wins",
+            "default_path",
+            "sandbox",
+            set={"TRADESMART_SANDBOX_TOKEN_FILE": "my-sandbox.json"},
+        ),
+        token_file(
+            "sandbox_ignores_the_production_token_file_variable",
+            "default_path",
+            "sandbox",
+            set={"TRADESMART_TOKEN_FILE": "mine.json"},
+        ),
+        token_file(
+            "production_ignores_the_sandbox_token_file_variable",
+            "default_path",
+            "production",
+            set={"TRADESMART_SANDBOX_TOKEN_FILE": "my-sandbox.json"},
+        ),
+        token_file("keys_file_production", "keys_file_name", "production"),
+        token_file("keys_file_sandbox", "keys_file_name", "sandbox"),
+        # the token file's environment
+        token_file("write_production_has_no_environment_field", "write", "production"),
+        token_file("write_sandbox_has_the_environment_field", "write", "sandbox"),
+        token_file("read_production_file_in_production", "read", "production", existing={}),
+        token_file("read_sandbox_file_in_sandbox", "read", "sandbox", existing=file_sandbox),
+        token_file(
+            "read_field_trimmed_case_ignored",
+            "read",
+            "sandbox",
+            existing={"environment": " Sandbox\n"},
+        ),
+        token_file(
+            "read_explicit_production_field",
+            "read",
+            "production",
+            existing={"environment": "production"},
+        ),
+        token_file("read_production_file_in_sandbox_is_refused", "read", "sandbox", existing={}),
+        token_file(
+            "read_sandbox_file_in_production_is_refused",
+            "read",
+            "production",
+            existing=file_sandbox,
+        ),
+        token_file(
+            "read_unknown_environment_is_refused",
+            "read",
+            "sandbox",
+            existing={"environment": "uat"},
+        ),
+        token_file(
+            "read_blank_environment_is_refused", "read", "production", existing={"environment": " "}
+        ),
+        token_file(
+            "read_null_environment_is_refused", "read", "production", existing={"environment": None}
+        ),
+        token_file(
+            "read_number_environment_is_refused", "read", "sandbox", existing={"environment": 1}
+        ),
+        token_file(
+            "read_non_ascii_lookalike_environment_is_refused",
+            "read",
+            "sandbox",
+            existing={"environment": "ſandbox"},
+        ),
+        token_file(
+            "read_environment_is_checked_before_the_other_fields",
+            "read",
+            "production",
+            existing={"environment": "sandbox", "issued_at": "yesterday"},
+        ),
+        token_file("save_over_no_file_is_allowed", "save", "sandbox", existing=None),
+        token_file(
+            "save_over_the_same_environment_is_allowed", "save", "sandbox", existing=file_sandbox
+        ),
+        token_file("save_production_over_production_is_allowed", "save", "production", existing={}),
+        token_file(
+            "save_sandbox_over_a_production_file_is_refused", "save", "sandbox", existing={}
+        ),
+        token_file(
+            "save_production_over_a_sandbox_file_is_refused",
+            "save",
+            "production",
+            existing=file_sandbox,
+        ),
+        token_file(
+            "save_over_a_file_that_is_not_json_is_not_judged",
+            "save",
+            "sandbox",
+            existing="not_json",
+        ),
+        token_file(
+            "save_over_an_unknown_environment_is_not_judged",
+            "save",
+            "production",
+            existing={"environment": "uat"},
+        ),
+        token_file("logout_of_no_file_is_allowed", "logout", "production", existing=None),
+        token_file(
+            "logout_of_the_same_environment_is_allowed", "logout", "sandbox", existing=file_sandbox
+        ),
+        token_file(
+            "logout_sandbox_of_a_production_file_is_refused", "logout", "sandbox", existing={}
+        ),
+        token_file(
+            "logout_production_of_a_sandbox_file_is_refused",
+            "logout",
+            "production",
+            existing=file_sandbox,
+        ),
+        token_file(
+            "logout_of_a_file_that_is_not_json_is_not_judged",
+            "logout",
+            "production",
+            existing="not_json",
+        ),
+        # TRADESMART_ENVIRONMENT is set (not blank): the suggested command (the other
+        # environment's) cannot run while it is set, whether or not --sandbox decided
+        token_file(
+            "save_sandbox_by_variable_over_a_production_file_says_to_unset_it",
+            "save",
+            "sandbox",
+            existing={},
+            variable="sandbox",
+            sandbox_flag=False,
+        ),
+        token_file(
+            "save_production_by_variable_over_a_sandbox_file_says_to_unset_it",
+            "save",
+            "production",
+            existing=file_sandbox,
+            variable="production",
+            sandbox_flag=False,
+        ),
+        token_file(
+            "logout_sandbox_by_variable_of_a_production_file_says_to_unset_it",
+            "logout",
+            "sandbox",
+            existing={},
+            variable="sandbox",
+            sandbox_flag=False,
+        ),
+        token_file(
+            "logout_production_by_variable_of_a_sandbox_file_says_to_unset_it",
+            "logout",
+            "production",
+            existing=file_sandbox,
+            variable="production",
+            sandbox_flag=False,
+        ),
+        token_file(
+            "save_sandbox_by_flag_with_the_variable_set_over_a_production_file_says_to_unset_it",
+            "save",
+            "sandbox",
+            existing={},
+            variable=" Sandbox ",
+            sandbox_flag=True,
+        ),
+        token_file(
+            "logout_sandbox_by_flag_with_the_variable_set_of_a_production_file_says_to_unset_it",
+            "logout",
+            "sandbox",
+            existing={},
+            variable="sandbox",
+            sandbox_flag=True,
+        ),
+        token_file(
+            "save_sandbox_by_flag_with_a_blank_variable_has_no_suffix",
+            "save",
+            "sandbox",
+            existing={},
+            variable="  ",
+            sandbox_flag=True,
+        ),
+        token_file(
+            "save_by_variable_over_the_same_environment_is_allowed",
+            "save",
+            "sandbox",
+            existing=file_sandbox,
+            variable="sandbox",
+            sandbox_flag=False,
+        ),
+        # the note on an authentication refusal the server sent (4.2 row 11)
+        auth_note("auth_note_production_client", {}, "client"),
+        auth_note("auth_note_sandbox_client", sandbox, "client"),
+        auth_note("auth_note_production_stream", {}, "stream"),
+        auth_note("auth_note_sandbox_stream", sandbox, "stream"),
+        auth_note(
+            "auth_note_host_lower_case_without_user_path_or_query",
+            {"base_url": "https://User@Proxy.Example/api/v2?x=1#y"},
+            "client",
+        ),
+        auth_note(
+            "auth_note_keeps_a_port_other_than_the_default",
+            {"base_url": "https://proxy.example:8443/api"},
+            "client",
+        ),
+        auth_note(
+            "auth_note_drops_the_https_default_port",
+            {"base_url": "https://proxy.example:443/api"},
+            "client",
+        ),
+        auth_note(
+            "auth_note_drops_the_http_default_port",
+            {"base_url": "http://127.0.0.1:80/api"},
+            "client",
+        ),
+        auth_note(
+            "auth_note_keeps_443_on_http",
+            {"base_url": "http://127.0.0.1:443/api"},
+            "client",
+        ),
+        auth_note(
+            "auth_note_drops_the_wss_default_port",
+            {"ws_url": "wss://proxy.example:443/x/"},
+            "stream",
+        ),
+        auth_note(
+            "auth_note_ipv6_stream_host_in_brackets",
+            {"ws_url": "ws://[::1]:8765/"},
+            "stream",
+        ),
+        auth_note(
+            "auth_note_production_with_a_sandbox_address_names_production",
+            {"base_url": SANDBOX_BASE_URL},
+            "client",
+        ),
+        server_auth(
+            "server_auth_emsg_production",
+            {},
+            200,
+            '{"stat":"Not_Ok","emsg":"Session Expired : Invalid Session Key"}',
+        ),
+        server_auth(
+            "server_auth_emsg_sandbox",
+            sandbox,
+            200,
+            '{"stat":"Not_Ok","emsg":"Invalid Access Token"}',
+        ),
+        server_auth("server_auth_status_without_json", {}, 401, "<html>unauthorised</html>"),
+        server_auth("server_auth_status_without_emsg", sandbox, 403, '{"stat":"Not_Ok"}'),
+        server_auth(
+            "server_auth_note_comes_after_the_server_text",
+            {"base_url": "https://proxy.example:8443/api"},
+            200,
+            '{"stat":"Not_Ok","emsg":"Session Expired : Invalid Session Key"}',
+        ),
+        server_auth(
+            "server_other_error_gets_no_note",
+            {},
+            200,
+            '{"stat":"Not_Ok","emsg":"Something else"}',
+        ),
+        # generate_session: any APIError from GenAcsTok gets the client's note (6.4)
+        generate_session(
+            "generate_session_refused_names_the_client_environment",
+            {},
+            200,
+            '{"stat":"Not_Ok","emsg":"Invalid Input"}',
+        ),
+        generate_session(
+            "generate_session_401_names_the_sandbox",
+            sandbox,
+            401,
+            '{"stat":"Not_Ok","emsg":"Invalid Session"}',
+        ),
+        generate_session(
+            "generate_session_500_with_emsg_names_the_client_environment",
+            {},
+            500,
+            '{"stat":"Not_Ok","emsg":"Internal Error"}',
+        ),
+    ]
+
+
 # ----------------------------------------------------------------------------- the files
 
 _GREEKS_TOL = {"abs": 1e-9, "rel": 1e-9}
@@ -4762,6 +5846,93 @@ FILES: dict[str, dict[str, Any]] = {
         "tolerance": {},
         "evaluate": eval_token_file,
         "cases": _token_file_cases,
+    },
+    "environment.json": {
+        "description": (
+            "The environment switch (sdk-behaviour.md 6.8). input.function resolve: a client "
+            "built with input.config (ClientConfig arguments) by the plain constructor "
+            "(input.from_env false) or by from_env() (true), a client (input.stream false) or a "
+            "stream (true, built with a synthetic token), with TRADESMART_ENVIRONMENT set to "
+            "input.variable (null: unset) and synthetic credentials in both environments' "
+            "variables; expected holds the effective environment, the four addresses the "
+            "client or stream uses and warnings (the texts of the records at WARNING or above on "
+            "the SDK's main logger while it was built, in order), or {error, message}. "
+            "In production each of base_url, ws_url and authorize_url on the sandbox host (judged "
+            "like the production host) logs one pinned WARNING naming the field, in that field "
+            "order; it is never a refusal. In the sandbox an address equal to its production "
+            "default (as stored: base_url without its trailing /) is replaced by the sandbox "
+            "address; any other is kept, but the production host v2api.tradesmartonline.in "
+            "(host only, case ignored, one trailing dot ignored) in base_url, ws_url or "
+            "authorize_url is refused (script_master_base_url exempt); before that test, a host "
+            "of any of those three holding a non-ASCII character is refused (IDNA maps U+3002, "
+            "U+FF0E and U+FF61 to '.'; the raw host is tested before any lower-casing, so "
+            "U+212A is refused), then one whose authority (the text between the first // and "
+            "the next /, ? or #) holds a % or a \\ is refused (a browser decodes it to another "
+            "host); every field's test runs before the next test of any field. The config "
+            "value is exact; the variable and the token "
+            "file's environment field are trimmed and case-folded in ASCII only (U+017F and "
+            "U+0131 look-alikes are refused), blank = unset for the variable; it is validated by "
+            "from_env() even when the config sets the environment, and never read by the plain "
+            "constructor. input.function variables: from_env(config) of a client (input.stream "
+            "false) or a stream (true), config built from input.config, with only input.set and "
+            "TRADESMART_ENVIRONMENT = input.variable set, and in the per-user default token "
+            "folder <token-folder> (<config home>/tradesmart, the folder of the production "
+            "default token.json: XDG_CONFIG_HOME or ~/.config, APPDATA on Windows) only the files "
+            "of input.saved, each written to <token-folder>/<name> (the extra fields of a login "
+            "as for read below, its dates long past, or not_json); <token-folder> in a value of "
+            "input.set stands for that folder's absolute path; expected holds the environment and "
+            "the values used (client_id, access_token, and for a client app_key, secret_key), or "
+            "{error, names, login_for, login_count, ends_with}: the variable names the error "
+            "message names, the environment whose login command it names (another SDK checks its "
+            "own message names the same variables and its own login command of that "
+            "environment), how many times that login command appears (never more than once: no "
+            "second login hint), and the "
+            "pinned note the message ends with or null: ' (selected by "
+            "TRADESMART_ENVIRONMENT=sandbox; ...)' when the variable, not the config, chose the "
+            "sandbox; ' (a sandbox login exists at <path>; ...)' in production when no saved "
+            "login exists and the default sandbox-token.json does (<path> its path; existence "
+            "only, never a file named by TRADESMART_SANDBOX_TOKEN_FILE), ending '; for the "
+            "sandbox set environment sandbox in the config)' when the config set production. "
+            "input.function "
+            "token_file: operation default_path (expected.name, and from: default = in the "
+            "production default's folder, variable = the environment's token-file variable, "
+            "values relative to the current folder), keys_file_name, write (the keys written, in "
+            "order, and the environment field or null), read (a login file holding the extra "
+            "fields input.existing: {} is a production file of released versions; expected "
+            "{client_id} or {error: invalid, message}), save and logout (whether the login "
+            "command may save over or remove a file holding input.existing, null = no file, "
+            "not_json = not JSON; input.variable is TRADESMART_ENVIRONMENT as set (null: unset) "
+            "and input.sandbox_flag whether --sandbox was given; the refusal ends with the "
+            "suffix exactly when input.variable is set and not blank, whatever the flag: "
+            "{allowed: true} or {error: refused, message}). In "
+            "every message <path> stands for the file's path and <path-arg> for the same path "
+            "written as one command-line argument, quoted as the SDK's login command quotes a "
+            "path in the commands it prints (replace that form first; the vectors' paths never "
+            "need the ' (PowerShell)' mark of 6.8). In inputs and expected "
+            "values <sandbox-host> stands for the sandbox host (the host of SANDBOX_BASE_URL) and "
+            "<SANDBOX-HOST> for it in upper case; replace both before use (published material "
+            "names that host only inside the three sandbox URLs). input.function auth_note: "
+            "the note added to an authentication refusal the server sent, for a client or "
+            "stream (input.side) built with input.config: {note}. input.function server_auth: a "
+            "client built with input.config whose margins call (Limits) gets the reply "
+            "input.status / input.body: {error, message}. input.function generate_session: the "
+            "same for generate_session() of a client with synthetic keys (any APIError from "
+            "GenAcsTok gets the note, an HTTP error status with a usable body included; the "
+            "outcome-unknown and could-not-be-parsed errors (no usable answer, the code may be "
+            "spent) get none). The texts of the "
+            "read, save and logout "
+            "refusals, the bad values, the conflict, the non-ASCII, encoded and production "
+            "host refusals, the warning, the two from_env notes and the authentication note are "
+            "pinned (6.8, 4.2) "
+            "and must match exactly; the login and logout commands in them are each SDK's own "
+            "(Python `python -m tradesmart login` and `python -m tradesmart logout`, plus "
+            "` --sandbox` for the sandbox). The read refusal "
+            "of an unknown environment value is not pinned: compare its error only."
+        ),
+        "source": "tradesmart._environments / _token_store / _key_store, TradeSmart.from_env",
+        "tolerance": {},
+        "evaluate": eval_environment,
+        "cases": _environment_cases,
     },
     "scrip_keys.json": {
         "description": (

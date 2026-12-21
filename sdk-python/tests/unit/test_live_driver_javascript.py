@@ -1,19 +1,23 @@
-"""The JavaScript driver in the matrix (Task 13): its registration, the factory's wiring, the
-stale-build refusal, the multi-SDK session behaviour that needed a second registered SDK, and the
+"""The JavaScript driver in the matrix (Task 13): its registration, the factory's
+timeouts and secrets, the multi-SDK session behaviour that needed a second registered SDK, and the
 end-to-end seam against the offline broker.
 
 Everything is offline. Every environment is a mapping given to the code under test: no real
 ``TRADESMART_LIVE_*`` variable is read or set, no account exists, no order is placed. The
-end-to-end tests start ``sdk-javascript/tests/helpers/offline-driver.ts`` (the real driver program
+end-to-end tests start the stored build's ``tests/helpers/offline-driver.ts`` (the real
+driver program
 on the offline broker's in-memory dispatcher, so it cannot reach a network); they run only where
-Node is installed (the live-sdks image) and skip with that reason elsewhere.
+Node is installed (the live-sdks image) and the driver store holds this source's build, and skip
+with that reason elsewhere.
 """
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
+import subprocess
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -23,7 +27,7 @@ from typing import Any
 import pytest
 
 from tests.live_orders import safety
-from tests.live_orders.uat_matrix import calls, gate, sdk_select
+from tests.live_orders.uat_matrix import calls, driver_store, gate, sdk_select
 from tests.live_orders.uat_matrix import conftest as matrix_conftest
 from tests.live_orders.uat_matrix import test_views as m9
 from tests.live_orders.uat_matrix.driver_process import (
@@ -39,7 +43,7 @@ from tradesmart import ClientConfig, OcoLeg, OrderType
 
 REPO = Path(__file__).resolve().parents[3]
 JS_ROOT = REPO / "sdk-javascript"
-OFFLINE_DRIVER = JS_ROOT / "tests" / "helpers" / "offline-driver.ts"
+OFFLINE_DRIVER = Path("tests", "helpers", "offline-driver.ts")
 NODE = shutil.which("node")
 
 # The JavaScript repository holds the driver; the Python-only export has no such folder.
@@ -63,52 +67,7 @@ def test_javascript_is_registered_after_python() -> None:
     assert sdk_select.selected_sdks({}) == ["python"]  # unset is still Python alone
 
 
-def test_the_registered_command_is_node_on_the_driver_program() -> None:
-    node, program = sdk_select.JS_COMMAND
-    assert node == "node"
-    assert program == str(JS_ROOT / "tests" / "live_orders" / "driver.ts")
-    assert Path(program).is_file()  # the real driver exists where the command points
-    if REPO.as_posix() == "/repo":  # in the live-sdks image the path is the documented one
-        assert program == "/repo/sdk-javascript/tests/live_orders/driver.ts"
-
-
-# -- the factory's wiring (Task 12 carries 1 and 2) -----------------------------------------------
-
-
-class Recorded:
-    """Stands in for ``DriverSdk``: records how the factory built it (no process starts)."""
-
-    made: list[Recorded] = []
-
-    def __init__(self, command: Any, **kwargs: Any) -> None:
-        self.command = list(command)
-        self.kwargs = kwargs
-        Recorded.made.append(self)
-
-
-@pytest.fixture
-def recorded(monkeypatch: pytest.MonkeyPatch) -> type[Recorded]:
-    Recorded.made = []
-    monkeypatch.setattr(sdk_select, "DriverSdk", Recorded)
-    return Recorded
-
-
-def _fresh_js(tmp_path: Path) -> Path:
-    """A JavaScript tree whose build is newer than its sources."""
-    root = tmp_path / "sdk-javascript"
-    (root / "src" / "lib").mkdir(parents=True)
-    (root / "dist").mkdir()
-    (root / "src" / "index.ts").write_text("export {};\n", encoding="utf-8")
-    (root / "src" / "lib" / "a.ts").write_text("export {};\n", encoding="utf-8")
-    (root / "dist" / "index.js").write_text("export {};\n", encoding="utf-8")
-    _set_mtime(root / "src" / "index.ts", 1_000)
-    _set_mtime(root / "src" / "lib" / "a.ts", 1_000)
-    _set_mtime(root / "dist" / "index.js", 2_000)
-    return root
-
-
-def _set_mtime(path: Path, seconds: int) -> None:
-    os.utime(path, ns=(seconds * 1_000_000_000, seconds * 1_000_000_000))
+# -- the factory (its command, nonce, secrets and refusals: ``test_uat_matrix_sdk_select.py``) -----
 
 
 class Referee:
@@ -128,194 +87,41 @@ class Referee:
         )
 
 
-def test_the_factory_builds_a_driver_with_the_referees_identity_and_secrets(
-    recorded: type[Recorded], tmp_path: Path
+@pytest.mark.parametrize(
+    ("config", "seconds"),
+    [
+        (ClientConfig(), 30.0),  # the documented thirty seconds
+        (ClientConfig(connect_timeout=7, read_timeout=20, order_rate_limit_max_wait=2), 43.0),
+        (ClientConfig(connect_timeout=3, read_timeout=4, order_rate_limit_max_wait=0.5), 21.5),
+    ],
+)
+def test_the_factory_passes_the_referees_timeouts_secrets_and_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: ClientConfig, seconds: float
 ) -> None:
-    client = Referee(ClientConfig())
+    made: list[dict[str, Any]] = []
+    monkeypatch.setattr(sdk_select, "DriverSdk", lambda command, **kwargs: made.append(kwargs))
+    monkeypatch.setattr(sdk_select, "stored_driver", lambda name: tmp_path)
+    client = Referee(config)
     environ = {**MATRIX_ENV}
-    sdk_select.build_javascript(
-        client,  # type: ignore[arg-type]
-        environ,
-        js_root=_fresh_js(tmp_path),
-        results_root=tmp_path / "results",
-    )
-    (built,) = recorded.made
-    assert built.command == list(sdk_select.JS_COMMAND)
-    kwargs = built.kwargs
-    assert kwargs["environ"] is environ  # the run's environment, as given
-    assert kwargs["referee_client_id"] == client.client_id
-    assert kwargs["name"] == "javascript"
-    assert kwargs["secrets"] == referee_secrets(client)
+    sdk_select.build_javascript(client, environ, results_root=tmp_path)  # type: ignore[arg-type]
+    (kwargs,) = made
+    assert kwargs["reply_timeout"] == default_reply_timeout(config) == seconds
+    assert kwargs["environ"] is environ
+    assert DRIVER_RUN_ENV not in environ  # the nonce is never put in the harness's environment
+    assert kwargs["secrets"] == referee_secrets(client)  # type: ignore[arg-type]
     assert len(kwargs["secrets"]) == 5  # access, session, refresh, app key, secret key
 
 
-def test_the_nonce_is_fresh_random_and_only_passed_to_the_driver(
-    recorded: type[Recorded], tmp_path: Path, caplog: pytest.LogCaptureFixture
+def test_a_refused_build_skips_the_session_before_a_run_folder_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = Referee(ClientConfig())
-    environ = {**MATRIX_ENV}
-    root = _fresh_js(tmp_path)
-    with caplog.at_level("DEBUG"):
-        sdk_select.build_javascript(client, environ, js_root=root, results_root=tmp_path)  # type: ignore[arg-type]
-        sdk_select.build_javascript(client, environ, js_root=root, results_root=tmp_path)  # type: ignore[arg-type]
-    first, second = (item.kwargs["nonce"] for item in recorded.made)
-    assert re.fullmatch(r"[0-9a-f]{32}", first) and re.fullmatch(r"[0-9a-f]{32}", second)
-    assert first != second  # fresh for every run
-    assert DRIVER_RUN_ENV not in environ  # never put in the harness's own environment
-    assert first not in str(environ) and first not in caplog.text  # never logged
-    assert first not in repr(recorded.made[0].command)  # nor on the command line
-
-
-def test_the_nonce_comes_from_secrets_token_hex(
-    recorded: type[Recorded], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sdk_select.secrets, "token_hex", lambda n=32: "ab" * 16)
-    sdk_select.build_javascript(
-        Referee(ClientConfig()),  # type: ignore[arg-type]
-        MATRIX_ENV,
-        js_root=_fresh_js(tmp_path),
-        results_root=tmp_path,
-    )
-    assert recorded.made[0].kwargs["nonce"] == "ab" * 16
-
-
-@pytest.mark.parametrize(
-    "config",
-    [
-        ClientConfig(),
-        ClientConfig(connect_timeout=7, read_timeout=20, order_rate_limit_max_wait=2),
-        ClientConfig(connect_timeout=3, read_timeout=4, order_rate_limit_max_wait=0.5),
-    ],
-)
-def test_the_reply_timeout_comes_from_the_referee_clients_config(
-    recorded: type[Recorded], tmp_path: Path, config: ClientConfig
-) -> None:
-    sdk_select.build_javascript(
-        Referee(config),  # type: ignore[arg-type]
-        MATRIX_ENV,
-        js_root=_fresh_js(tmp_path),
-        results_root=tmp_path,
-    )
-    timeout = recorded.made[0].kwargs["reply_timeout"]
-    assert timeout == default_reply_timeout(config)
-    assert timeout == (
-        config.connect_timeout + config.read_timeout + config.order_rate_limit_max_wait + 14.0
-    )
-
-
-def test_the_default_config_gives_the_documented_thirty_seconds(
-    recorded: type[Recorded], tmp_path: Path
-) -> None:
-    sdk_select.build_javascript(
-        Referee(ClientConfig()),  # type: ignore[arg-type]
-        MATRIX_ENV,
-        js_root=_fresh_js(tmp_path),
-        results_root=tmp_path,
-    )
-    assert recorded.made[0].kwargs["reply_timeout"] == 30.0
-
-
-def test_the_driver_stderr_log_is_a_file_under_the_results_folder(
-    recorded: type[Recorded], tmp_path: Path
-) -> None:
-    results = tmp_path / "uat-matrix"
-    sdk_select.build_javascript(
-        Referee(ClientConfig()),  # type: ignore[arg-type]
-        MATRIX_ENV,
-        js_root=_fresh_js(tmp_path),
-        results_root=results,
-    )
-    log = recorded.made[0].kwargs["stderr_log"]
-    assert isinstance(log, Path) and results in log.parents
-    assert "javascript" in log.name and log.suffix == ".jsonl"
-
-
-def test_the_registered_factory_uses_the_gate_results_root(
-    recorded: type[Recorded], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sdk_select, "RESULTS_ROOT", tmp_path / "results")
-    monkeypatch.setattr(sdk_select, "JS_ROOT", _fresh_js(tmp_path))
-    sdk_select.build_sdk("javascript", Referee(ClientConfig()), MATRIX_ENV)  # type: ignore[arg-type]
-    (built,) = recorded.made
-    assert tmp_path / "results" in built.kwargs["stderr_log"].parents
-
-
-# -- the stale-build refusal ----------------------------------------------------------------------
-
-
-def test_a_build_older_than_the_sources_is_refused_before_any_process(
-    recorded: type[Recorded], tmp_path: Path
-) -> None:
-    root = _fresh_js(tmp_path)
-    _set_mtime(root / "src" / "lib" / "a.ts", 3_000)  # a source changed after the build
-    with pytest.raises(safety.Refusal, match=r"older than .*src") as caught:
-        sdk_select.build_javascript(
-            Referee(ClientConfig()),  # type: ignore[arg-type]
-            MATRIX_ENV,
-            js_root=root,
-            results_root=tmp_path,
-        )
-    assert "npm run build" in caught.value.reason
-    assert "a.ts" in caught.value.reason  # names the newest source
-    assert recorded.made == []  # no driver, no process
-
-
-def test_a_build_exactly_as_new_as_the_sources_is_accepted(
-    recorded: type[Recorded], tmp_path: Path
-) -> None:
-    root = _fresh_js(tmp_path)
-    _set_mtime(root / "dist" / "index.js", 1_000)
-    sdk_select.build_javascript(
-        Referee(ClientConfig()),  # type: ignore[arg-type]
-        MATRIX_ENV,
-        js_root=root,
-        results_root=tmp_path,
-    )
-    assert len(recorded.made) == 1
-
-
-def test_a_missing_build_is_refused(recorded: type[Recorded], tmp_path: Path) -> None:
-    root = _fresh_js(tmp_path)
-    (root / "dist" / "index.js").unlink()
-    with pytest.raises(safety.Refusal, match="not built"):
-        sdk_select.build_javascript(
-            Referee(ClientConfig()),  # type: ignore[arg-type]
-            MATRIX_ENV,
-            js_root=root,
-            results_root=tmp_path,
-        )
-    assert recorded.made == []
-
-
-def test_a_new_source_in_a_subfolder_counts(recorded: type[Recorded], tmp_path: Path) -> None:
-    root = _fresh_js(tmp_path)
-    deep = root / "src" / "x" / "y"
-    deep.mkdir(parents=True)
-    (deep / "z.ts").write_text("export {};\n", encoding="utf-8")
-    _set_mtime(deep / "z.ts", 5_000)
-    with pytest.raises(safety.Refusal, match="z.ts"):
-        sdk_select.build_javascript(
-            Referee(ClientConfig()),  # type: ignore[arg-type]
-            MATRIX_ENV,
-            js_root=root,
-            results_root=tmp_path,
-        )
-
-
-def test_the_refusal_skips_the_session_before_a_run_folder_exists(tmp_path: Path) -> None:
-    root = _fresh_js(tmp_path)
-    _set_mtime(root / "src" / "index.ts", 3_000)
+    monkeypatch.setattr(driver_store, "STORE_ROOT", tmp_path / "empty-store")
 
     def factory() -> Any:
-        return sdk_select.build_javascript(
-            Referee(ClientConfig()),  # type: ignore[arg-type]
-            MATRIX_ENV,
-            js_root=root,
-            results_root=tmp_path,
-        )
+        return sdk_select.build_sdk("javascript", Referee(ClientConfig()), MATRIX_ENV)  # type: ignore[arg-type]
 
     runs = tmp_path / "runs"
-    with pytest.raises(safety.Refusal, match="older than"):
+    with pytest.raises(safety.Refusal, match="is not built"):
         _session(MatrixClient(), runs, sdk_name="javascript", factory=factory)
     assert not runs.exists() or list(runs.glob("*/ledger.jsonl")) == []  # nothing was started
 
@@ -345,8 +151,8 @@ class FakeMetafunc:
     ("value", "names"),
     [
         ("python,javascript", ["python", "javascript"]),
-        ("all", ["python", "javascript", "java", "dotnet", "go"]),
-        (" ALL ", ["python", "javascript", "java", "dotnet", "go"]),
+        ("all", ["python", "javascript", "java", "dotnet", "go", "rust"]),
+        (" ALL ", ["python", "javascript", "java", "dotnet", "go", "rust"]),
         ("javascript,python", ["javascript", "python"]),
     ],
 )
@@ -425,23 +231,33 @@ def test_the_later_sdk_is_stopped_when_the_earlier_one_raises_check_the_account(
 # -- end to end: the real driver program on the offline broker ------------------------------------
 
 
+@functools.cache
+def _stored_build() -> Path:
+    """The stored build of this source, looked up and verified once (every stored file is hashed);
+    skips where it or Node is missing."""
+    if NODE is None:
+        pytest.skip("node is not installed here (the live-sdks image has it)")
+    try:
+        return sdk_select.stored_driver("javascript")
+    except safety.Refusal as exc:
+        pytest.skip(exc.reason)
+
+
 @pytest.fixture
 def offline_js(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., Any]:
     """A factory of sessions whose JavaScript SDK is the real driver program on the offline
     broker (``tests/helpers/offline-driver.ts``), started through the registered factory."""
-    if NODE is None:
-        pytest.skip("node is not installed here (the live-sdks image has it)")
-    stale = sdk_select.dist_refusal(JS_ROOT)
-    if stale is not None:
-        pytest.skip(f"the JavaScript build is not usable here: {stale}")
-    monkeypatch.setattr(sdk_select, "JS_COMMAND", (NODE, str(OFFLINE_DRIVER)))
+    build = _stored_build()
+    monkeypatch.setattr(driver_store, "lookup", lambda name: build)
+    monkeypatch.setattr(sdk_select, "JS_DRIVER", OFFLINE_DRIVER)
     monkeypatch.setattr(sdk_select, "RESULTS_ROOT", tmp_path / "results")
     made: list[DriverSdk] = []
 
     def open_session(
         client: MatrixClient, extra: dict[str, str] | None = None, *, group: RunGroup | None = None
     ) -> gate.MatrixSession:
-        environ = {**MATRIX_ENV, **(extra or {})}
+        # PATH only so that the harness's command finds ``node``, as in a real run's environment.
+        environ = {**MATRIX_ENV, "PATH": os.environ.get("PATH", ""), **(extra or {})}
 
         def factory() -> Any:
             sdk = sdk_select.build_sdk("javascript", client, environ)  # type: ignore[arg-type]
@@ -556,13 +372,10 @@ def test_the_driver_is_stopped_with_its_session_and_leaves_no_process(
     assert sdk.process.poll() is not None  # type: ignore[attr-defined]
 
 
-def test_the_driver_refuses_to_start_by_hand(tmp_path: Path) -> None:
-    if NODE is None:
-        pytest.skip("node is not installed here (the live-sdks image has it)")
-    import subprocess
-
+def test_the_driver_refuses_to_start_by_hand() -> None:
+    program = _stored_build() / sdk_select.JS_DRIVER  # the real driver, as the harness starts it
     done = subprocess.run(  # noqa: S603 - a fixed command in a fake empty environment
-        [NODE, str(JS_ROOT / "tests" / "live_orders" / "driver.ts")],
+        [str(NODE), str(program)],
         env={},
         input=b"",
         capture_output=True,
@@ -692,32 +505,6 @@ def test_a_rejection_reaches_the_harness_as_the_python_error_with_its_raw_body(
         gate.release_run_lock(session)
 
 
-# -- fix round 1 (M1): a file that cannot be examined is a refusal, never a traceback ------------
-
-
-@pytest.mark.parametrize("victim", ["a.ts", "index.js"])
-def test_a_file_that_cannot_be_examined_is_a_refusal(
-    recorded: type[Recorded], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, victim: str
-) -> None:
-    root = _fresh_js(tmp_path)
-    real_stat = Path.stat
-
-    def stat(self: Path, *args: Any, **kwargs: Any) -> Any:
-        if self.name == victim:
-            raise PermissionError("synthetic")
-        return real_stat(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", stat)
-    with pytest.raises(safety.Refusal, match="cannot be examined"):
-        sdk_select.build_javascript(
-            Referee(ClientConfig()),  # type: ignore[arg-type]
-            MATRIX_ENV,
-            js_root=root,
-            results_root=tmp_path,
-        )
-    assert recorded.made == []
-
-
 def test_the_protocol_document_lists_an_unknown_method_as_a_violation() -> None:
     text = " ".join((REPO / "specifications" / "live-driver.md").read_text("utf-8").split())
     assert "an unknown method (the driver exits 1 with no reply)" in text
@@ -797,29 +584,3 @@ def test_oco_legs_as_the_matrix_builds_them_go_through_the_real_driver(
     finally:
         sdk.close()
         gate.release_run_lock(session)
-
-
-def test_the_factory_passes_the_switch_rate_to_the_driver(
-    recorded: type[Recorded], tmp_path: Path
-) -> None:
-    """Mock-session design §9 R1: with the owner's rate switch on, the driver's client uses the
-    harness client's rate (``TRADESMART_LIVE_DRIVER_ORDER_RATE``); without it, nothing."""
-    root = _fresh_js(tmp_path)
-    switch = {**MATRIX_ENV, "TRADESMART_LIVE_MOCK_ORDER_RATE": "600 orders per minute in mock "
-              "session 2026-11-14"}  # fmt: skip
-    sdk_select.build_javascript(
-        Referee(ClientConfig(order_rate_limit_per_minute=600)),  # type: ignore[arg-type]
-        switch,
-        js_root=root,
-        results_root=tmp_path,
-    )
-    sdk_select.build_javascript(
-        Referee(ClientConfig()),  # type: ignore[arg-type]
-        MATRIX_ENV,
-        js_root=root,
-        results_root=tmp_path,
-    )
-    on, off = recorded.made
-    assert on.kwargs["order_rate"] == 600
-    assert off.kwargs["order_rate"] is None
-    assert on.kwargs["reply_timeout"] == 30.0  # the limiter's wait is capped at max_wait

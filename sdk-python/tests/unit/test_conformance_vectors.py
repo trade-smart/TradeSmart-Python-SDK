@@ -49,6 +49,7 @@ EXPECTED_FILES = frozenset(
         "retry_schedule.json",
         "order_validation.json",
         "token_file.json",
+        "environment.json",
         "stream_backlog.json",
         "request_names.json",
         "outcome_words.json",

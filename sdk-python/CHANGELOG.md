@@ -4,6 +4,99 @@ All notable changes to the `tradesmart` Python SDK are documented here. The form
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.5.0] — 2026-12-21
+
+Default `User-Agent`: `tradesmart-python/2.5.0`. A minor release: a switch for TradeSmart's
+sandbox, a test environment TradeSmart enables for each client on request. Production behaviour
+is unchanged apart from the candle rate limit below; nothing about orders, retries, success
+words or log redaction changes.
+
+### Added
+
+- **The sandbox switch.** `ClientConfig(environment="sandbox")`, or `TRADESMART_ENVIRONMENT=sandbox`
+  read by `from_env()` (`production` or `sandbox`, spaces and case ignored; anything else is a
+  `ConfigurationError`). In the sandbox the four addresses become `SANDBOX_BASE_URL`,
+  `SANDBOX_WS_URL`, `SANDBOX_AUTHORIZE_URL` and `SANDBOX_SCRIPT_MASTER_BASE_URL` (all exported,
+  with the `Environment` type), and the production host, a non-ASCII host and a `%` or `\` in the
+  host part (an encoded host) are refused in `base_url`, `ws_url` and `authorize_url`.
+  `.environment` on the clients and the streams, always shown in `repr`, and one INFO log line
+  when a sandbox client or stream is built.
+- **Separate sandbox login.** The sandbox reads only `TRADESMART_SANDBOX_CLIENT_ID`,
+  `TRADESMART_SANDBOX_ACCESS_TOKEN`, `TRADESMART_SANDBOX_APP_KEY`, `TRADESMART_SANDBOX_SECRET_KEY`
+  and `TRADESMART_SANDBOX_TOKEN_FILE`, and keeps its login in `sandbox-token.json` (with
+  `"environment": "sandbox"`) and `sandbox-credentials.json`; production never reads them, and a
+  client refuses a saved login of the other environment.
+- **`python -m tradesmart login --sandbox`** (also `token-path --sandbox` and `logout --sandbox`),
+  with a first line that says it is the sandbox; it never saves over or removes the other
+  environment's file, and `--sandbox` with `TRADESMART_ENVIRONMENT=production` is a usage error.
+- Guide page `docs/sandbox.md` and the example `examples/sandbox_check.py` (read-only).
+- **Telling the environments apart.** When `TRADESMART_ENVIRONMENT` (not `--sandbox` or the
+  config) chose the sandbox, the login command prints
+  `(selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)`
+  after its first line (`logout` and `token-path` on stderr), and `from_env()` adds it to its
+  errors (also the error of the first call when an app key let `from_env()` build a client
+  without a token). A production `from_env()` that finds no saved login but a sandbox one in the
+  default folder says so. The sandbox login asks `Sandbox client id:`, `Sandbox app key:` and
+  `Sandbox secret key:`, and names a production variable it ignores right before asking for that
+  value
+  (`TRADESMART_CLIENT_ID is ignored in the sandbox; set TRADESMART_SANDBOX_CLIENT_ID`); its saved
+  line says when `from_env()` uses the file.
+- A production client or stream with an address on the sandbox host (for example built from a
+  sandbox client's `config`, or with the sandbox URLs typed by hand) logs one WARNING per address
+  on the `tradesmart` logger: `environment 'production' uses the sandbox host in base_url; for the
+  sandbox set environment sandbox; for production build the client from a default config, not
+  from a sandbox client's config`. Setting `environment="sandbox"` (and removing the URLs) ends it.
+- The `login` service of `compose.yaml` passes `TRADESMART_ENVIRONMENT` and the sandbox client
+  id, App Key, Secret Key and access token variables (not a token-file variable: a host path means
+  nothing in the container).
+- **`AsyncTradeSmartStream.error`**: the terminal error (a login refused on a reconnect,
+  reconnects exhausted, a heartbeat failure) for a consumer that uses `on_message` without iterating; set before
+  `on_state_change` reports `CLOSED`, `None` while running and after `close()`. The iterator
+  raises the same object.
+
+### Changed
+
+- **One stream per login is now documented, and the log says when it is the likely problem.** TradeSmart
+  keeps only the newest stream connection of a login, so two streams of one login close each other in a
+  loop. When the server closes a stream normally (code 1000), the warning now reads `WebSocket connection
+  closed by the server (code 1000); reconnecting. If this repeats, another stream is probably using this
+  login: ...` instead of `WebSocket connection lost; reconnecting`. Reconnecting itself is unchanged.
+- **The live option chain takes common names on BFO.** `stream.option_chain("BFO", "SENSEX")` now
+  opens the options the exchange files under `BSXOPT`; so do `BANKEX`, `SENSEX50` and the BSE stock
+  names. The codes work as before. When nothing matches on BFO, the error lists the closest names
+  with their codes (`SENSEX (BSXOPT)`).
+- `historical_data` (`TPSeries`) calls are now limited client-side to 500 per minute (was
+  1000); the per-second limit (100) and the quote limits are unchanged. A refusal reads
+  `client-side rate limit for tpseries (500 per minute)`.
+- The async stream detects a silent connection without creating a timeout for every frame (less
+  CPU per tick); the limit (twice `heartbeat_interval`), the log line and the reconnect are
+  unchanged.
+- Documentation: MCX orders through the API are now enabled for TradeSmart. The orders, reference
+  and troubleshooting pages no longer say they are rejected with "CTCLID not assigned". No code
+  changed: earlier versions can place MCX orders too.
+- The "no access token" error of a sandbox client names the sandbox login command and how to
+  build the client (`from_env()` with `environment='sandbox'` or `TRADESMART_ENVIRONMENT=sandbox`).
+- For production users:
+  - `repr()` of a client or stream now shows the environment:
+    `TradeSmart(client_id='X', environment='production')`.
+  - `client.config` (and a stream's) is the resolved configuration: for a `ClientConfig` that
+    leaves `environment` unset it is a copy with `environment='production'`, so it is not the
+    object you passed and does not compare equal to it.
+  - `from_env()` (clients and streams) raises `ConfigurationError` when `TRADESMART_ENVIRONMENT`
+    holds anything but `production` or `sandbox` (blank is unset), instead of ignoring it.
+  - `python -m tradesmart login` and `logout` first read the existing token file's environment:
+    they refuse to save over, or remove, a sandbox login, naming the logout command that removes
+    it. On Windows a printed command whose path is quoted for PowerShell only is followed by
+    `(PowerShell)`, in these refusals and in the forget-keys hints too.
+  - An `AuthenticationError` from the server (and a refused `generate_session`) ends with the
+    client's environment and REST host, for example
+    `(this client: production, v2api.tradesmartonline.in)`; a stream's authentication reject with
+    `(this stream: <environment>, <WebSocket host>)`.
+- If you pointed the four URLs at TradeSmart's test environment by hand (as the 2.4.0 reference
+  and testing pages suggested), remove them and set `environment="sandbox"`, then run
+  `python -m tradesmart login --sandbox`. A client with hand-set URLs stays a production client: it
+  reads your production login and reports `production`.
+
 ## [2.4.0] — 2026-12-09
 
 Default `User-Agent`: `tradesmart-python/2.4.0`. A minor release: the parsed script master is kept

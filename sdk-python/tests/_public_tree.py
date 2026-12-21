@@ -7,8 +7,9 @@ export applies them to a file list and to a staging copy without touching the li
 ``public_files`` is only a thin wrapper that walks a tree and applies ``is_public``.
 
 Public tree: every file except the internal-only paths below. Public text files must not mention
-``FORBIDDEN_PATTERNS``, except the files named by ``EXEMPT_FROM_REFERENCE_CHECK`` (an explicit
-list). No public file may cite an internal review-ruling id (``PROCESS_ID_RE``).
+``FORBIDDEN_PATTERNS`` or the internal UAT tooling (``INTERNAL_TOOL_PATTERNS``, and in Markdown
+``INTERNAL_TOOL_DOC_PATTERNS``), except the files named by ``EXEMPT_FROM_REFERENCE_CHECK`` (an
+explicit list). No public file may cite an internal review-ruling id (``PROCESS_ID_RE``).
 """
 
 from __future__ import annotations
@@ -22,7 +23,9 @@ from pathlib import Path, PurePosixPath
 REPO_DIR = Path(__file__).resolve().parents[2]
 
 # Internal-only at the repository root only (a public folder of that name deeper down is fine).
-ROOT_ONLY_SKIPPED = frozenset({"internal", ".claude", ".superpowers", ".worktrees"})
+ROOT_ONLY_SKIPPED = frozenset(
+    {"internal", ".claude", ".live-drivers", ".superpowers", ".worktrees"}
+)
 
 # Never public at any depth: VCS data, tool caches, build output (``target`` is Maven's), local
 # editor/env folders, and the observations of the live suites (``sdk-*/.live-results``; they come
@@ -68,6 +71,15 @@ GO_BUILD_OUTPUT = frozenset({"bin"})
 GO_BUILD_FILES = ("coverage.out", "*.test")
 GO_REFUSED_FOLDERS = frozenset({"internal", "dist", "build"})
 
+# The Rust SDK's build and test output directly below ``sdk-rust/`` (lower-case folder names): the
+# live-order driver's binaries (``bin/``, copied there for the live-test harness) and the coverage
+# report; gitignored in ``sdk-rust/`` (anchored there). Only these top-level folders: a ``bin/``
+# deeper down is Cargo's binary-target folder (``examples/src/bin/``) and ships. Cargo's ``target``
+# and ``.live-results`` are never public at any depth already. Never public below ``sdk-rust/`` in
+# any profile (the walked tree).
+RUST_SDK_FOLDER = "sdk-rust"
+RUST_BUILD_OUTPUT = frozenset({"bin", "coverage"})
+
 # File names (any depth, any case) that exist in the internal checkout only: agent instructions.
 INTERNAL_ONLY_FILES = frozenset({"CLAUDE.md", "CLAUDE.local.md"})
 
@@ -90,6 +102,17 @@ FORBIDDEN_PATTERNS = (
 )
 FORBIDDEN_RE = re.compile("|".join(FORBIDDEN_PATTERNS), re.IGNORECASE)
 
+# The internal UAT tooling (owner, 2026-12-11, with the public sandbox): the login script's name is
+# internal material in any public file. The internal environment's saved-file names are too, in
+# documentation (Markdown) only: the SDKs' own source and tests name ``uat-credentials.json`` (the
+# login command refuses a link to another environment's saved keys), and that stays. Public docs
+# point clients to the sandbox switch (``--sandbox``), never to these internal names.
+INTERNAL_TOOL_PATTERNS = (r"env_login",)
+INTERNAL_TOOL_DOC_PATTERNS = (r"uat-token\.json", r"uat-credentials\.json")
+INTERNAL_TOOL_DOC_SUFFIXES = (".md", ".markdown")
+INTERNAL_TOOL_RE = re.compile("|".join(INTERNAL_TOOL_PATTERNS), re.IGNORECASE)
+INTERNAL_TOOL_DOC_RE = re.compile("|".join(INTERNAL_TOOL_DOC_PATTERNS), re.IGNORECASE)
+
 # Ids of internal review rulings (a letter and a number after "ruling"): they mean nothing in the
 # public repository. Checked in every public file, the exempt ones included.
 PROCESS_ID_RE = re.compile(r"\bruling\s+[A-Z]\d+\b", re.IGNORECASE)
@@ -107,13 +130,14 @@ INTERNAL_ONLY_TESTS = (
 # the shared material (root files, ``specifications/``, ``docs/``, the shared issue templates),
 # its own ``sdk-<profile>/`` folder, and its own workflows; every other ``sdk-*`` folder and every
 # workflow it does not list stay out. A workflow that no profile lists is exported nowhere.
-PROFILES = ("python", "javascript", "java", "dotnet", "go")
+PROFILES = ("python", "javascript", "java", "dotnet", "go", "rust")
 PROFILE_WORKFLOWS = {
     "python": frozenset({"python-ci.yml", "release.yml", "install-check.yml"}),
     "javascript": frozenset({"javascript-ci.yml", "javascript-release.yml"}),
     "java": frozenset({"java-ci.yml", "java-release.yml"}),
     "dotnet": frozenset({"dotnet-ci.yml", "dotnet-release.yml"}),
     "go": frozenset({"go-ci.yml", "go-release.yml"}),
+    "rust": frozenset({"rust-ci.yml", "rust-release.yml"}),
 }
 WORKFLOW_DIR = ".github/workflows/"
 
@@ -125,6 +149,7 @@ PROFILE_REPO_URL = {
     "java": "https://github.com/trade-smart/TradeSmart-Java-SDK",
     "dotnet": "https://github.com/trade-smart/TradeSmart-DotNet-SDK",
     "go": "https://github.com/trade-smart/TradeSmart-Go-SDK",
+    "rust": "https://github.com/trade-smart/TradeSmart-Rust-SDK",
 }
 
 # Names (lower-case, any depth) and file-name patterns that a profile adds to the never-public
@@ -132,13 +157,16 @@ PROFILE_REPO_URL = {
 # Maven's build output and repository folders and every jar except the Maven Wrapper's own
 # (``PROFILE_ALLOWED_JAR_FOLDER``; the export also pins that jar's bytes). The .NET profile adds
 # ``bin``, ``obj``, ``artifacts``, ``TestResults``, ``*.nupkg`` and ``*.snupkg``. The Go profile
-# adds ``bin``, ``coverage.out`` and ``*.test``.
+# adds ``bin``, ``coverage.out`` and ``*.test``. The Rust profile adds no name at any depth: its
+# build output is ``target`` (never public anywhere) and the two top-level folders of
+# ``RUST_BUILD_OUTPUT``, which ``is_public`` leaves out below ``sdk-rust/`` in every profile.
 PROFILE_NEVER_PUBLIC_NAMES = {
     "python": frozenset(),
     "javascript": frozenset({"node_modules", "coverage"}),
     "java": frozenset({"target", ".m2"}),
     "dotnet": DOTNET_BUILD_OUTPUT,
     "go": GO_BUILD_OUTPUT,
+    "rust": frozenset(),
 }
 PROFILE_NEVER_PUBLIC_FILES = {
     "python": (),
@@ -146,6 +174,7 @@ PROFILE_NEVER_PUBLIC_FILES = {
     "java": ("*.jar",),
     "dotnet": DOTNET_PACKAGES,
     "go": GO_BUILD_FILES,
+    "rust": (),
 }
 # The one folder (lower-case) whose jars a profile still exports: the Maven Wrapper's.
 PROFILE_ALLOWED_JAR_FOLDER = {
@@ -154,22 +183,25 @@ PROFILE_ALLOWED_JAR_FOLDER = {
     "java": "sdk-java/.mvn/wrapper",
     "dotnet": None,
     "go": None,
+    "rust": None,
 }
 
 # The files of ``sdk-<profile>/repo-root/`` are placed at the root of that profile's export,
-# replacing the root file of the same name. The JavaScript, Java, .NET and Go profiles have such a
-# folder; the Python profile keeps the internal root files (the root README is the Python public
-# README).
+# replacing the root file of the same name. The JavaScript, Java, .NET, Go and Rust profiles have
+# such a folder; the Python profile keeps the internal root files (the root README is the Python
+# public README). A placed file never replaces a file of the profile's own SDK folder (an export
+# error, a collision).
 PROFILE_ROOT_FOLDER = {
     "python": None,
     "javascript": "sdk-javascript/repo-root/",
     "java": "sdk-java/repo-root/",
     "dotnet": "sdk-dotnet/repo-root/",
     "go": "sdk-go/repo-root/",
+    "rust": "sdk-rust/repo-root/",
 }
 # Profiles whose root folder also ships as itself (its SDK's tests read it there: the Java docs
-# tests, the .NET signup-link tests). The JavaScript folder ships only at the placed paths (its
-# tests fall back to the root).
+# tests, the .NET signup-link tests). The JavaScript and Rust folders ship only at the placed paths
+# (the JavaScript tests fall back to the root; no Rust test reads the folder).
 # A kept folder's pages link relative to the root, so the link check reads them where they land.
 PROFILE_ROOT_FOLDER_KEPT = frozenset({"java", "dotnet"})
 
@@ -207,6 +239,7 @@ OPEN_ITEM_FILES = frozenset(
     | {".java", ".xml", ".properties"}
     | {".cs", ".csproj", ".props", ".targets", ".slnx"}
     | {".go", ".mod"}
+    | {".rs"}
 )
 _OPEN_ITEM_ROW = re.compile(r"^\|\s*(F\d{1,3})\s*\|", re.M)
 # .NET fixed-point number formats in C# source (``ToString("F3")``, ``$"{x:F5}"``): not open-item
@@ -270,6 +303,8 @@ def is_public(rel: str) -> bool:
         or any(fnmatch.fnmatchcase(parts[-1], pattern) for pattern in GO_BUILD_FILES)
     ):
         return False
+    if parts[0] == RUST_SDK_FOLDER and len(parts) > 1 and parts[1] in RUST_BUILD_OUTPUT:
+        return False
     return not any(fnmatch.fnmatchcase(parts[-1], pattern) for pattern in LOCAL_FILE_PATTERNS)
 
 
@@ -319,9 +354,19 @@ def internal_references(text: str) -> list[str]:
     return sorted({m.group(0) for m in FORBIDDEN_RE.finditer(text)})
 
 
+def internal_tool_names(rel: str, text: str) -> list[str]:
+    """Names of the internal UAT tooling in ``text`` of the public file ``rel`` (as written)."""
+    found = {m.group(0) for m in INTERNAL_TOOL_RE.finditer(text)}
+    if rel.casefold().endswith(INTERNAL_TOOL_DOC_SUFFIXES):
+        found |= {m.group(0) for m in INTERNAL_TOOL_DOC_RE.finditer(text)}
+    return sorted(found)
+
+
 def scan(rel: str, text: str) -> list[str]:
     """Forbidden strings in the public file ``rel`` with content ``text`` (exempt files: none)."""
-    return [] if is_exempt(rel) else internal_references(text)
+    if is_exempt(rel):
+        return []
+    return sorted({*internal_references(text), *internal_tool_names(rel, text)})
 
 
 def public_files(root: Path = REPO_DIR) -> Iterator[Path]:

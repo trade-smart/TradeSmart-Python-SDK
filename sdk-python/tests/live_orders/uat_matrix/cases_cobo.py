@@ -20,12 +20,15 @@ Cases (ids ``cobo-<role>-<product>-<prctyp>-day-buy[-fill|-exit]``), on NSE-B, N
   the exit the book is followed for up to the confirm window: every open row on the symbol and
   product that carries the entry's tag (new ones too) is followed, never cancelled by the case
   (the exit alone is the intended flow, owner 28 Nov 2026; the teardown cancels any order of
-  ours still open, once, as always); one still open at the end of the window is named in the
+  ours still open, once, as always, and a leg still open after that cancel is listed, never
+  stuck: owner, 21 Dec 2026); one still open at the end of the window is named in the
   reason, noted ``exit_leg_open`` (its final status is read again at the teardown and listed in
   the end-of-run notice) and the run goes on, no CHECK THE ACCOUNT (production mock session,
   28 Nov 2026: a stop-loss leg stayed ``TRIGGER_PENDING`` after an acknowledged exit). Any
   open row there that is not an order of this run is CHECK THE ACCOUNT (the open-order
-  invariant stops the run before the next batch; it is never touched). The exit is cleanup:
+  invariant stops the run before the next batch; it is never touched), except an ignored
+  stuck order (``TRADESMART_LIVE_ORDER_UAT_IGNORE_OPEN``): never followed or touched.
+  The exit is cleanup:
   the case keeps the engine's verdict unless that is the expected one (``record``; ``market
   order filled`` for an accepted MKT), which the exit's outcome then replaces (CHECK THE
   ACCOUNT overrides any);
@@ -417,7 +420,8 @@ class _Legs:
     """The rows of one filled cover / bracket entry to follow: on its symbol and product, not
     final when first seen, other than the entry; those carrying the entry's tag (its legs, made
     ours by the ledger) and those that are not orders of this run (foreign). Our other orders
-    (other tags) are never part of it."""
+    (other tags) and the ignored stuck orders (``TRADESMART_LIVE_ORDER_UAT_IGNORE_OPEN``) are
+    never part of it."""
 
     def __init__(self, run: MatrixRun, contract: Contract, product: Product, entry: str) -> None:
         self.run, self.contract, self.product, self.entry = run, contract, product, entry
@@ -436,6 +440,8 @@ class _Legs:
                 continue
             if order_id in ("", self.entry) or is_final(status_of(row)):
                 continue
+            if order_id in self.run.session.ignored_open:
+                continue  # an ignored stuck order (UAT, 21 Dec 2026): no leg, never touched
             if row.tradingsymbol != self.contract.tradingsymbol or row.product != self.product:
                 continue
             if self.own(row):

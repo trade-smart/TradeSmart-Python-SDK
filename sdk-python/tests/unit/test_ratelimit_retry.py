@@ -243,6 +243,34 @@ def test_registry_uses_the_injected_clock_and_two_windows():
     assert caught.value.retry_after == pytest.approx(20.0)
 
 
+def _take_spread(reg: RateLimiterRegistry, t: list[float], group: str, count: int) -> None:
+    """``count`` calls at 50 a second (never the per-second window), from t = 0."""
+    for i in range(count):
+        t[0] = i * 0.02
+        reg.acquire(group)
+
+
+def test_tpseries_allows_500_per_minute_then_refuses():
+    t = [0.0]
+    reg = RateLimiterRegistry("raise", clock=lambda: t[0])
+    _take_spread(reg, t, "tpseries", 500)
+    t[0] = 30.0  # well inside the first call's minute, far from the per-second window
+    with pytest.raises(RateLimitError) as caught:
+        reg.acquire("tpseries")
+    assert str(caught.value) == "client-side rate limit for tpseries (500 per minute)"
+    assert caught.value.retry_after == pytest.approx(30.0)
+
+
+def test_quotes_still_allow_1000_per_minute():
+    t = [0.0]
+    reg = RateLimiterRegistry("raise", clock=lambda: t[0])
+    _take_spread(reg, t, "quotes", 1000)
+    t[0] = 30.0
+    with pytest.raises(RateLimitError) as caught:
+        reg.acquire("quotes")
+    assert str(caught.value) == "client-side rate limit for quotes (1000 per minute)"
+
+
 def test_orders_fallback_limit_is_600_per_minute():
     from tradesmart._transport.ratelimit import RATE_LIMITS
 

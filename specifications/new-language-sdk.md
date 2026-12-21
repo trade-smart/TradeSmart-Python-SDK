@@ -15,6 +15,7 @@ The Python SDK (`sdk-python/`) is the reference implementation. For a new langua
 - Implement the OCO feature too (`specifications/sdk-behaviour.md` 2.9): `place_oco`, `modify_oco`, `cancel_oco`, the
   OCO leg, trigger and side models, the `is_oco` / `stop_loss` / `target` readers on the GTT row, and the
   `oco_requests.json` and `oco_rows.json` vectors (and the OCO fixtures in `test-fixtures/`). The three OCO writes are never retried (success words and `Invalid Oi`: 4.2.1).
+- Implement the environment switch (`specifications/sdk-behaviour.md` 6.8: `environment`, `TRADESMART_ENVIRONMENT`, the `TRADESMART_SANDBOX_*` variables, the sandbox token file and `--sandbox`); it is required at the "required" level, with the `environment.json` vectors.
 - Pass every conformance vector and every fixture in `specifications/`; add a test per file that
   loads it. Some vectors drive the real client through an in-memory HTTP transport
   (`read_payloads`, `outcome_words`, `transport_failures`, `script_master_freshness`); their README
@@ -36,7 +37,8 @@ The Python SDK (`sdk-python/`) is the reference implementation. For a new langua
   (`<Lang>SDK` such as `TypeScriptSDK`; `<place>` is `readme` for a repository-root README,
   `registry` for the package README, then `getting_started`, `registry_sidebar` and `cli`; Python
   keeps its older names `pypi` and `pypi_sidebar`). The login command shows it once, only when it
-  is about to ask for the Client ID on a first login (no saved token or keys yet). One constant
+  is about to ask for the Client ID on a first login (no saved token or keys yet); a sandbox login
+  shows `No sandbox access yet? ...` in its place (contract 6.6). One constant
   builds it; a test pins every place. Never in errors, logs or docstrings.
 - Keep a public `sdk-<lang>/.gitignore` of its own (paths anchored to that folder), so package
   builds never pick up the monorepo root's ignore file.
@@ -76,9 +78,10 @@ Every SDK folder has the same shape, in the language's own conventions where the
 - Its own `.gitignore` and `.dockerignore`, a `Dockerfile` and a compose file (Docker only: no
   toolchain on the host).
 - `src/` (the library), `scripts/` (generators and tooling), `docs/` (the user guide: getting started,
-  configuration, orders, streaming, instruments, errors, logging, testing, reference, architecture),
-  `examples/` (runnable; every one type-checked or import-checked by a test; any that places an order
-  is marked for a test account and uses a limit price far from the market).
+  configuration, orders, streaming, instruments, errors, logging, testing, sandbox, reference,
+  architecture), `examples/` (runnable; every one type-checked or import-checked by a test; any that
+  places an order is marked for a test account and uses a limit price far from the market; one
+  read-only sandbox example, contract 6.8).
 - `tests/` with `unit/`, `conformance/` (one test file per vector file), `integration/` (mocked HTTP
   and a local WebSocket server), `live/` (opt-in, read-only) and `live_orders/`.
 - `repo-root/` with the `README.md` and `CONTRIBUTING.md` that the language's public repository shows
@@ -143,6 +146,27 @@ the exact commit before tagging it, protect release tags from deletion and moves
 with a new version (marking the broken one as withdrawn where the package system allows it, such as Go's
 `retract`), never by moving or deleting its tag.
 
+**A registry version is immutable.** Registries such as crates.io (and npm, nuget.org, PyPI, Maven
+Central) never let a published version be overwritten; the most they allow is to withdraw it from new
+resolutions (a yank, a deprecation, an unlist). Build the release so a re-run is safe: pack once, attest
+those bytes, and before each upload compare what the registry already serves for that version with the
+attested checksum (equal: skip; different: stop). Publish dependent packages in order, and check after
+the upload that the registry serves the attested bytes.
+
+**Dependency features unify across the user's program.** In package systems that merge one dependency's
+optional features across everything a program builds (Cargo does; so do some others), the SDK cannot
+rely on a feature being off: another crate in the user's program may turn it on. Test the SDK with each
+feature alone and with none (Rust: `cargo hack --each-feature`, `--no-default-features`), and never let
+a feature change behaviour in a way the rest of the program cannot see.
+
+**Tests that cannot skip silently need a must-run switch.** Where a test harness has no runtime skip
+(Rust's `cargo test`), tests that need something the machine may lack (a platform, a tool, a file
+system feature) end early and report as passed. Give such tests one must-run switch
+(`TRADESMART_TESTS_MUST_RUN=1`) that turns every early end into a failure. Set it where every test can
+run (the Docker gates, as root, and the release gates) and on the platform-only tests, run by exact name
+first with the log checked for each one; not on a whole run as a normal user, where tests that need root
+end early by design.
+
 ## Shared environment variables and the saved login
 
 - The live suites of every SDK use the same `TRADESMART_*` variable names (credentials:
@@ -152,8 +176,14 @@ with a new version (marking the broken one as withdrawn where the package system
 - The saved login (the token file of `specifications/sdk-behaviour.md` §6.5) is shared: the same
   location rules, JSON format, permissions and atomic write, so a login made with any SDK's command
   serves every SDK. Implement the token file reader against the same vectors.
+- The sandbox (§6.8) has its own names, shared the same way: `TRADESMART_ENVIRONMENT` (read only by
+  the `from_env`-style constructors and the login command), `TRADESMART_SANDBOX_CLIENT_ID`,
+  `_APP_KEY`, `_SECRET_KEY`, `_ACCESS_TOKEN` and `_TOKEN_FILE`, and the files `sandbox-token.json`
+  and `sandbox-credentials.json` beside the production ones. The login service of the compose file
+  passes them; the internal UAT tooling (`TRADESMART_ENV=uat`) is separate and unchanged.
 - A default test run allows no network except loopback and uses an empty temporary folder for the
-  saved login, so a developer's own login can never leak into a test.
+  saved login (the sandbox token file too) and clears `TRADESMART_ENVIRONMENT` and every
+  `TRADESMART_SANDBOX_*` variable, so a developer's own login or switch can never leak into a test.
 
 ## Live order testing: write a driver, do not port the matrix
 

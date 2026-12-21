@@ -69,7 +69,20 @@ def _no_saved_login(
         return None
     path = tmp_path_factory.mktemp("saved-login") / "token.json"
     monkeypatch.setenv("TRADESMART_TOKEN_FILE", str(path))
+    # The sandbox's saved login and variables (spec 6.8) are never the developer's either.
+    monkeypatch.setenv("TRADESMART_SANDBOX_TOKEN_FILE", str(path.parent / "sandbox-token.json"))
+    for name in SANDBOX_SHELL_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
     return path
+
+
+SANDBOX_SHELL_VARIABLES = (
+    "TRADESMART_ENVIRONMENT",
+    "TRADESMART_SANDBOX_CLIENT_ID",
+    "TRADESMART_SANDBOX_ACCESS_TOKEN",
+    "TRADESMART_SANDBOX_APP_KEY",
+    "TRADESMART_SANDBOX_SECRET_KEY",
+)
 
 
 # Keys a developer's shell may hold for a test environment; compose passes them into every

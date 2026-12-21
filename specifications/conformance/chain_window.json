@@ -1,5 +1,5 @@
 {
-  "description": "Live option chain window selection and the auto-recentre distance rule (sdk-behaviour.md 9.9). strikes and prices are decimal strings, compared as decimal numbers; strikes may be unsorted and repeated (a CE and a PE per strike): the listed strikes are their distinct values, ascending. cases: the pivot is the listed strike nearest to centre (equally near: the lower one); expect is the count listed strikes at or below the pivot (pivot included) and the count listed strikes above it, fewer at the edges, ascending. recenter_cases: centre is the current pivot (a listed strike); the target is the listed strike nearest to underlying (equally near: the lower one); expect_recenter is true when the target is at least 2 listed strikes from centre, and expect_centre is then the target, else null. Listed strikes are counted in listed steps, not price steps. The one-automatic-recentre-per-5-seconds rule is time-based and not in this file.",
+  "description": "Live option chain window selection and the auto-recentre distance rule (sdk-behaviour.md 9.9). strikes and prices are decimal strings, compared as decimal numbers; strikes may be unsorted and repeated (a CE and a PE per strike): the listed strikes are their distinct values, ascending. cases: the pivot is the listed strike nearest to centre (equally near: the lower one); expect is the count listed strikes at or below the pivot (pivot included) and the count listed strikes above it, fewer at the edges, ascending. recenter_cases: centre is the current pivot (a listed strike); the target is the listed strike nearest to underlying (equally near: the lower one); expect_recenter is true when the target is at least 2 listed strikes from centre, and expect_centre is then the target, else null. Listed strikes are counted in listed steps, not price steps. The one-automatic-recentre-per-5-seconds rule is time-based and not in this file. name_cases: the common name of a BFO option row (TradingSymbol without its expiry, strike and type), or null. symbol_cases: the contracts series_contracts finds for symbol in rows at now (expect_tokens, by strike then CE before PE), or its exact error text (expect_error).",
   "cases": [
     {
       "name": "centre_on_strike",
@@ -255,6 +255,307 @@
       "underlying": "112",
       "expect_recenter": false,
       "expect_centre": null
+    }
+  ],
+  "name_cases": [
+    {
+      "name": "monthly",
+      "row": { "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "84000" },
+      "expect": "SENSEX"
+    },
+    {
+      "name": "monthly_name_ends_in_digits",
+      "row": { "TradingSymbol": "SENSEX5026DEC25650PE", "Expiry": "31-DEC-2026", "OptionType": "PE", "Strike": "25650" },
+      "expect": "SENSEX50"
+    },
+    {
+      "name": "monthly_not_on_the_last_day",
+      "row": { "TradingSymbol": "SENSEX30JUN70000CE", "Expiry": "27-JUN-2030", "OptionType": "CE", "Strike": "70000" },
+      "expect": "SENSEX"
+    },
+    {
+      "name": "weekly_december",
+      "row": { "TradingSymbol": "SENSEX26D2483700CE", "Expiry": "24-DEC-2026", "OptionType": "CE", "Strike": "83700" },
+      "expect": "SENSEX"
+    },
+    {
+      "name": "weekly_november",
+      "row": { "TradingSymbol": "SENSEX26N1985200CE", "Expiry": "19-NOV-2026", "OptionType": "CE", "Strike": "85200" },
+      "expect": "SENSEX"
+    },
+    {
+      "name": "weekly_january",
+      "row": { "TradingSymbol": "SENSEX2711476300CE", "Expiry": "14-JAN-2027", "OptionType": "CE", "Strike": "76300" },
+      "expect": "SENSEX"
+    },
+    {
+      "name": "weekly_october",
+      "row": { "TradingSymbol": "SENSEX27O0784000CE", "Expiry": "07-OCT-2027", "OptionType": "CE", "Strike": "84000" },
+      "expect": "SENSEX"
+    },
+    {
+      "name": "name_starts_with_digits",
+      "row": { "TradingSymbol": "360ONE26DEC1000CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "1000" },
+      "expect": "360ONE"
+    },
+    {
+      "name": "name_with_punctuation",
+      "row": { "TradingSymbol": "M&M26DEC3000CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "3000" },
+      "expect": "M&M"
+    },
+    {
+      "name": "name_with_a_hyphen",
+      "row": { "TradingSymbol": "BAJAJ-AUTO26DEC9000PE", "Expiry": "31-DEC-2026", "OptionType": "PE", "Strike": "9000" },
+      "expect": "BAJAJ-AUTO"
+    },
+    {
+      "name": "fractional_strike",
+      "row": { "TradingSymbol": "ITC26DEC302.5CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "302.5" },
+      "expect": "ITC"
+    },
+    {
+      "name": "strike_filed_with_zeros",
+      "row": { "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "84000.00" },
+      "expect": "SENSEX"
+    },
+    {
+      "name": "fractional_strike_filed_with_a_zero",
+      "row": { "TradingSymbol": "ITC26DEC302.5CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "302.50" },
+      "expect": "ITC"
+    },
+    {
+      "name": "zeros_in_both",
+      "row": { "TradingSymbol": "ITC26DEC302.50CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "302.50" },
+      "expect": "ITC"
+    },
+    {
+      "name": "lower_case_and_spaces",
+      "row": { "TradingSymbol": " sensex26dec84000ce ", "Expiry": "31-dec-2026", "OptionType": " ce ", "Strike": " 84000 " },
+      "expect": "SENSEX"
+    },
+    {
+      "name": "other_expiry",
+      "row": { "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "28-JAN-2027", "OptionType": "CE", "Strike": "84000" },
+      "expect": null
+    },
+    {
+      "name": "other_strike",
+      "row": { "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "83000" },
+      "expect": null
+    },
+    {
+      "name": "other_type",
+      "row": { "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "OptionType": "PE", "Strike": "84000" },
+      "expect": null
+    },
+    {
+      "name": "nothing_in_front",
+      "row": { "TradingSymbol": "26DEC84000CE", "Expiry": "31-DEC-2026", "OptionType": "CE", "Strike": "84000" },
+      "expect": null
+    },
+    {
+      "name": "bad_expiry",
+      "row": { "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "soon", "OptionType": "CE", "Strike": "84000" },
+      "expect": null
+    }
+  ],
+  "symbol_cases": [
+    {
+      "name": "code",
+      "exchange": "BFO",
+      "symbol": "BSXOPT",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1002", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000PE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "PE", "Strike": "84000" },
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": ["1001", "1002"],
+      "expect_error": null
+    },
+    {
+      "name": "common_name",
+      "exchange": "BFO",
+      "symbol": "SENSEX",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1002", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000PE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "PE", "Strike": "84000" },
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": ["1001", "1002"],
+      "expect_error": null
+    },
+    {
+      "name": "common_name_any_case",
+      "exchange": "BFO",
+      "symbol": " sensex ",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1002", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000PE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "PE", "Strike": "84000" },
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": ["1001", "1002"],
+      "expect_error": null
+    },
+    {
+      "name": "sensex_is_not_sensex50",
+      "exchange": "BFO",
+      "symbol": "SENSEX",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "2001", "Symbol": "SX50OPT", "TradingSymbol": "SENSEX5026DEC25650CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "25650" },
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": ["1001"],
+      "expect_error": null
+    },
+    {
+      "name": "sensex50_is_not_sensex",
+      "exchange": "BFO",
+      "symbol": "SENSEX50",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" },
+        { "Exchange": "BFO", "Token": "2001", "Symbol": "SX50OPT", "TradingSymbol": "SENSEX5026DEC25650CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "25650" }
+      ],
+      "expect_tokens": ["2001"],
+      "expect_error": null
+    },
+    {
+      "name": "weekly_row_first",
+      "exchange": "BFO",
+      "symbol": "SENSEX",
+      "expiry": "2026-12-31",
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1003", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26D2483700CE", "Expiry": "24-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "83700" },
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": ["1001"],
+      "expect_error": null
+    },
+    {
+      "name": "first_row_without_a_name",
+      "exchange": "BFO",
+      "symbol": "SENSEX",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1004", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX-ODD", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "90000" },
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": ["1001", "1004"],
+      "expect_error": null
+    },
+    {
+      "name": "code_wins_over_a_name",
+      "exchange": "BFO",
+      "symbol": "SENSEX",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" },
+        { "Exchange": "BFO", "Token": "3001", "Symbol": "SENSEX", "TradingSymbol": "OTHER26DEC100CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "100" }
+      ],
+      "expect_tokens": ["3001"],
+      "expect_error": null
+    },
+    {
+      "name": "name_of_two_symbols",
+      "exchange": "BFO",
+      "symbol": "xyz",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "4001", "Symbol": "BBBOPT", "TradingSymbol": "XYZ26DEC100CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "100" },
+        { "Exchange": "BFO", "Token": "4002", "Symbol": "AAAOPT", "TradingSymbol": "XYZ26DEC200CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "200" }
+      ],
+      "expect_tokens": null,
+      "expect_error": "symbol \"XYZ\" on BFO is the name of more than one underlying: AAAOPT, BBBOPT; pass one of these instead"
+    },
+    {
+      "name": "typo_lists_the_closest_first",
+      "exchange": "BFO",
+      "symbol": "SENSX",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "5001", "Symbol": "SIEMOPT", "TradingSymbol": "SIEMENS26DEC3000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "3000" },
+        { "Exchange": "BFO", "Token": "5002", "Symbol": "SBINOPT", "TradingSymbol": "SBIN26DEC900CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "900" },
+        { "Exchange": "BFO", "Token": "5003", "Symbol": "SCPLOPT", "TradingSymbol": "SBICARD26DEC800CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "800" },
+        { "Exchange": "BFO", "Token": "5004", "Symbol": "SAILOPT", "TradingSymbol": "SAIL26DEC130CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "130" },
+        { "Exchange": "BFO", "Token": "5005", "Symbol": "SAGLOPT", "TradingSymbol": "SAGILITY26DEC50CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "50" },
+        { "Exchange": "BFO", "Token": "2001", "Symbol": "SX50OPT", "TradingSymbol": "SENSEX5026DEC25650CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "25650" },
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" },
+        { "Exchange": "BFO", "Token": "5006", "Symbol": "BKXOPT", "TradingSymbol": "BANKEX26DEC66000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "66000" }
+      ],
+      "expect_tokens": null,
+      "expect_error": "no option contracts for symbol \"SENSX\" on BFO expiring the nearest unexpired expiry; option symbols of BFO starting with \"S\": SENSEX (BSXOPT), SENSEX50 (SX50OPT), SAGILITY (SAGLOPT), SAIL (SAILOPT), SBICARD (SCPLOPT)"
+    },
+    {
+      "name": "code_without_a_name_is_listed_bare",
+      "exchange": "BFO",
+      "symbol": "SXX",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" },
+        { "Exchange": "BFO", "Token": "6001", "Symbol": "SAAOPT", "TradingSymbol": "SAA-ODD", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "100" }
+      ],
+      "expect_tokens": null,
+      "expect_error": "no option contracts for symbol \"SXX\" on BFO expiring the nearest unexpired expiry; option symbols of BFO starting with \"S\": SAAOPT, SENSEX (BSXOPT)"
+    },
+    {
+      "name": "nothing_similar",
+      "exchange": "BFO",
+      "symbol": "QQQ",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": null,
+      "expect_error": "no option contracts for symbol \"QQQ\" on BFO expiring the nearest unexpired expiry; no option symbol of BFO starts with \"Q\""
+    },
+    {
+      "name": "name_found_but_expiry_not_listed",
+      "exchange": "BFO",
+      "symbol": "SENSEX",
+      "expiry": "2026-12-30",
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": null,
+      "expect_error": "no option contracts for symbol \"SENSEX\" on BFO expiring 2026-12-30; option symbols of BFO starting with \"S\": SENSEX (BSXOPT)"
+    },
+    {
+      "name": "code_found_but_expiry_not_listed",
+      "exchange": "BFO",
+      "symbol": "BSXOPT",
+      "expiry": "2026-12-30",
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "BFO", "Token": "1001", "Symbol": "BSXOPT", "TradingSymbol": "SENSEX26DEC84000CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "Strike": "84000" }
+      ],
+      "expect_tokens": null,
+      "expect_error": "no option contracts for symbol \"BSXOPT\" on BFO expiring 2026-12-30; option symbols of BFO starting with \"B\": SENSEX (BSXOPT)"
+    },
+    {
+      "name": "nfo_takes_no_common_name",
+      "exchange": "NFO",
+      "symbol": "ABC",
+      "expiry": null,
+      "now": "2026-12-21T10:00:00+05:30",
+      "rows": [
+        { "Exchange": "NFO", "Token": "7001", "Symbol": "ABCOPT", "TradingSymbol": "ABC26DEC100CE", "Expiry": "31-DEC-2026", "Instrument": "OPTIDX", "OptionType": "CE", "StrikePrice": "100" }
+      ],
+      "expect_tokens": null,
+      "expect_error": "no option contracts for symbol \"ABC\" on NFO expiring the nearest unexpired expiry; option symbols of NFO starting with \"A\": ABCOPT"
     }
   ]
 }

@@ -7,10 +7,11 @@ Rules: ``sdk-behaviour.md`` 9.9 (Contracts, Window, Recentre); vectors:
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from os.path import commonprefix
 
 from tradesmart._option_contracts import (
     _STRIKE_COLUMNS,
@@ -20,6 +21,8 @@ from tradesmart._option_contracts import (
 )
 
 _SIMILAR_LIMIT = 5
+_MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+_WEEKLY_MONTHS = "123456789OND"  # the month in a weekly contract's trading symbol, Jan to Dec
 
 
 @dataclass(frozen=True)
@@ -63,24 +66,96 @@ def _contract(exchange: str, row: Mapping[str, str]) -> tuple[date, ChainContrac
     return expiry, ChainContract(exchange, strike, option_type, tradingsymbol, token)
 
 
+def common_name(row: Mapping[str, str]) -> str | None:
+    """The underlying's common name (``SENSEX``) read from a BFO option row, or ``None``.
+
+    BFO files options under a code (``Symbol`` ``BSXOPT``); the name is the ``TradingSymbol``
+    without its ending, built from the row's own expiry, strike (as filed, or without the
+    zeros that end its decimals: ``84000.00``) and type:
+    ``26DEC84000CE`` (monthly) or ``26D2483700CE`` (weekly: month ``1``-``9``, ``O``, ``N``,
+    ``D`` and a two-digit day).
+    """
+    tradingsymbol = row.get("TradingSymbol", "").strip().upper()
+    option_type = row.get("OptionType", "").strip().upper()
+    strike = next((row[c] for c in _STRIKE_COLUMNS if c in row), "").strip().upper()
+    if not option_type or not strike:
+        return None
+    try:
+        expiry = _parse_expiry(row["Expiry"])
+    except (KeyError, ValueError):
+        return None
+    strikes = [strike]
+    if "." in strike:
+        strikes.append(strike.rstrip("0").rstrip("."))
+    year, month = f"{expiry.year % 100:02d}", expiry.month - 1
+    for day in (_MONTHS[month], f"{_WEEKLY_MONTHS[month]}{expiry.day:02d}"):
+        for text in strikes:
+            ending = f"{year}{day}{text}{option_type}"
+            if tradingsymbol.endswith(ending):
+                return tradingsymbol.removesuffix(ending) or None
+    return None
+
+
+def _series_name(rows: Iterable[Mapping[str, str]]) -> str | None:
+    """The common name of a ``Symbol``: that of its first row that has one."""
+    return next((name for row in rows if (name := common_name(row)) is not None), None)
+
+
+def resolve_symbol(index: ContractIndex, exchange: str, symbol: str) -> str:
+    """The option ``Symbol`` filed on ``exchange`` for ``symbol`` (both trimmed, upper case).
+
+    ``symbol`` itself when option rows are filed under it, when ``exchange`` is not BFO or when
+    nothing matches; on BFO else the one ``Symbol`` whose common name it is. A name shared by
+    several raises ``ValueError`` listing them.
+    """
+    if exchange != "BFO" or (symbol, exchange) in index.option_series:
+        return symbol
+    codes = sorted(
+        code
+        for (code, series_exchange), rows in index.option_series.items()
+        if series_exchange == exchange and _series_name(rows) == symbol
+    )
+    if len(codes) > 1:
+        raise ValueError(
+            f"symbol {json.dumps(symbol)} on {exchange} is the name of more than one underlying: "
+            f"{', '.join(codes)}; pass one of these instead"
+        )
+    return codes[0] if codes else symbol
+
+
+def _similar_on_bfo(index: ContractIndex, symbol: str) -> list[str]:
+    """BFO's option ``Symbol``s as ``NAME (CODE)`` (``CODE`` without a name) whose name or code
+    shares a beginning with ``symbol``: the longest shared beginning first, then by text."""
+    ranked: list[tuple[int, str]] = []
+    for (code, exchange), rows in index.option_series.items():
+        if exchange != "BFO":
+            continue
+        name = _series_name(rows)
+        shared = max(len(commonprefix((symbol, text))) for text in (code, name or ""))
+        if shared:
+            ranked.append((-shared, code if name is None else f"{name} ({code})"))
+    return [label for _, label in sorted(ranked)]
+
+
 def _no_match_message(index: ContractIndex, exchange: str, symbol: str, expiry: str) -> str:
-    """The no-match error: up to five (sorted) option ``Symbol``s of ``exchange`` starting with
-    ``symbol``'s first letter, and on BFO a pointer to ``BSXOPT`` (F28: BFO files the SENSEX
-    options under a ``Symbol`` that does not share their first letter). Same text as the
-    JavaScript SDK."""
+    """The no-match error, with up to five similar option ``Symbol``s of ``exchange``: those
+    starting with ``symbol``'s first letter, sorted; on BFO see ``_similar_on_bfo``. Same text in
+    every SDK."""
     first = symbol[:1]
-    similar = sorted(
-        name
-        for name, series_exchange in index.option_series
-        if series_exchange == exchange and first and name.startswith(first)
-    )[:_SIMILAR_LIMIT]
+    if exchange == "BFO":
+        similar = _similar_on_bfo(index, symbol)
+    else:
+        similar = sorted(
+            name
+            for name, series_exchange in index.option_series
+            if series_exchange == exchange and first and name.startswith(first)
+        )
     quoted = json.dumps(first)
     if similar:
-        hint = f"; option symbols of {exchange} starting with {quoted}: {', '.join(similar)}"
+        listed = ", ".join(similar[:_SIMILAR_LIMIT])
+        hint = f"; option symbols of {exchange} starting with {quoted}: {listed}"
     else:
         hint = f"; no option symbol of {exchange} starts with {quoted}"
-    if exchange == "BFO" and symbol != "BSXOPT":
-        hint += "; on BFO the SENSEX options are filed under Symbol BSXOPT"
     return (
         f"no option contracts for symbol {json.dumps(symbol)} on {exchange} expiring {expiry}{hint}"
     )
@@ -96,18 +171,19 @@ def series_contracts(
     """The option contracts of one series, sorted by strike then CE before PE.
 
     Rows are the option rows whose ``Symbol`` equals ``symbol`` (trimmed, any case) on
-    ``exchange``; unusable rows (bad ``OptionType``, ``Expiry`` or strike, or a blank ``Token``)
+    ``exchange``, or on BFO whose common name does (``resolve_symbol``); unusable rows (bad
+    ``OptionType``, ``Expiry`` or strike, or a blank ``Token``)
     are skipped, never raised. ``expiry=None`` takes the nearest listed expiry whose expiry
     instant (``expiry_instant``, the exchange close) is after ``now``. No matching contract
-    raises ``ValueError`` naming the symbol, exchange and expiry and listing (sorted) up to five
-    option ``Symbol``s of that exchange that start with the same first letter, plus a pointer to
-    ``BSXOPT`` on BFO (``_no_match_message``). ``now`` must be timezone-aware.
+    raises ``ValueError`` naming the symbol, exchange and expiry and listing up to five similar
+    option ``Symbol``s of that exchange (``_no_match_message``). ``now`` must be timezone-aware.
     """
     exchange_key = exchange.strip().upper()
     symbol_key = symbol.strip().upper()
+    filed_under = resolve_symbol(index, exchange_key, symbol_key)
     parsed = [
         found
-        for row in index.option_series.get((symbol_key, exchange_key), ())
+        for row in index.option_series.get((filed_under, exchange_key), ())
         if (found := _contract(exchange_key, row)) is not None
     ]
     chosen: date | None = expiry

@@ -1,7 +1,10 @@
 """The per-user token file written by ``python -m tradesmart login``.
 
 Location: ``TRADESMART_TOKEN_FILE`` when set; otherwise ``%APPDATA%\\tradesmart\\token.json`` on
-Windows and ``$XDG_CONFIG_HOME/tradesmart/token.json`` (default ``~/.config/...``) elsewhere.
+Windows and ``$XDG_CONFIG_HOME/tradesmart/token.json`` (default ``~/.config/...``) elsewhere. The
+sandbox (spec 6.8) keeps its login apart: ``TRADESMART_SANDBOX_TOKEN_FILE``, else
+``sandbox-token.json`` in the same folder, holding ``"environment": "sandbox"``; a file of the
+other environment is refused on read.
 
 Content (JSON): ``client_id``, ``access_token``, ``issued_at`` and ``expires_at`` (ISO 8601 with
 offset). The file is replaced atomically and created with mode ``0o600`` (owner read/write only).
@@ -27,17 +30,33 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from tradesmart._environments import (
+    VARIABLES,
+    describe,
+    login_command,
+    logout_refusal,
+    save_refusal,
+)
 from tradesmart.auth import AccessToken, next_expiry
+from tradesmart.config import Environment
 
 ENV_VAR = "TRADESMART_TOKEN_FILE"
 _DIR_NAME = "tradesmart"
 _FILE_NAME = "token.json"
+SANDBOX_FILE_NAME = "sandbox-token.json"
 # How far ``issued_at`` may lie ahead of this computer's clock (small clock differences).
 _ISSUE_SKEW = timedelta(minutes=5)
+# The file-environment judge reads at most this much (a token file is a few hundred bytes).
+_JUDGE_CAP = 1 << 20
 
 
 class TokenFileError(Exception):
     """The token file exists but cannot be used (unreadable, corrupt or incomplete)."""
+
+
+class OtherEnvironmentLoginError(TokenFileError):
+    """The token file holds the other environment's login; the message already names the login
+    command of the client's environment (so a caller adds no second login hint)."""
 
 
 @dataclass(frozen=True)
@@ -53,40 +72,58 @@ def _os_name() -> str:
     return os.name
 
 
-def token_path() -> Path:
-    """Where the token file lives (``TRADESMART_TOKEN_FILE`` overrides the default).
+def token_path(environment: Environment = "production") -> Path:
+    """Where the token file of ``environment`` lives.
 
-    The variable is stripped of surrounding whitespace; a blank value counts as unset. A
-    relative value is made absolute against the current folder (``abspath`` keeps a symbolic
-    link's own path), so the path printed by the login command names the same file everywhere.
+    Production: ``TRADESMART_TOKEN_FILE``, else the default ``token.json``. Sandbox:
+    ``TRADESMART_SANDBOX_TOKEN_FILE``, else ``sandbox-token.json`` in the same folder (spec 6.8);
+    neither reads the other's variable. The variable is stripped of surrounding whitespace; a
+    blank value counts as unset. A relative value is made absolute against the current folder
+    (``abspath`` keeps a symbolic link's own path), so the path printed by the login command
+    names the same file everywhere.
     """
-    override = os.environ.get(ENV_VAR, "").strip()
+    override = os.environ.get(VARIABLES[environment].token_file, "").strip()
     if override:
         return Path(os.path.abspath(os.path.expanduser(override)))
+    return default_token_path(environment)
+
+
+def default_token_path(environment: Environment = "production") -> Path:
+    """The per-user default token file of ``environment``, whatever the token-file variables
+    say: ``token.json`` or ``sandbox-token.json`` in the per-user folder."""
     if _os_name() == "nt":
         appdata = os.environ.get("APPDATA")
         base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
     else:
         xdg = os.environ.get("XDG_CONFIG_HOME")
         base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / _DIR_NAME / _FILE_NAME
+    name = SANDBOX_FILE_NAME if environment == "sandbox" else _FILE_NAME
+    return base / _DIR_NAME / name
 
 
-def save(client_id: str, token: AccessToken, path: Path | None = None) -> Path:
+def save(
+    client_id: str,
+    token: AccessToken,
+    path: Path | None = None,
+    *,
+    environment: Environment = "production",
+) -> Path:
     """Write the login to ``path`` (default :func:`token_path`) atomically, owner-only.
 
-    Raises ``OSError`` when the folder or file cannot be written; no partial file is left.
+    A sandbox login also stores ``"environment": "sandbox"``; a production login keeps the form
+    of released versions (no such field). Raises ``OSError`` when the folder or file cannot be
+    written; no partial file is left.
     """
-    target = path if path is not None else token_path()
-    payload = json.dumps(
-        {
-            "client_id": client_id,
-            "access_token": token.access_token.get_secret_value(),
-            "issued_at": token.issued_at.isoformat(timespec="seconds"),
-            "expires_at": token.expires_at.isoformat(timespec="seconds"),
-        }
-    )
-    return write_private(target, payload)
+    target = path if path is not None else token_path(environment)
+    content = {
+        "client_id": client_id,
+        "access_token": token.access_token.get_secret_value(),
+        "issued_at": token.issued_at.isoformat(timespec="seconds"),
+        "expires_at": token.expires_at.isoformat(timespec="seconds"),
+    }
+    if environment == "sandbox":
+        content["environment"] = "sandbox"
+    return write_private(target, json.dumps(content))
 
 
 def write_private(target: Path, payload: str) -> Path:
@@ -177,12 +214,106 @@ def _check_private(target: Path, info: os.stat_result) -> None:
         raise TokenFileError(problem)
 
 
-def load(path: Path | None = None) -> SavedLogin | None:
-    """Read the login from ``path`` (default :func:`token_path`); ``None`` when there is none.
+def _environment_of(data: dict[str, Any]) -> Environment | None:
+    """The file's environment: its ``environment`` field (absent = production), trimmed, case
+    ignored (ASCII only: a look-alike such as U+017F is refused); ``None`` for any other value
+    or a value that is not a string."""
+    if "environment" not in data:
+        return "production"
+    value = data["environment"]
+    if not isinstance(value, str) or not value.strip().isascii():
+        return None
+    text = value.strip().lower()
+    if text == "production":
+        return "production"
+    if text == "sandbox":
+        return "sandbox"
+    return None
 
-    Raises :class:`TokenFileError` when the file exists but cannot be used.
+
+def _read_for_judging(path: Path) -> bytes | None:
+    """The bytes of ``path`` when it is a regular file of at most ``_JUDGE_CAP`` bytes, else
+    ``None``. Never blocks: a path that is not a regular file is never opened, the open is
+    non-blocking where the platform has it, and the opened file must still be a regular file
+    (spec 6.8). Permissions are not checked (a loose-mode file is judged)."""
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _JUDGE_CAP:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while total <= _JUDGE_CAP:
+            chunk = os.read(fd, _JUDGE_CAP + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return None if total > _JUDGE_CAP else b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def file_environment(path: Path) -> Environment | None:
+    """The environment of the login in ``path``; ``None`` when there is no file or its
+    environment cannot be read (not a regular file, over 1 MiB, unreadable, not a JSON object,
+    an unknown ``environment``).
+
+    Only the ``environment`` field is judged (the login command's save and logout refusals).
     """
-    target = path if path is not None else token_path()
+    raw = _read_for_judging(path)
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return _environment_of(data)
+
+
+def refuse_save(
+    path: Path, environment: Environment, *, path_arg: str, variable_set: bool = False
+) -> str | None:
+    """Why a login of ``environment`` must not be saved over ``path`` (another environment's
+    login); ``None`` when it may (no file, the same environment, or an unreadable environment).
+
+    ``path_arg``: ``path`` as one command-line argument (the removal command the refusal names);
+    ``variable_set``: ``TRADESMART_ENVIRONMENT`` is set (not blank).
+    """
+    found = file_environment(path)
+    if found is None or found == environment:
+        return None
+    return save_refusal(path, found, path_arg=path_arg, variable_set=variable_set)
+
+
+def refuse_logout(
+    path: Path, environment: Environment, *, path_arg: str, variable_set: bool = False
+) -> str | None:
+    """Why ``logout`` of ``environment`` must not remove ``path`` (another environment's login);
+    ``None`` when it may (no file, the same environment, or an unreadable environment).
+    Arguments as for :func:`refuse_save`."""
+    found = file_environment(path)
+    if found is None or found == environment:
+        return None
+    return logout_refusal(path, found, path_arg=path_arg, variable_set=variable_set)
+
+
+def load(path: Path | None = None, *, environment: Environment = "production") -> SavedLogin | None:
+    """Read the login of ``environment`` from ``path`` (default :func:`token_path`).
+
+    ``None`` when there is none. Raises :class:`TokenFileError` when the file exists but cannot
+    be used, also when it holds the other environment's login (checked first, spec 6.8).
+    """
+    target = path if path is not None else token_path(environment)
     try:
         info = target.stat()
         text = target.read_text(encoding="utf-8")
@@ -197,6 +328,14 @@ def load(path: Path | None = None) -> SavedLogin | None:
         raise TokenFileError(f"the saved login at {target} is not valid JSON") from None
     if not isinstance(data, dict):
         raise TokenFileError(f"the saved login at {target} is not a JSON object")
+    saved_in = _environment_of(data)
+    if saved_in is None:
+        raise TokenFileError(f"the saved login at {target} has an invalid 'environment'")
+    if saved_in != environment:
+        raise OtherEnvironmentLoginError(
+            f"the saved login at {target} is for {describe(saved_in)}; log in with: "
+            f"{login_command(environment)}"
+        )
     issued_at = _timestamp(data, "issued_at", target)
     if issued_at > datetime.now(UTC) + _ISSUE_SKEW:
         # Otherwise the 06:00 IST cap below, anchored on issued_at, would not bound anything.

@@ -53,8 +53,8 @@ Also new in TradeSmart:
   placed, try again" must not be ported as-is.) State-changing calls are never retried.
 - **Automatic retries for reads only** (network errors, timeouts, HTTP 429, 5xx; 2 retries by
   default, `ClientConfig(max_retries=0)` disables them).
-- **Client-side rate limits** per client instance: order calls (`place_order`, `modify_order`, `cancel_order` and `exit_order` counted together) 10/s (configurable up to 30 with an exchange-approved algo ID: `order_rate_limit_per_second` and `algo_id`) and 600/min (`order_rate_limit_per_minute`), so a cancel can wait or raise `RateLimitError` too; `quote` and
-  `historical_data` 100/s and 1,000/min each. By default a call waits for a free slot;
+- **Client-side rate limits** per client instance: order calls (`place_order`, `modify_order`, `cancel_order` and `exit_order` counted together) 10/s (configurable up to 30 with an exchange-approved algo ID: `order_rate_limit_per_second` and `algo_id`) and 600/min (`order_rate_limit_per_minute`), so a cancel can wait or raise `RateLimitError` too; `quote` 100/s and 1,000/min,
+  `historical_data` 100/s and 500/min. By default a call waits for a free slot;
   `ClientConfig(rate_limit_mode="raise")` raises `RateLimitError` instead.
 - **Local validation.** Invalid combinations raise `RequestValidationError` before anything is
   sent — for example `trigger_price` on a `LIMIT` order (even `0`), or `price=0` on a `LIMIT`.
@@ -240,6 +240,9 @@ TradeSmart documents no unrealised P&L field per position; only `realized_pnl`.
 | `OrderUpdate(ctx)`; `order_client.on_update = fn`; `connect_to_dhan_websocket_sync()` | `on_order_update=fn` on the same stream, then `stream.subscribe_orders()` | One connection for market data and orders. Connection errors are raised or passed to `on_error`, not printed. |
 | — | `stream.subscribe_positions()` + `on_position` | Position updates. |
 
+Use one stream per login: TradeSmart closes the older stream when a second one opens, so 1,000
+instruments is in practice the limit of the whole login ([Streaming](../streaming.md#instruments)).
+
 Reconnects are automatic with capped exponential backoff (`ClientConfig.reconnect_max_attempts`,
 default 20; `None` = unlimited), and every subscription is restored after a reconnect. Updates
 sent while the stream was down are not replayed: `on_reconnect()` (no arguments) runs after each
@@ -302,6 +305,8 @@ print(rows[0].keys())
 ```
 
 ## Port a strategy
+
+Run the ported code in the [sandbox](../sandbox.md) first.
 
 Enter with a limit buy, then protect it with a stop-loss sell.
 

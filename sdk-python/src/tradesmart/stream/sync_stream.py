@@ -15,10 +15,11 @@ from datetime import date
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from tradesmart._environments import resolve_from_env
 from tradesmart._logging import get_logger
 from tradesmart.analytics import ChainRow
 from tradesmart.auth import AccessToken
-from tradesmart.config import ClientConfig
+from tradesmart.config import ClientConfig, Environment
 from tradesmart.enums import Exchange
 from tradesmart.errors import RequestTimeoutError, SubscriptionLimitError, TradeSmartError
 from tradesmart.models.base import PriceInput
@@ -35,6 +36,7 @@ from tradesmart.models.stream import (
 from tradesmart.stream.async_stream import (
     CLOSE_TIMEOUT,
     AsyncTradeSmartStream,
+    client_config,
     client_identity,
     env_identity,
 )
@@ -231,9 +233,15 @@ class TradeSmartStream:
         Same precedence as ``TradeSmart.from_env()``, but ``TRADESMART_APP_KEY`` is ignored: a
         stream cannot log in. Without a usable token this raises ``ConfigurationError``
         (``AuthenticationError`` for an expired saved login) naming ``python -m tradesmart login``.
+
+        The environment (spec 6.8) is the config's ``environment`` when set, else
+        ``TRADESMART_ENVIRONMENT``, else production; a variable that names the other environment
+        while the config sets one is a ``ConfigurationError``. In the sandbox only the
+        ``TRADESMART_SANDBOX_*`` variables and the sandbox token file are read
+        (``python -m tradesmart login --sandbox``).
         """
-        config = config if config is not None else ClientConfig()
-        client_id, token = env_identity(config)
+        config, source = resolve_from_env(config if config is not None else ClientConfig())
+        client_id, token = env_identity(config, source=source)
         return cls(
             client_id,
             token,
@@ -267,14 +275,16 @@ class TradeSmartStream:
     ) -> TradeSmartStream:
         """Build a stream with the client id and current token of a REST client (sync or async).
 
-        Uses ``client.config`` unless ``config`` is given. Nothing is sent; raises
+        Uses ``client.config`` (resolved: a sandbox client gives a sandbox stream) unless
+        ``config`` is given; a given config without an environment takes the client's, one
+        naming the other environment raises ``ConfigurationError``. Nothing is sent; raises
         ``AuthenticationError`` if the client has no token or its token has expired.
         """
         client_id, token = client_identity(client)
         return cls(
             client_id,
             token,
-            config=config if config is not None else client.config,
+            config=client_config(client, config),
             on_touchline=on_touchline,
             on_depth=on_depth,
             on_order_update=on_order_update,
@@ -287,7 +297,15 @@ class TradeSmartStream:
         )
 
     def __repr__(self) -> str:
-        return f"TradeSmartStream(client_id={self._client_id!r}, state={self.state.value})"
+        return (
+            f"TradeSmartStream(client_id={self._client_id!r}, "
+            f"environment={self.environment!r}, state={self.state.value})"
+        )
+
+    @property
+    def environment(self) -> Environment:
+        """The effective environment, ``production`` or ``sandbox`` (read-only, spec 6.8)."""
+        return self._stream.environment
 
     @property
     def state(self) -> StreamState:

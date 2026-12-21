@@ -11,7 +11,9 @@ freeze quantity 1801, so at most 1755 = 27 lots per slice) and handles every out
 
 ``main()`` runs it against ``tradesmart.testing.OfflineBroker``, an in-memory broker: no account,
 keys, network or market hours. ``buy_in_slices(TradeSmart.from_env(), ...)`` would place real
-orders on your account.
+orders on your account. To try that against TradeSmart's sandbox instead of your live account,
+run ``python -m tradesmart login --sandbox`` and set ``TRADESMART_ENVIRONMENT=sandbox`` (see
+docs/sandbox.md); print ``client.environment`` before the first order.
 
 Run:  python sliced_order.py
 Guide: docs/orders.md ("Sliced orders").

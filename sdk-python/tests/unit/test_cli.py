@@ -25,7 +25,9 @@ import pytest
 import respx
 
 from tests.conftest import BASE, fixture
-from tradesmart import _cli
+from tradesmart import _cli, _environments
+from tradesmart.auth import compute_checksum
+from tradesmart.config import SANDBOX_AUTHORIZE_URL, SANDBOX_BASE_URL
 from tradesmart.errors import TradeSmartError
 
 SECRET = "test-secret-key"
@@ -800,6 +802,41 @@ def _compose_service(name: str) -> list[str]:
     return block
 
 
+_SWITCH_VARIABLES = (
+    "TRADESMART_ENVIRONMENT",
+    "TRADESMART_SANDBOX_CLIENT_ID",
+    "TRADESMART_SANDBOX_APP_KEY",
+    "TRADESMART_SANDBOX_SECRET_KEY",
+    "TRADESMART_SANDBOX_ACCESS_TOKEN",
+)
+
+
+def _shared_variables() -> list[str]:
+    """The names the shared ``x-sdk`` block passes to every service using it."""
+    shared = _COMPOSE.read_text(encoding="utf-8").split("\nservices:\n", 1)[0]
+    block = shared.split("  environment:\n", 1)[1]
+    return [ln.strip()[2:] for ln in block.splitlines() if ln.strip().startswith("- ")]
+
+
+def test_compose_login_service_passes_the_environment_switch() -> None:
+    # The login service (only) sees TRADESMART_ENVIRONMENT and the sandbox values, keys without
+    # values. Its own environment list replaces the shared block's (a YAML merge is shallow), so
+    # it repeats every shared name. TRADESMART_SANDBOX_TOKEN_FILE is left out: a host path means
+    # nothing inside the container, whose volume already holds both default token files.
+    login = [ln.strip() for ln in _compose_service("login")]
+    shared = _shared_variables()
+    assert "TRADESMART_TOKEN_FILE" in shared and "TRADESMART_CLIENT_ID" in shared
+    for name in (*shared, *_SWITCH_VARIABLES):
+        assert f"- {name}" in login
+    assert "- TRADESMART_SANDBOX_TOKEN_FILE" not in login
+    text = _COMPOSE.read_text(encoding="utf-8")
+    shared_text = text.split("\nservices:\n", 1)[0]
+    for name in (*_SWITCH_VARIABLES, "TRADESMART_SANDBOX_TOKEN_FILE"):
+        assert name not in shared_text
+        for service in ("dev", "py311", "py313", "py314", "py315"):
+            assert name not in "\n".join(_compose_service(service))
+
+
 def test_compose_login_service_publishes_only_host_loopback() -> None:
     block = _compose_service("login")
     ports = [ln.strip() for ln in block if ln.strip().startswith("- ") and ":8080" in ln]
@@ -1291,3 +1328,997 @@ def test_login_failed_line_is_cleaned(
     err = capsys.readouterr().err
     assert "Login failed: bad [31m code !" in err
     assert "\x1b" not in err and "\u202e" not in err
+
+
+# --- the sandbox (spec 6.6 and 6.8) -------------------------------------------------------------
+
+SANDBOX_FIRST_LINE = "SANDBOX: logging in to the TradeSmart sandbox (UAT), not your live account."
+SANDBOX_FIRST_LOGIN_HINT = (
+    "No sandbox access yet? Email support@tradesmartonline.in or call 022 6120 8000."
+)
+SANDBOX_APP_KEY = "synthetic-sandbox-app-key"
+SANDBOX_SECRET = "synthetic-sandbox-secret-key"
+SANDBOX_LOGIN = "python -m tradesmart login --sandbox"
+
+
+def _assert_no_sandbox_secrets(text: str) -> None:
+    _assert_no_secrets(text)
+    assert SANDBOX_SECRET not in text
+
+
+@pytest.fixture
+def sandbox_file(_no_saved_login: Path) -> Path:
+    """The sandbox token file of the tests (``TRADESMART_SANDBOX_TOKEN_FILE``, conftest)."""
+    return _no_saved_login.parent / "sandbox-token.json"
+
+
+@pytest.fixture
+def sandbox_creds_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRADESMART_SANDBOX_CLIENT_ID", "TEST123")
+    monkeypatch.setenv("TRADESMART_SANDBOX_APP_KEY", SANDBOX_APP_KEY)
+    monkeypatch.setenv("TRADESMART_SANDBOX_SECRET_KEY", SANDBOX_SECRET)
+
+
+def _sandbox_gen_acs_tok(router: respx.MockRouter) -> respx.Route:
+    return router.post(f"{SANDBOX_BASE_URL}/GenAcsTok").respond(
+        200, json=fixture("gen_acs_tok_success")
+    )
+
+
+def _login_file(path: Path, environment: str | None) -> bytes:
+    """Write a saved login of ``environment`` (``None``: the production form, no field)."""
+    content: dict[str, str] = {
+        "client_id": "TEST123",
+        "access_token": "synthetic-saved-token",
+        "issued_at": "2026-12-10T09:00:00+05:30",
+        "expires_at": "2026-12-11T06:00:00+05:30",
+    }
+    if environment is not None:
+        content["environment"] = environment
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(content), encoding="utf-8")
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("command", ["login", "token-path", "logout"])
+def test_sandbox_flag_on_every_command(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as info:
+        _cli.main([command, "--sandbox", "--help"])
+    assert info.value.code == 0
+    assert "--sandbox" in capsys.readouterr().out
+
+
+def test_token_path_sandbox_prints_the_sandbox_path(
+    sandbox_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _cli.main(["token-path", "--sandbox"]) == 0
+    assert capsys.readouterr().out.strip() == str(sandbox_file)
+
+
+def test_token_path_sandbox_default_sits_beside_the_production_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("TRADESMART_TOKEN_FILE")
+    monkeypatch.delenv("TRADESMART_SANDBOX_TOKEN_FILE")
+    monkeypatch.setattr(_cli._token_store, "_os_name", lambda: "posix")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert _cli.main(["token-path", "--sandbox"]) == 0
+    assert _cli.main(["token-path"]) == 0
+    sandbox, production = capsys.readouterr().out.split()
+    assert sandbox == str(tmp_path / "tradesmart" / "sandbox-token.json")
+    assert production == str(tmp_path / "tradesmart" / "token.json")
+
+
+def test_sandbox_login_paste_path_prints_the_sandbox_texts(
+    sandbox_creds_env: None,
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    sandbox_file: Path,
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        route = _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser"]) == 0
+    assert route.call_count == 1
+    saved = json.loads(sandbox_file.read_text(encoding="utf-8"))
+    assert saved["environment"] == "sandbox"
+    assert saved["client_id"] == "TEST123"
+    assert not _no_saved_login.exists()
+    out = capsys.readouterr()
+    lines = out.out.splitlines()
+    assert lines[0] == SANDBOX_FIRST_LINE
+    url = next(ln for ln in lines if ln.startswith("https://"))
+    assert url.startswith(SANDBOX_AUTHORIZE_URL)
+    assert url.endswith(f"?client_id={SANDBOX_APP_KEY}")
+    assert "Logged in to the SANDBOX as Test User (TEST123)." in lines
+    assert not any(ln.startswith("Logged in as ") for ln in lines)
+    assert "Remove the saved login with `python -m tradesmart logout --sandbox`." in out.out
+    _assert_no_sandbox_secrets(out.out + out.err)
+
+
+def test_sandbox_first_login_hint(
+    no_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("TRADESMART_SANDBOX_APP_KEY", SANDBOX_APP_KEY)
+    monkeypatch.setenv("TRADESMART_SANDBOX_SECRET_KEY", SANDBOX_SECRET)
+    answers.extend(["TEST123", "test-code"])
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser"]) == 0
+    out = capsys.readouterr()
+    assert SANDBOX_FIRST_LOGIN_HINT in out.out.splitlines()
+    assert "No TradeSmart account yet?" not in out.out
+    _assert_no_sandbox_secrets(out.out + out.err)
+
+
+def test_sandbox_reads_only_sandbox_variables(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Production values set, sandbox ones unset: the prompts ask; production is never used.
+    prompts: list[str] = []
+    hidden = {"app key": SANDBOX_APP_KEY, "secret key": SANDBOX_SECRET}
+
+    def fake_getpass(prompt: str = "") -> str:
+        prompts.append(prompt)
+        label = prompt.lower().removeprefix("sandbox ")
+        return next(value for name, value in hidden.items() if label.startswith(name))
+
+    monkeypatch.setattr(_cli.getpass, "getpass", fake_getpass)
+    answers.extend(["test123", "test-code"])  # the client id prompt, then the code
+    with respx.mock(assert_all_mocked=True) as router:
+        route = _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser", "--no-save-keys"]) == 0
+    assert len(prompts) == 2
+    payload = json.loads(route.calls.last.request.content.decode().split("jData=", 1)[1])
+    assert payload["checksum"] == compute_checksum(SANDBOX_APP_KEY, SANDBOX_SECRET, "test-code")
+    out = capsys.readouterr()
+    assert f"?client_id={SANDBOX_APP_KEY}" in out.out
+    assert APP_KEY not in out.out
+    _assert_no_sandbox_secrets(out.out + out.err)
+
+    # The sandbox variables set: used, no prompt.
+    monkeypatch.setenv("TRADESMART_SANDBOX_CLIENT_ID", "TEST123")
+    monkeypatch.setenv("TRADESMART_SANDBOX_APP_KEY", SANDBOX_APP_KEY)
+    monkeypatch.setenv("TRADESMART_SANDBOX_SECRET_KEY", SANDBOX_SECRET)
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        route = _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser"]) == 0
+    assert len(prompts) == 2
+    payload = json.loads(route.calls.last.request.content.decode().split("jData=", 1)[1])
+    assert payload["checksum"] == compute_checksum(SANDBOX_APP_KEY, SANDBOX_SECRET, "test-code")
+
+
+def test_variable_selects_sandbox(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    sandbox_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", " Sandbox ")
+    assert _cli.main(["token-path"]) == 0
+    assert capsys.readouterr().out.strip() == str(sandbox_file)
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--no-browser"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == SANDBOX_FIRST_LINE
+    assert json.loads(sandbox_file.read_text(encoding="utf-8"))["environment"] == "sandbox"
+    assert _cli.main(["logout"]) == 0
+    assert not sandbox_file.exists()
+
+
+def test_variable_production_keeps_production(
+    _no_saved_login: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", "production")
+    assert _cli.main(["token-path"]) == 0
+    assert capsys.readouterr().out.strip() == str(_no_saved_login)
+
+
+@pytest.mark.parametrize("command", ["login", "token-path", "logout"])
+@pytest.mark.parametrize("value", ["uat", "sandbox1", "prod"])
+def test_bad_environment_variable_exit_2(
+    command: str,
+    value: str,
+    creds_env: None,
+    no_browser: list[str],
+    _no_saved_login: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    before = _login_file(_no_saved_login, None)
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", value)
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        assert _cli.main([command]) == 2
+    assert not router.calls
+    assert not no_browser
+    assert _no_saved_login.read_bytes() == before
+    out = capsys.readouterr()
+    assert "TRADESMART_ENVIRONMENT must be 'production' or 'sandbox'" in out.err
+    assert out.out == ""
+
+
+@pytest.mark.parametrize("command", ["login", "token-path", "logout"])
+def test_flag_with_production_variable_exit_2(
+    command: str,
+    creds_env: None,
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    sandbox_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    before = _login_file(sandbox_file, "sandbox")
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", "Production")
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        assert _cli.main([command, "--sandbox"]) == 2
+    assert not router.calls
+    assert not no_browser
+    assert sandbox_file.read_bytes() == before
+    out = capsys.readouterr()
+    assert out.err.strip() == (
+        "--sandbox conflicts with TRADESMART_ENVIRONMENT=production; remove one"
+    )
+    assert out.out == ""
+
+
+@pytest.mark.parametrize("where", ["copied-to-sandbox-file", "token-file-option"])
+def test_login_sandbox_refuses_production_file(
+    where: str,
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    sandbox_file: Path,
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A copy of token.json saved as sandbox-token.json, or --token-file naming token.json.
+    target = sandbox_file if where == "copied-to-sandbox-file" else _no_saved_login
+    before = _login_file(target, None)
+    args = ["login", "--sandbox", "--no-browser"]
+    if where == "token-file-option":
+        args += ["--token-file", str(target)]
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(args) == 2  # no prompt reached: `answers` is not even installed
+    assert not router.calls
+    assert not no_browser
+    assert target.read_bytes() == before
+    out = capsys.readouterr()
+    assert out.err.strip() == (
+        f"{target} holds a production login; use another --token-file, or remove it with: "
+        f"python -m tradesmart logout --token-file {_cli._command_arg(str(target))[0]}"
+    )
+    assert out.out.splitlines() == [SANDBOX_FIRST_LINE]
+
+
+def test_login_production_refuses_sandbox_file(
+    creds_env: None,
+    no_browser: list[str],
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    before = _login_file(_no_saved_login, "sandbox")
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        _gen_acs_tok(router)
+        assert _cli.main(["login", "--no-browser"]) == 2
+    assert not router.calls
+    assert not no_browser
+    assert _no_saved_login.read_bytes() == before
+    out = capsys.readouterr()
+    assert out.err.strip() == (
+        f"{_no_saved_login} holds a sandbox login; use another --token-file, or remove it "
+        "with: python -m tradesmart logout --sandbox --token-file "
+        f"{_cli._command_arg(str(_no_saved_login))[0]}"
+    )
+    assert out.out == ""
+
+
+def test_login_sandbox_saves_over_an_unreadable_environment(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    sandbox_file: Path,
+) -> None:
+    # A file whose environment cannot be read is not judged (spec 6.8).
+    sandbox_file.write_text("not json", encoding="utf-8")
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser"]) == 0
+    assert json.loads(sandbox_file.read_text(encoding="utf-8"))["environment"] == "sandbox"
+
+
+@pytest.mark.parametrize("forget_keys", [False, True], ids=["token", "forget-keys"])
+@pytest.mark.parametrize("environment", ["sandbox", "production"])
+def test_logout_refuses_other_environment_file(
+    environment: str,
+    forget_keys: bool,
+    sandbox_file: Path,
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The other environment's login, reached through --token-file.
+    if environment == "sandbox":
+        target, held, keys_name = _no_saved_login, "production", "sandbox-credentials.json"
+        before = _login_file(target, None)
+    else:
+        target, held, keys_name = sandbox_file, "sandbox", "credentials.json"
+        before = _login_file(target, "sandbox")
+    keys = target.parent / keys_name
+    keys.write_text('{"version": 1, "clients": {}}', encoding="utf-8")
+    args = ["logout", "--token-file", str(target)]
+    args += ["--sandbox"] if environment == "sandbox" else []
+    args += ["--forget-keys"] if forget_keys else []
+    assert _cli.main(args) == 1
+    assert target.read_bytes() == before
+    assert keys.exists()  # nothing is removed, --forget-keys included
+    out = capsys.readouterr()
+    logout = "python -m tradesmart logout" + (" --sandbox" if held == "sandbox" else "")
+    assert out.err.strip() == (
+        f"{target} holds a {held} login; not removed; remove it with: {logout} --token-file "
+        f"{_cli._command_arg(str(target))[0]}"
+    )
+    assert out.out == ""
+
+
+@pytest.mark.parametrize("command", ["login", "logout"])
+def test_refusals_say_to_unset_the_variable_that_chose_the_environment(
+    command: str,
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    sandbox_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # TRADESMART_ENVIRONMENT=sandbox chose the sandbox; the file is a production login, so the
+    # removal command named is the production one, which cannot run while the variable is set.
+    before = _login_file(sandbox_file, None)
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", "sandbox")
+    args = [command, "--no-browser"] if command == "login" else [command]
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        assert _cli.main(args) == (2 if command == "login" else 1)
+    assert not router.calls
+    assert sandbox_file.read_bytes() == before
+    err = capsys.readouterr().err.splitlines()
+    removal = (
+        f"remove it with: python -m tradesmart logout --token-file "
+        f"{_cli._command_arg(str(sandbox_file))[0]} (unset TRADESMART_ENVIRONMENT first)"
+    )
+    assert err[-1].startswith(f"{sandbox_file} holds a production login; ")
+    assert err[-1].endswith(removal)
+
+
+@pytest.mark.parametrize("command", ["login", "logout"])
+def test_refusals_after_the_flag_do_not_mention_the_variable(
+    command: str,
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    sandbox_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _login_file(sandbox_file, None)
+    args = [command, "--sandbox"] + (["--no-browser"] if command == "login" else [])
+    with respx.mock(assert_all_mocked=True, assert_all_called=False):
+        assert _cli.main(args) in (1, 2)
+    assert "TRADESMART_ENVIRONMENT" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["login", "logout"])
+def test_refusals_after_the_flag_with_the_variable_set_say_to_unset_it(
+    command: str,
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    sandbox_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # --sandbox decided, but TRADESMART_ENVIRONMENT=sandbox is set: the production logout the
+    # refusal names would still run in the sandbox, so it says to unset the variable first. The
+    # variable did not choose the sandbox, so there is no variable note.
+    _login_file(sandbox_file, None)
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", " Sandbox ")
+    args = [command, "--sandbox"] + (["--no-browser"] if command == "login" else [])
+    with respx.mock(assert_all_mocked=True, assert_all_called=False):
+        assert _cli.main(args) == (2 if command == "login" else 1)
+    out, err = capsys.readouterr()
+    arg = _cli._command_arg(str(sandbox_file))[0]
+    expected = (
+        f"remove it with: python -m tradesmart logout --token-file {arg}"
+        " (unset TRADESMART_ENVIRONMENT first)"
+    )
+    assert err.strip().endswith(expected)
+    assert _environments.VARIABLE_NOTE not in out + err
+
+
+def test_production_refusals_by_the_production_variable_say_to_unset_it(
+    creds_env: None,
+    no_browser: list[str],
+    _no_saved_login: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # TRADESMART_ENVIRONMENT=production decided; the sandbox command it names needs --sandbox,
+    # which is refused while the variable says production.
+    _login_file(_no_saved_login, "sandbox")
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", "production")
+    assert _cli.main(["logout"]) == 1
+    assert capsys.readouterr().err.strip().endswith(" (unset TRADESMART_ENVIRONMENT first)")
+
+
+def test_logout_sandbox_removes_only_the_sandbox_file(
+    sandbox_file: Path, _no_saved_login: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    production = _login_file(_no_saved_login, None)
+    _login_file(sandbox_file, "sandbox")
+    assert _cli.main(["logout", "--sandbox"]) == 0
+    assert not sandbox_file.exists()
+    assert _no_saved_login.read_bytes() == production
+    assert f"Removed the saved login at {sandbox_file}." in capsys.readouterr().out
+
+
+def test_logout_removes_a_file_whose_environment_cannot_be_read(
+    sandbox_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sandbox_file.write_text('{"environment": "uat"}', encoding="utf-8")
+    assert _cli.main(["logout", "--sandbox"]) == 0
+    assert not sandbox_file.exists()
+
+
+def test_production_logout_removes_a_copied_production_login_at_the_sandbox_path(
+    sandbox_file: Path, _no_saved_login: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The way out the sandbox guide gives for a copied token.json: the production logout with
+    # --token-file naming the copy (a production login) removes it; the real token.json stays.
+    production = _login_file(_no_saved_login, None)
+    _login_file(sandbox_file, None)
+    assert _cli.main(["logout", "--token-file", str(sandbox_file)]) == 0
+    assert not sandbox_file.exists()
+    assert _no_saved_login.read_bytes() == production
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX")
+@pytest.mark.parametrize("environment", ["sandbox", "production"])
+def test_loose_mode_file_of_the_other_environment_is_judged(
+    environment: str,
+    sandbox_creds_env: None,
+    creds_env: None,
+    no_browser: list[str],
+    sandbox_file: Path,
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A 0644 login of the other environment: login refuses to save over it, logout keeps it.
+    if environment == "sandbox":
+        target, held = sandbox_file, "production"
+        before = _login_file(target, None)
+        flag = ["--sandbox"]
+    else:
+        target, held = _no_saved_login, "sandbox"
+        before = _login_file(target, "sandbox")
+        flag = []
+    target.chmod(0o644)
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        assert _cli.main(["login", *flag, "--no-browser", "--token-file", str(target)]) == 2
+    assert not router.calls
+    assert _cli.main(["logout", *flag, "--token-file", str(target)]) == 1
+    assert target.read_bytes() == before
+    assert f"{target} holds a {held} login; not removed" in capsys.readouterr().err
+
+
+def _call_within(seconds: float, call: Callable[[], object]) -> tuple[bool, dict[str, object]]:
+    """Run ``call`` in a thread; ``(finished, outcome)`` after at most ``seconds``."""
+    outcome: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = call()
+        except BaseException as exc:  # reported to the test
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return not worker.is_alive(), outcome
+
+
+@pytest.fixture
+def fifo(tmp_path: Path) -> Iterator[Path]:
+    """A FIFO named like a token file; a reader left blocked on it is released afterwards."""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no FIFOs on this platform")
+    path = tmp_path / "fifo" / "sandbox-token.json"
+    path.parent.mkdir()
+    os.mkfifo(path)
+    yield path
+    with contextlib.suppress(OSError):
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+
+
+class _Reached(Exception):
+    """The login went on past the file-environment judge."""
+
+
+def test_login_sandbox_does_not_block_on_a_fifo_token_file(
+    fifo: Path, sandbox_creds_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reached(*_args: object) -> None:
+        raise _Reached
+
+    monkeypatch.setattr(_cli, "_other_environment_keys", reached)
+    finished, outcome = _call_within(
+        5, lambda: _cli.main(["login", "--sandbox", "--no-browser", "--token-file", str(fifo)])
+    )
+    assert finished, "login blocked on the FIFO"
+    assert isinstance(outcome.get("error"), _Reached)  # not judged; the next step was reached
+
+
+def test_logout_does_not_block_on_a_fifo_token_file(fifo: Path) -> None:
+    finished, _outcome = _call_within(5, lambda: _cli.main(["logout", "--token-file", str(fifo)]))
+    assert finished, "logout blocked on the FIFO"
+
+
+def test_sandbox_token_file_hint_names_sandbox_variable(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(_cli._token_store, "_os_name", lambda: "posix")
+    target = tmp_path / "custom" / "sandbox-login.json"
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser", "--token-file", str(target)]) == 0
+    assert json.loads(target.read_text(encoding="utf-8"))["environment"] == "sandbox"
+    out = capsys.readouterr()
+    assert f"export TRADESMART_SANDBOX_TOKEN_FILE='{target}'" in out.out
+    assert "TRADESMART_TOKEN_FILE" not in out.out
+    logout = f"`python -m tradesmart logout --sandbox --token-file '{target}'`."
+    assert f"Remove the saved login with {logout}" in out.out
+    _assert_no_sandbox_secrets(out.out + out.err)
+
+
+def test_sandbox_windows_hints_name_sandbox_variable(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(_cli._token_store, "_os_name", lambda: "nt")
+    target = tmp_path / "sandbox-login.json"
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser", "--token-file", str(target)]) == 0
+    out = capsys.readouterr().out
+    assert f"$env:TRADESMART_SANDBOX_TOKEN_FILE = '{target}'" in out
+    assert f'set "TRADESMART_SANDBOX_TOKEN_FILE={target}"' in out
+    assert "TRADESMART_TOKEN_FILE" not in out
+
+
+def test_sandbox_failure_hints_name_the_sandbox_command(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answers.append("")  # no code pasted
+    assert _cli.main(["login", "--sandbox", "--no-browser"]) == 1
+    err = capsys.readouterr().err
+    assert f"run `{SANDBOX_LOGIN}` again" in err
+
+
+def test_sandbox_unwritable_token_file_hint_names_the_sandbox_command(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> Path:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(_cli._token_store, "save", fail)
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser"]) == 1
+    out = capsys.readouterr()
+    assert f"run `{SANDBOX_LOGIN}` again" in out.err
+    _assert_no_sandbox_secrets(out.out + out.err)
+
+
+def test_sandbox_busy_port_hint_names_the_sandbox_command(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        _cli, "_CallbackServer", _failing_server(OSError(errno.EADDRINUSE, "in use"))
+    )
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox"]) == 0
+    assert f"run `{SANDBOX_LOGIN}` again" in capsys.readouterr().err
+
+
+def test_token_path_sandbox_with_only_the_production_file_variable_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Only TRADESMART_TOKEN_FILE is set: the sandbox keeps its own default name beside the
+    # per-user default, never the production variable's file.
+    monkeypatch.delenv("TRADESMART_SANDBOX_TOKEN_FILE")
+    monkeypatch.setattr(_cli._token_store, "_os_name", lambda: "posix")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert _cli.main(["token-path", "--sandbox"]) == 0
+    printed = capsys.readouterr().out.strip()
+    assert printed == str(tmp_path / "tradesmart" / "sandbox-token.json")
+    assert printed != os.environ["TRADESMART_TOKEN_FILE"]
+
+
+def test_sandbox_login_with_only_the_production_file_variable_set_leaves_it_untouched(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    _no_saved_login: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = _login_file(_no_saved_login, None)
+    monkeypatch.delenv("TRADESMART_SANDBOX_TOKEN_FILE")
+    monkeypatch.setattr(_cli._token_store, "_os_name", lambda: "posix")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser", "--no-save-keys"]) == 0
+    assert _no_saved_login.read_bytes() == before
+    saved = tmp_path / "tradesmart" / "sandbox-token.json"
+    assert json.loads(saved.read_text(encoding="utf-8"))["environment"] == "sandbox"
+
+
+# --- guidance between the environments (spec 6.6 and 6.8) ---------------------------------------
+
+VARIABLE_NOTE = (
+    "(selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, "
+    "for your live account)"
+)
+
+
+def test_login_says_the_variable_chose_the_sandbox(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", "sandbox")
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--no-browser"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == [SANDBOX_FIRST_LINE, VARIABLE_NOTE]
+
+
+def test_login_with_the_flag_gets_no_variable_note(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", "sandbox")  # the flag decides as well
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser"]) == 0
+    out = capsys.readouterr()
+    assert VARIABLE_NOTE not in out.out + out.err
+
+
+@pytest.mark.parametrize("command", ["token-path", "logout"])
+def test_token_path_and_logout_say_the_variable_chose_the_sandbox_on_stderr(
+    command: str,
+    sandbox_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", "sandbox")
+    assert _cli.main([command]) == 0
+    out = capsys.readouterr()
+    assert out.err.splitlines() == [VARIABLE_NOTE]
+    if command == "token-path":
+        assert out.out == f"{sandbox_file}\n"  # stdout stays the bare path
+    else:
+        assert out.out == f"No saved login at {sandbox_file}.\n"
+
+
+@pytest.mark.parametrize("command", ["token-path", "logout"])
+def test_token_path_and_logout_without_the_variable_print_no_note(
+    command: str, sandbox_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _cli.main([command, "--sandbox"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_sandbox_login_says_what_makes_from_env_use_it(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    sandbox_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser"]) == 0
+    assert (
+        f"Saved to {sandbox_file}; TradeSmart.from_env() uses it when the config sets "
+        "environment sandbox or TRADESMART_ENVIRONMENT=sandbox."
+    ) in capsys.readouterr().out.splitlines()
+
+
+def test_sandbox_login_to_another_file_says_what_makes_from_env_use_it(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(_cli._token_store, "_os_name", lambda: "posix")
+    target = tmp_path / "custom" / "sandbox-login.json"
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser", "--token-file", str(target)]) == 0
+    assert (
+        f"Saved to {target}. For TradeSmart.from_env() to use this file when the config sets "
+        "environment sandbox or TRADESMART_ENVIRONMENT=sandbox, set "
+        "TRADESMART_SANDBOX_TOKEN_FILE in the environment of your scripts:"
+    ) in capsys.readouterr().out.splitlines()
+
+
+def test_production_login_saved_line_is_unchanged(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    _no_saved_login: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _gen_acs_tok(router)
+        assert _cli.main(["login", "--no-browser"]) == 0
+    out = capsys.readouterr()
+    assert f"Saved to {_no_saved_login}; TradeSmart.from_env() uses it." in out.out.splitlines()
+    assert "sandbox" not in (out.out + out.err).lower()
+
+
+def test_sandbox_prompts_say_sandbox_and_name_the_ignored_production_variables(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    visible: list[str] = []
+    hidden: list[str] = []
+    values = {"Sandbox app key: ": SANDBOX_APP_KEY, "Sandbox secret key: ": SANDBOX_SECRET}
+
+    def fake_input(prompt: str = "") -> str:
+        visible.append(prompt)
+        return "TEST123" if prompt == "Sandbox client id: " else "test-code"
+
+    def fake_getpass(prompt: str = "") -> str:
+        hidden.append(prompt)
+        return values[prompt]
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr(_cli.getpass, "getpass", fake_getpass)
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser", "--no-save-keys"]) == 0
+    assert visible[0] == "Sandbox client id: "
+    assert hidden == ["Sandbox app key: ", "Sandbox secret key: "]
+    out = capsys.readouterr()
+    for name in ("CLIENT_ID", "APP_KEY", "SECRET_KEY"):
+        line = f"TRADESMART_{name} is ignored in the sandbox; set TRADESMART_SANDBOX_{name}"
+        assert line in out.err.splitlines()
+    _assert_no_sandbox_secrets(out.out + out.err)
+    assert APP_KEY not in out.out + out.err
+
+
+def test_ignored_variable_notes_skip_values_given_another_way(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The client id comes from its flag, the App Key from its flag, the Secret key from its
+    # sandbox variable: nothing is ignored, so no note.
+    monkeypatch.setenv("TRADESMART_SANDBOX_SECRET_KEY", SANDBOX_SECRET)
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        args = ["login", "--sandbox", "--no-browser", "--no-save-keys", "--client-id", "TEST123"]
+        assert _cli.main([*args, "--app-key", SANDBOX_APP_KEY]) == 0
+    assert "is ignored in the sandbox" not in capsys.readouterr().err
+
+
+def test_production_prompts_are_unchanged(
+    no_creds_env: None,
+    no_browser: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    visible: list[str] = []
+    hidden: list[str] = []
+    monkeypatch.setattr(
+        "builtins.input",
+        lambda prompt="": visible.append(prompt) or ("TEST123" if not visible[1:] else "code"),
+    )
+    monkeypatch.setattr(
+        _cli.getpass, "getpass", lambda prompt="": hidden.append(prompt) or "synthetic-key"
+    )
+    with respx.mock(assert_all_mocked=True) as router:
+        _gen_acs_tok(router)
+        _cli.main(["login", "--no-browser", "--no-save-keys"])
+    assert visible[0] == "Client id: "
+    assert hidden == ["App key: ", "Secret key: "]
+    assert "is ignored" not in capsys.readouterr().err
+
+
+def test_ignored_key_lines_print_right_before_each_key_prompt(
+    creds_env: None,
+    no_browser: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The client id line comes before the first prompt; each key line right before that key's
+    # prompt, so it is shown only when the key is really asked for.
+    seen: dict[str, str] = {}
+    values = {"Sandbox app key: ": SANDBOX_APP_KEY, "Sandbox secret key: ": SANDBOX_SECRET}
+
+    def fake_input(prompt: str = "") -> str:
+        seen[prompt] = capsys.readouterr().err
+        return "TEST123" if prompt == "Sandbox client id: " else "test-code"
+
+    def fake_getpass(prompt: str = "") -> str:
+        seen[prompt] = capsys.readouterr().err
+        return values[prompt]
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr(_cli.getpass, "getpass", fake_getpass)
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser", "--no-save-keys"]) == 0
+    line = "TRADESMART_{0} is ignored in the sandbox; set TRADESMART_SANDBOX_{0}".format
+    assert seen["Sandbox client id: "].splitlines() == [line("CLIENT_ID")]
+    assert seen["Sandbox app key: "].splitlines() == [line("APP_KEY")]
+    assert seen["Sandbox secret key: "].splitlines() == [line("SECRET_KEY")]
+
+
+def test_saved_sandbox_keys_print_no_ignored_key_lines(
+    creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    sandbox_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # TRADESMART_APP_KEY and TRADESMART_SECRET_KEY are set (creds_env), but the saved sandbox
+    # keys supply both: nothing is asked for, so no line tells the user to set a variable.
+    from tradesmart import _key_store
+
+    keys_path = _cli._keys_file(sandbox_file, "sandbox")
+    _key_store.put(keys_path, "TEST123", app_key=SANDBOX_APP_KEY, secret_key=SANDBOX_SECRET)
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        args = ["login", "--sandbox", "--no-browser", "--client-id", "TEST123"]
+        assert _cli.main(args) == 0
+    err = capsys.readouterr().err
+    assert "TRADESMART_APP_KEY is ignored" not in err
+    assert "TRADESMART_SECRET_KEY is ignored" not in err
+
+
+@pytest.fixture
+def windows_quoting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Windows quoting branch (seam), so a path with ``$`` is quoted for PowerShell only."""
+    monkeypatch.setattr(_cli._token_store, "_os_name", lambda: "nt")
+
+
+@pytest.mark.parametrize("variable", [None, "production"])
+def test_refusals_mark_a_powershell_only_path(
+    variable: str | None,
+    creds_env: None,
+    no_browser: list[str],
+    tmp_path: Path,
+    windows_quoting: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    target = tmp_path / "a$b" / "token.json"
+    _login_file(target, "sandbox")
+    if variable is not None:
+        monkeypatch.setenv("TRADESMART_ENVIRONMENT", variable)
+    arg, powershell_only = _cli._command_arg(str(target))
+    assert powershell_only
+    suffix = " (unset TRADESMART_ENVIRONMENT first)" if variable else ""
+    for command, code in (("login", 2), ("logout", 1)):
+        args = [command, "--token-file", str(target)]
+        with respx.mock(assert_all_mocked=True, assert_all_called=False):
+            assert _cli.main(args) == code
+        err = capsys.readouterr().err.strip()
+        assert err.endswith(
+            f"python -m tradesmart logout --sandbox --token-file {arg} (PowerShell){suffix}"
+        )
+
+
+def test_forget_hints_mark_a_powershell_only_path(
+    windows_quoting: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = tmp_path / "a$b" / "token.json"
+    forget = _cli._forget_command("python -m tradesmart", target)
+    arg = _cli._command_arg(str(target))[0]
+    assert forget == f"python -m tradesmart logout --token-file {arg} --forget-keys"
+    keys = _cli._Keys("k", "s", _cli._SAVED, _cli._SAVED)
+    _cli._saved_keys_hint(keys, "TEST123", tmp_path / "credentials.json", forget)
+    err = capsys.readouterr().err
+    assert f"`{forget} --client-id TEST123` (PowerShell) and log in again." in err
+
+
+def test_forget_hints_without_powershell_only_quoting_have_no_mark(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    forget = _cli._forget_command("python -m tradesmart", tmp_path / "token.json")
+    keys = _cli._Keys("k", "s", _cli._SAVED, _cli._SAVED)
+    _cli._saved_keys_hint(keys, "TEST123", tmp_path / "credentials.json", forget)
+    assert "(PowerShell)" not in capsys.readouterr().err
+
+
+def test_sandbox_messages_about_the_token_file_name_only_the_sandbox_variable(
+    sandbox_creds_env: None,
+    no_browser: list[str],
+    answers: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # In the sandbox every message about the token file's path names
+    # TRADESMART_SANDBOX_TOKEN_FILE, never the production variable.
+    monkeypatch.setattr(_cli._token_store, "_os_name", lambda: "posix")
+    target = tmp_path / "custom" / "sandbox-login.json"
+    answers.append("test-code")
+    with respx.mock(assert_all_mocked=True) as router:
+        _sandbox_gen_acs_tok(router)
+        assert _cli.main(["login", "--sandbox", "--no-browser", "--token-file", str(target)]) == 0
+    assert _cli.main(["token-path", "--sandbox", "--token-file", str(target)]) == 0
+    assert _cli.main(["logout", "--sandbox", "--token-file", str(target)]) == 0
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "TRADESMART_SANDBOX_TOKEN_FILE" in text
+    assert "TRADESMART_TOKEN_FILE" not in text

@@ -14,6 +14,7 @@ import httpx
 from tradesmart import _session
 from tradesmart._client_core import Credentials, build_raw_call, env_kwargs
 from tradesmart._contract_cache import AsyncContractCache
+from tradesmart._environments import announce, auth_note, effective, resolve, resolve_from_env
 from tradesmart._option_contracts import (
     ContractIndex,
     PriceLike,
@@ -42,7 +43,7 @@ from tradesmart._slicing import (
 from tradesmart._transport.async_http import AsyncTransport
 from tradesmart.analytics import BuildupReading, OptionChainSnapshot
 from tradesmart.auth import AccessToken
-from tradesmart.config import ClientConfig
+from tradesmart.config import ClientConfig, Environment
 from tradesmart.endpoints.gtt import (
     acknowledged_alert_id,
     cancel_gtt_call,
@@ -136,7 +137,9 @@ class AsyncTradeSmart:
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.client_id = client_id
-        self.config = config if config is not None else ClientConfig()
+        # The resolved configuration (spec 6.8): its environment is set and its addresses are
+        # the ones this client uses.
+        self.config = resolve(config if config is not None else ClientConfig(), from_env=False)
         self._creds = Credentials(
             client_id,
             self.config,
@@ -151,6 +154,7 @@ class AsyncTradeSmart:
             transport.http_client, self.config, is_closed=lambda: transport.is_closed
         )
         self._contracts = AsyncContractCache()
+        announce(self.config)
 
     @classmethod
     def from_env(cls, *, config: ClientConfig | None = None) -> AsyncTradeSmart:
@@ -161,12 +165,23 @@ class AsyncTradeSmart:
         location). Raises ``ConfigurationError`` (``AuthenticationError`` for an expired saved
         login) naming that command when no usable token is found. ``TRADESMART_ACCESS_TOKEN``
         is only used together with ``TRADESMART_CLIENT_ID`` (else ``ConfigurationError``).
+
+        The environment (spec 6.8) is the config's ``environment`` when set, else
+        ``TRADESMART_ENVIRONMENT``, else production; a variable that names the other environment
+        while the config sets one is a ``ConfigurationError``. In the sandbox only the
+        ``TRADESMART_SANDBOX_*`` variables and the sandbox token file are read
+        (``python -m tradesmart login --sandbox``).
         """
-        config = config if config is not None else ClientConfig()
-        kwargs, missing_token_reason = env_kwargs(config)
+        config, source = resolve_from_env(config if config is not None else ClientConfig())
+        kwargs, missing_token_reason = env_kwargs(config, source=source)
         client = cls(config=config, **kwargs)
         client._creds.missing_token_reason = missing_token_reason
         return client
+
+    @property
+    def environment(self) -> Environment:
+        """The effective environment, ``production`` or ``sandbox`` (read-only, spec 6.8)."""
+        return effective(self.config)
 
     # -- login -------------------------------------------------------------------
 
@@ -183,7 +198,7 @@ class AsyncTradeSmart:
         except AuthenticationError:
             raise
         except APIError as exc:
-            raise _session.as_authentication_error(exc) from exc
+            raise _session.as_authentication_error(exc, auth_note(self.config, "client")) from exc
         except OrderStatusUnknownError as exc:
             raise _session.unknown_outcome(exc) from exc
         except ResponseParseError:
@@ -917,4 +932,4 @@ class AsyncTradeSmart:
         await self.aclose()
 
     def __repr__(self) -> str:
-        return f"AsyncTradeSmart(client_id={self.client_id!r})"
+        return f"AsyncTradeSmart(client_id={self.client_id!r}, environment={self.environment!r})"

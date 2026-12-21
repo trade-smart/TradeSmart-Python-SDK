@@ -12,6 +12,7 @@ import pytest
 
 from tradesmart._chain_window import (
     ChainContract,
+    common_name,
     recenter_target,
     select_window,
     series_contracts,
@@ -43,6 +44,26 @@ def test_recenter_target_vectors(case: dict[str, Any]) -> None:
     assert (got is not None) is case["expect_recenter"]
     expected = None if case["expect_centre"] is None else Decimal(case["expect_centre"])
     assert got == expected
+
+
+@pytest.mark.parametrize("case", _DATA["name_cases"], ids=lambda c: c["name"])
+def test_common_name_vectors(case: dict[str, Any]) -> None:
+    assert common_name(case["row"]) == case["expect"]
+
+
+@pytest.mark.parametrize("case", _DATA["symbol_cases"], ids=lambda c: c["name"])
+def test_symbol_vectors(case: dict[str, Any]) -> None:
+    index = build_contract_index(case["rows"])
+    expiry = None if case["expiry"] is None else date.fromisoformat(case["expiry"])
+    now = datetime.fromisoformat(case["now"])
+    arguments = (index, case["exchange"], case["symbol"], expiry, now)
+    if case["expect_error"] is None:
+        _, contracts = series_contracts(*arguments)
+        assert [c.token for c in contracts] == case["expect_tokens"]
+    else:
+        with pytest.raises(ValueError) as caught:
+            series_contracts(*arguments)
+        assert str(caught.value) == case["expect_error"]
 
 
 def test_select_window_is_ascending_and_distinct() -> None:
@@ -185,15 +206,6 @@ def test_unlisted_expiry_raises_naming_symbol_exchange_and_expiry() -> None:
     assert "NIFTY" in message and "NFO" in message and "2025-11-28" in message
 
 
-def test_unknown_symbol_lists_similar_symbols() -> None:
-    index = build_contract_index(NFO_ROWS + BFO_ROWS)
-    now = datetime(2026, 11, 10, 10, 0, tzinfo=IST)
-    with pytest.raises(ValueError) as caught:
-        series_contracts(index, "BFO", "SENSEX", None, now)
-    message = str(caught.value)
-    assert "SENSEX" in message and "BFO" in message and "BSXOPT" in message
-
-
 def test_similar_symbols_are_same_exchange_same_letter_sorted_and_at_most_five() -> None:
     rows = [
         _nfo(f"{s}27NOV25C100", "OPTSTK", "27-NOV-2025", "CE", "100", sym=s)
@@ -243,29 +255,6 @@ def test_malformed_option_rows_are_skipped() -> None:
 
 
 # --------------------------------------------------------------------------- controller rulings
-
-
-def test_unknown_symbol_on_bfo_points_to_bsxopt_exactly() -> None:
-    index = build_contract_index(BFO_ROWS)
-    now = datetime(2026, 11, 10, 10, 0, tzinfo=IST)
-    with pytest.raises(ValueError) as caught:
-        series_contracts(index, "BFO", "sensex", None, now)
-    assert str(caught.value) == (
-        'no option contracts for symbol "SENSEX" on BFO expiring the nearest unexpired expiry'
-        '; no option symbol of BFO starts with "S"'
-        "; on BFO the SENSEX options are filed under Symbol BSXOPT"
-    )
-
-
-def test_bsxopt_itself_gets_no_bsxopt_hint() -> None:
-    index = build_contract_index(BFO_ROWS)
-    now = datetime(2026, 11, 10, 10, 0, tzinfo=IST)
-    with pytest.raises(ValueError) as caught:
-        series_contracts(index, "BFO", "BSXOPT", date(2026, 11, 26), now)
-    assert str(caught.value) == (
-        'no option contracts for symbol "BSXOPT" on BFO expiring 2026-11-26'
-        '; option symbols of BFO starting with "B": BSXOPT'
-    )
 
 
 def test_other_exchanges_get_no_bsxopt_hint() -> None:

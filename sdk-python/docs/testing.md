@@ -239,6 +239,8 @@ offline broker and give a made-up token.
 - **`PlaceMultiOrder`, `GetOrderMargin` (`order_margin()`) and other endpoints it does not
   model.** They answer `Not_Ok` "OfflineBroker does not model …; set a reply with
   `broker.set_reply(...)`". Set the reply you want to test.
+- **One stream per login.** It keeps every stream open, where TradeSmart closes the older stream of
+  a login ([Streaming](streaming.md#instruments)). Use one stream in your code, even if two work in a test.
 - **Anything between tests.** Each `OfflineBroker` starts empty.
 
 *Illustrative:*
@@ -276,9 +278,13 @@ list will change when TradeSmart confirms them.
 
 ## Offline broker or sandbox
 
-The offline broker runs inside your test, answers at once and fails on demand, so it suits fast tests and
-failure drills that a real server cannot produce on cue. Its replies are the SDK's understanding
-of the API, not TradeSmart's systems. A sandbox, a test environment run by TradeSmart, checks
-your orders end to end; TradeSmart's API documentation describes no public one. If TradeSmart
-gives you access to a test environment, point `ClientConfig`'s four URLs at it to confirm end to
-end, and keep the offline broker for fast tests and drills.
+The offline broker runs inside your test, answers at once and fails on demand, so it suits fast
+tests and failure drills that a real server cannot produce on cue. Its replies are the SDK's
+understanding of the API, not TradeSmart's systems.
+
+TradeSmart's **sandbox** is a test environment run by TradeSmart: it checks your program end to
+end against TradeSmart's real systems, with a real login, but it needs sandbox access, keys and a
+network, and an order fills only against a matching opposite order. Switch to it with
+`ClientConfig(environment="sandbox")` or `TRADESMART_ENVIRONMENT=sandbox` (never by setting its
+addresses by hand). Keep the offline broker for fast tests and drills, and use the sandbox for
+a final end-to-end run. Guide, with a comparison table: [The sandbox](sandbox.md).

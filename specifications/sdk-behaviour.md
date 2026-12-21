@@ -1,7 +1,7 @@
 # TradeSmart SDK behaviour contract
 
 Language-neutral contract for every TradeSmart API V2 SDK. An SDK that follows this document
-behaves like the reference implementation, the Python SDK 2.4.0 (`sdk-python/`), without its code
+behaves like the reference implementation, the Python SDK 2.5.0 (`sdk-python/`), without its code
 being read. Python names are used for examples; other languages translate them (section 2).
 
 Keywords: **must** = required for conformance; **should** = recommended; **may** = optional.
@@ -17,7 +17,7 @@ each section.
 | Level | Area | Sections |
 |---|---|---|
 | Required | REST client (all typed methods, `request()` escape hatch) | 2, 3, 4 |
-| Required | Authentication (authorize URL, checksum, GenAcsTok, 06:00 IST expiry, `from_env` from environment variables; its saved-login part needs the token store of 6.5) | 6 |
+| Required | Authentication (authorize URL, checksum, GenAcsTok, 06:00 IST expiry, `from_env` from environment variables; its saved-login part needs the token store of 6.5), and the environment switch (sandbox, 6.8) | 6 |
 | Required | Errors and order safety (taxonomy, no retries for state-changing calls, unknown outcome) | 4, 5 |
 | Required | Models (Decimal prices, string ids, integer quantities, unknown fields and raw payload kept) | 7 |
 | Required | Instruments (script master download, freshness, parsing) | 8 |
@@ -61,6 +61,7 @@ encoding"). An SDK test suite should load each file and assert every case.
 | `jdata_encoding.json` | Required | Exact request body bytes, nested values included (3.2) |
 | `token_expiry.json` | Required | Token expiry at 06:00 IST and the `is_expired` boundary (6.3) |
 | `token_file.json` | Recommended | Token-file timestamp format, accepted forms and expiry cap (6.5) |
+| `environment.json` | Required | The environment switch: addresses replaced or kept, the production host refused, `TRADESMART_ENVIRONMENT` with and without a config, the variables each environment reads, default file names, the token file's environment on read, save and logout, the production warning for a sandbox host, the two `from_env()` notes, the environment note on a server-side `AuthenticationError` and on a refused `generate_session` (6.8, 4.2; its saved-login and login-command cases go with 6.5 to 6.7) |
 | `scrip_keys.json` | Required | Stream subscription keys (2.6, 9.4) |
 | `time_conversion.json` | Required | Request times and response time formats (2.3, 7.1) |
 | `round_to_tick.json` | Required | `round_to_tick` (2.7) |
@@ -114,10 +115,11 @@ Python reference: `client.py`, `async_client.py`, `endpoints/*.py`, `stream/*.py
 | Member | Behaviour |
 |---|---|
 | `TradeSmart(client_id, *, access_token=None, app_key=None, secret_key=None, config=None, http_client=None)` | `client_id` must be non-empty (`ConfigurationError`). `access_token` is a plain string or an `AccessToken`, checked by the token rules of 6.3 when it is set. An injected HTTP client is used as is and not closed by the SDK. |
-| `from_env(*, config=None)` | Build from environment variables / saved login (6.4). |
+| `from_env(*, config=None)` | Build from environment variables / saved login (6.4), in the environment of 6.8 (the only constructor that reads `TRADESMART_ENVIRONMENT`). |
 | `close()` / `aclose()`, context manager | Release connections. Every later call raises `ConfigurationError("client is closed; create a new client")` and sends nothing (also when an injected HTTP client was closed); an order call logs `not_sent` (5.6). |
 | `set_access_token(token)` | Replace the token (same checks as the constructor). |
-| `repr` | Shows only `client_id`; never a token or key. |
+| `environment` | Read-only: the effective environment, `production` or `sandbox` (never "not set"), decided when the client is built (6.8). `config` holds the resolved configuration: its addresses are the ones the client uses. |
+| `repr` | Shows only `client_id` and `environment`, in both environments (Python `TradeSmart(client_id='X', environment='sandbox')`, 6.8); never a token or key. |
 
 The injected HTTP client (`http_client`, Python: an `httpx.Client` / `httpx.AsyncClient`) is a
 Python convenience for proxies, custom TLS and tests. Another SDK may offer the equivalent of its
@@ -282,7 +284,7 @@ Validation (raises `RequestValidationError`, nothing is sent):
 | Factories | `from_env(...)`, `from_client(client, ...)` | same |
 | Lifecycle | `connect()`, `close()`, `async with`, `async for msg in stream` | `start(timeout=None)`, `stop(timeout=5.0)`, `run_forever()`, `with` |
 | Subscriptions | `subscribe_touchline/unsubscribe_touchline(instruments)`, `subscribe_depth/unsubscribe_depth(instruments)`, `subscribe_orders/unsubscribe_orders()`, `subscribe_positions/unsubscribe_positions()` | same (blocking) |
-| State | `state`, `reconnect_count`, `heartbeat_acks`, `snapshot(key)` | same |
+| State | `state`, `reconnect_count`, `heartbeat_acks`, `snapshot(key)`, `environment` (read-only, 6.8), `error` (read-only, 9.7) | same, without `error` (the terminal error goes to `on_error`, 9.8) |
 | Live option chain | `await option_chain(exchange, symbol, *, expiry=None, strike=None, count=25, underlying=None, auto_recenter=False, on_update=None)` | `option_chain(...)` (same parameters, blocking) |
 
 `instruments` is one `"EXCH|TOKEN"` string, one `(exchange, token)` pair, or a list of them. Any
@@ -291,10 +293,20 @@ other argument, including a non-iterable one (`22`, `None`), raises `RequestVali
 type error.
 
 Factories: `from_env()` reads the client id and token like the client's `from_env()` (6.4; a
-stream ignores `TRADESMART_APP_KEY`). `from_client(client, ...)` takes the client's id and its
-held token (an `AccessToken` keeps its expiry check), and the client's `config` unless one is
-passed; a client without a token, or with an expired `AccessToken` (under
-`check_token_expiry`), raises `AuthenticationError` and nothing is connected.
+stream ignores `TRADESMART_APP_KEY`), with the same environment rules (6.8: the effective
+environment, `TRADESMART_ENVIRONMENT`, the `TRADESMART_SANDBOX_*` names in sandbox, ignoring
+`TRADESMART_SANDBOX_APP_KEY` too). `from_client(client, ...)` takes the client's id and its
+held token (an `AccessToken` keeps its expiry check), and the client's resolved `config` unless one
+is passed, so a stream made from a sandbox client connects to the sandbox WebSocket with the
+sandbox token; a passed config whose `environment` is not set is resolved in the client's
+environment, and one that sets the other environment is a `ConfigurationError` (text not pinned,
+but it ends with the fix in the SDK's own words, Python `…; leave environment unset in the
+stream's config (or pass no config) and the stream takes the client's`), nothing connected.
+An invalid `environment` value in the passed config is the bad-value error of 6.8, checked before
+that comparison.
+A client without a token, or with an expired `AccessToken` (under `check_token_expiry`), raises
+`AuthenticationError` and nothing is connected. A stream exposes `environment` and shows it in
+`repr` like the client (2.2), and logs the INFO line of 6.8 when built in sandbox.
 
 Callbacks: `on_message` and `on_state_change` of the async stream may be plain functions or
 coroutine functions (an awaitable result is scheduled as a task, 9.7). Every callback of the sync
@@ -549,7 +561,7 @@ Python reference: `_transport/sync_http.py`, `_transport/async_http.py`, `_trans
 | Authorize | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` |
 | Script master | `GET https://v2api.tradesmartonline.in/{EXCH}_symbols.txt.zip` |
 | `Authorization` | `Bearer <access_token>` on every REST call except `GenAcsTok` through `generate_session()` (none); `request()` always sends it (2.5) |
-| `User-Agent` | `tradesmart-<lang>/<version>` (Python 2.4.0: `tradesmart-python/2.4.0`) on REST, WebSocket handshake and script-master downloads. A configured `user_agent` without this token gets it appended after a space. `user_agent` must be printable ASCII (U+0020 to U+007E): a control or non-ASCII character → `ConfigurationError` when the configuration is created (value never echoed). |
+| `User-Agent` | `tradesmart-<lang>/<version>` (Python 2.5.0: `tradesmart-python/2.5.0`) on REST, WebSocket handshake and script-master downloads. A configured `user_agent` without this token gets it appended after a space. `user_agent` must be printable ASCII (U+0020 to U+007E): a control or non-ASCII character → `ConfigurationError` when the configuration is created (value never echoed). |
 | Content-Type | none required |
 
 All base URLs are configurable (12); `http(s)://` and `ws(s)://` schemes are validated.
@@ -610,7 +622,7 @@ Sliding windows per client instance and per group; a call is recorded only when 
 |---|---|---|
 | orders | `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder`, `CancelOrder`, `ExitSNOOrder` | `order_rate_limit_per_second` (default 10, 1 to 30; above 10 needs `algo_id`) / 1 s and `order_rate_limit_per_minute` (default 600, 1 to 600) / 60 s |
 | quotes | `GetQuotes`, `GetQuotesMultiple` | 100 / 1 s and 1000 / 60 s |
-| tpseries | `TPSeries` | 100 / 1 s and 1000 / 60 s |
+| tpseries | `TPSeries` | 100 / 1 s and 500 / 60 s (the docs allow 1000 / 60 s; the SDK keeps to 500) |
 | option_chain | `GetOptionChain` | 5 / 1 s and 60 / 60 s (fixed: not a `ClientConfig` setting, cannot be raised or turned off) |
 | — | everything else (incl. GTT, OCO and iceberg calls) | none |
 
@@ -701,7 +713,7 @@ means 429 → `RateLimitError`, 401/403 → `AuthenticationError`, ≥ 500 → `
 | 8 | Object, `stat == "Ok"` | endpoint expects an object | return it |
 | 9 | Object, `stat == "Ok"` | endpoint expects a list | state-changing: `OrderStatusUnknownError` (the request may have been executed); read: `ResponseParseError` |
 | 10 | Object, `stat == "Not_Ok"` | endpoint allows empty and `emsg` contains `no data` (case-insensitive) | `[]` |
-| 11 | `Not_Ok` | HTTP 401/403, or `emsg` matches `session expired`, `invalid access token`, `invalid session`, `invalid user id`, `invalid acct id` (case-insensitive) | `AuthenticationError` |
+| 11 | `Not_Ok` | HTTP 401/403, or `emsg` matches `session expired`, `invalid access token`, `invalid session`, `invalid user id`, `invalid acct id` (case-insensitive) | `AuthenticationError` (the client adds its environment note, below) |
 | 12 | `Not_Ok` | HTTP 429 | `RateLimitError` |
 | 13 | `Not_Ok` | HTTP ≥ 500 | state-changing: `OrderRejectedError` (`PriceBandError` for a price-band text on `PlaceOrder`, `PlaceMultiOrder`, `ModifyOrder` or `ExitSNOOrder`, 4.2.2); read: `ServerError` |
 | 14 | `Not_Ok` | HTTP 404 | `NotFoundError` |
@@ -718,6 +730,26 @@ body without `stat`) read `"<Endpoint> failed: HTTP <status>"`.
 On a 429 a finite numeric `Retry-After` header sets `retry_after` (5.1). A 3xx status is not a
 status class: it falls through to the rows like a 2xx (redirects are never followed, 3.1). The
 vectors are in `not_ok_classification.json` (the error type, `emsg` and `message`).
+
+**Environment note on a server-side `AuthenticationError`** (6.8; pinned). Every
+`AuthenticationError` produced from a server reply (row 11, and the status class of rows 2, 5 and
+18 on HTTP 401/403), and the one `generate_session` raises for any `APIError` from `GenAcsTok`
+(6.4), gets the
+suffix ` (this client: <environment>, <host>)`: `<environment>` the client's effective
+environment (`production` or `sandbox`), `<host>` the host of its resolved `base_url` in lower
+case, without scheme, user information, path, query or fragment, with `:<port>` only when the URL
+names a port other than its scheme's default (443 for `https` and `wss`, 80 for `http` and `ws`),
+an IPv6 address in brackets; for example
+`Limits failed: Session Expired : Invalid Session Key (this client: production, v2api.tradesmartonline.in)`.
+The stream's authentication reject (9.1) gets ` (this stream: <environment>, <host>)`, `<host>`
+from its `ws_url` by the same rule. The note follows the server text as the SDK builds it (any
+cleaning and caps unchanged), so `APIError.message` (and the error's text) ends with it; `emsg` is
+unchanged.
+It says nothing about where the token came from. The codec itself (the classification above and
+`not_ok_classification.json`) knows no client and adds no note: the client adds it. The local
+`AuthenticationError`s (no token, an expired token, 2.2 and 6.4) and the `GenAcsTok` unknown and
+unparsable outcomes get no note. Vectors: `environment.json`, functions `auth_note` and
+`server_auth` and `generate_session`.
 
 Deeply nested bodies (Python: one that makes the JSON parser or the redaction recurse too
 deeply, `RecursionError`): a body too deep to **parse** counts as not valid JSON (rows 1 to 3);
@@ -953,7 +985,7 @@ cancelled or filled. Checks can refuse it moments later; the final state is only
 
 | Case | NSE / NFO | MCX |
 |---|---|---|
-| New order failing RMS/exchange checks | `Ok` with order id, then `REJECTED` with `rejreason` | same (MCX API trading pending: F19) |
+| New order failing RMS/exchange checks | `Ok` with order id, then `REJECTED` with `rejreason` | same |
 | Cancel of an order that is no longer open | `Ok` (`result` = order id), then refused: `rejreason` "SAF:order is not open to cancel" | `Not_Ok` "ORA:Order not found to Cancel" in the reply → `OrderRejectedError` |
 | Quantity unit | NFO `qty` is in **units** (NIFTY lot 65 → `qty=65` for one lot) | **Units** too, a whole multiple of the lot size (CRUDEOIL lot 100 → `qty=100` for one lot, `qty=200` for two; GOLD lot 1 → `qty=1`); owner, 2026-11-12, F21 resolved |
 
@@ -1196,7 +1228,8 @@ separators. All three must be non-empty (`ConfigurationError`). Vectors: `checks
   (a `Not_Ok` or HTTP error answer, including its subclasses; an `AuthenticationError` gets the
   same message) → `"GenAcsTok failed: <emsg>"` when `emsg` is a non-blank string, else
   `"GenAcsTok failed (no error message from the server)"` (never a doubled prefix, never
-  `None`; the 4.2 message rule); `OrderStatusUnknownError` (unknown outcome) and
+  `None`; the 4.2 message rule), followed by the environment note of 4.2
+  (` (this client: <environment>, <host>)`); `OrderStatusUnknownError` (unknown outcome) and
   `ResponseParseError` (unparseable success) → "the authorisation code is single-use; restart
   the login". Provably-unsent failures keep their types: a connect failure is `NetworkError` or
   `RequestTimeoutError` (the code was not used and may be tried again). A missing `app_key` or
@@ -1210,17 +1243,25 @@ separators. All three must be non-empty (`ConfigurationError`). Vectors: `checks
 
 | Value | Taken from, in order |
 |---|---|
+| Environment | The config's `environment` when set; else `TRADESMART_ENVIRONMENT`; else `production` (6.8; when the config sets it, a variable naming the other environment is `ConfigurationError`) |
 | Client id | `TRADESMART_CLIENT_ID`; else the saved login's `client_id`; else `ConfigurationError` |
 | Token | `TRADESMART_ACCESS_TOKEN` (only with `TRADESMART_CLIENT_ID`, else `ConfigurationError`); else the saved login when its client id matches (case-insensitive) and it is not expired (loaded as an `AccessToken`, so the 06:00 check applies) |
 | App/secret key | `TRADESMART_APP_KEY`, `TRADESMART_SECRET_KEY` (clients only; streams ignore the app key) |
 | Token file | `TRADESMART_TOKEN_FILE`; else 6.5 default |
 
+In sandbox read the `TRADESMART_SANDBOX_*` names instead (`TRADESMART_SANDBOX_CLIENT_ID`,
+`TRADESMART_SANDBOX_ACCESS_TOKEN`, `TRADESMART_SANDBOX_APP_KEY`, `TRADESMART_SANDBOX_SECRET_KEY`,
+`TRADESMART_SANDBOX_TOKEN_FILE`, same rules) and the sandbox token file of 6.5; the production
+names above are then ignored, and production reads no `TRADESMART_SANDBOX_*` name (6.8).
+
 Every `TRADESMART_*` value above is stripped of surrounding whitespace, and a value that is then
 empty counts as unset (`TRADESMART_CLIENT_ID="ABC123 "` is `ABC123` and matches a saved login for
-`ABC123`; `TRADESMART_ACCESS_TOKEN="tok\n"` is `tok`). The same applies to the streams'
-`from_env()`.
+`ABC123`; `TRADESMART_ACCESS_TOKEN="tok\n"` is `tok`). The same applies to the
+`TRADESMART_SANDBOX_*` names, to `TRADESMART_ENVIRONMENT` (also case ignored, 6.8) and to the
+streams' `from_env()`.
 
-Without a usable token and without an app key: `ConfigurationError` naming the login command, or
+Without a usable token and without an app key: `ConfigurationError` naming the login command (in
+sandbox the command with `--sandbox`, 6.8), or
 `AuthenticationError` when the saved login has expired. With an app key the client is built
 without a token; the first authenticated call raises `AuthenticationError` with the reason.
 An unreadable or unsafe token file is reported as the reason, never with its contents.
@@ -1230,19 +1271,20 @@ An unreadable or unsafe token file is reported as the reason, never with its con
 | Item | Rule |
 |---|---|
 | Location | `TRADESMART_TOKEN_FILE` (stripped; blank = unset; a leading `~` expanded; a relative path made absolute against the current folder; a symbolic link is **not** resolved, so its own path is used); Windows `%APPDATA%\tradesmart\token.json` (fallback `~\AppData\Roaming`); elsewhere `$XDG_CONFIG_HOME/tradesmart/token.json` (fallback `~/.config`) |
-| Content | JSON object: `client_id`, `access_token`, `issued_at`, `expires_at` (timestamps below) |
+| Location (sandbox, 6.8) | `TRADESMART_SANDBOX_TOKEN_FILE` (the same rules); else `sandbox-token.json` in the folder of the production default above, so a sandbox login never overwrites the production one and a production client never finds it by default |
+| Content | JSON object: `client_id`, `access_token`, `issued_at`, `expires_at` (timestamps below); a sandbox file also `"environment": "sandbox"`. A production file never has the field (today's form, so files of released versions stay valid); absent = `production` (6.8) |
 | Timestamp format (write) | Exactly `YYYY-MM-DDTHH:MM:SS±HH:MM`: seconds precision (fractions dropped), a numeric offset with a colon (the token's own offset; the login command writes `+05:30`), never `Z` |
 | Timestamp format (read) | Every field value is first trimmed of surrounding whitespace (vector `read_padded_is_accepted`). Then accept exactly `YYYY-MM-DDTHH:MM:SS`, optionally `.` and 1 to 9 fraction digits (more than 6 are truncated to microseconds), then `Z`, `z` (= `+00:00`) or `±HH:MM`, so the forms other writers produce (JavaScript `...123Z`, Go nanoseconds) are read. Every other form refuses the file: no offset, a date alone, an offset without a colon (`+0530`), the basic format (`20261110T091530+05:30`), a space or lower-case `t` separator, no seconds, 10 or more fraction digits. The reader matches this pattern before parsing, so the result is the same on every runtime (Python 3.11+ `fromisoformat` alone accepts more). Vectors: `token_file.json` |
 | Write | Directory mode 0700; temp file `.<name>.<random>.tmp` created exclusively with mode 0600, fsync, atomic rename; no partial file on failure |
 | Read (POSIX) | Refuse a file owned by another user or with any group/other permission bit |
 | Read (Windows) | Mode bits not enforced; the per-user profile folder protects it |
-| Validation | All four fields non-empty strings (after trimming); timestamps timezone-aware; an `issued_at` more than 5 minutes after this computer's clock refuses the file ("... has an 'issued_at' in the future (check this computer's clock); log in again"; vector `read_issued_at_in_the_future_is_refused`), because the cap below is anchored on it; `expires_at = min(stored, next 06:00 IST after issued_at)` so an edited file cannot extend validity |
+| Validation | All four fields non-empty strings (after trimming); timestamps timezone-aware; an `issued_at` more than 5 minutes after this computer's clock refuses the file ("... has an 'issued_at' in the future (check this computer's clock); log in again"; vector `read_issued_at_in_the_future_is_refused`), because the cap below is anchored on it; `expires_at = min(stored, next 06:00 IST after issued_at)` so an edited file cannot extend validity; a file whose environment differs from the client's is refused (6.8) |
 
 ### 6.6 Login CLI (recommended)
 
 Command `<runner> tradesmart [login|token-path|logout]` (Python: `python -m tradesmart`; `login` is
 the default). Options: `--token-file PATH` (all commands; `~` expanded and made absolute, so the
-printed hints work from any directory); `login`: `--client-id`, `--app-key`,
+printed hints work from any directory); `--sandbox` (all commands; below and 6.8); `login`: `--client-id`, `--app-key`,
 `--port` (1–65535, default 8080), `--no-browser`, `--listen-host IP` (default `127.0.0.1`, so the
 callback listens on the loopback only unless this option is given; an **IPv4** literal: anything
 else, an IPv6 address included, is a usage error, exit 2, "accepts IPv4 addresses only"; any
@@ -1273,6 +1315,27 @@ published port), the login completes by itself from the redirect.
 Exit codes: 0 success, 1 login failed / cancelled, 2 usage or configuration error. The CLI never
 prints the token, secret key or code.
 
+**Sandbox (6.8).** `login`, `token-path` and `logout` take `--sandbox` and honour
+`TRADESMART_ENVIRONMENT` (the rules of 6.8; a bad value is exit 2 with its text); `--sandbox`
+together with `TRADESMART_ENVIRONMENT=production` is a usage error, exit 2, before any request. In
+sandbox the command uses the sandbox login page, the sandbox token file (6.5) and saved keys (6.7),
+reads only the `TRADESMART_SANDBOX_*` names (client id, App Key, Secret Key, token file; 6.4), and
+refuses to save over or remove the other environment's token file (6.8). Its texts in sandbox:
+
+| Case | Text |
+|---|---|
+| First line of `login` | `SANDBOX: logging in to the TradeSmart sandbox (UAT), not your live account.` |
+| First-login hint (replaces the account-opening line) | `No sandbox access yet? Email support@tradesmartonline.in or call 022 6120 8000.` |
+| Success line (replaces the production one) | `Logged in to the SANDBOX as <NAME> (<ID>).` |
+| `--sandbox` with `TRADESMART_ENVIRONMENT=production` | `--sandbox conflicts with TRADESMART_ENVIRONMENT=production; remove one` (exit 2, before any request; stderr) |
+| Variable note (only when `TRADESMART_ENVIRONMENT` chose the sandbox; never when `--sandbox` is given, even if the variable is also `sandbox` (the save and logout refusal suffix of 6.8 still applies)) | `(selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)`. `login` prints it as its own line right after the first line, on the same stream; `logout` and `token-path` print it as their own line on stderr, first (the stdout of `token-path` stays the bare path). The `Removed the saved login at <path>.` and `No saved login at <path>.` lines are unchanged. There is no `--production` flag: unsetting the variable or setting it to `production` goes back to production |
+| Saved line, default token file (replaces the production one) | `Saved to <path>; <from_env> uses it when the config sets environment sandbox or TRADESMART_ENVIRONMENT=sandbox.` (`<from_env>` in the SDK's spelling: Python `TradeSmart.from_env()`). With a non-default token file the line that names `TRADESMART_SANDBOX_TOKEN_FILE` states the same condition (`when the config sets environment sandbox or TRADESMART_ENVIRONMENT=sandbox`; the rest of that line not pinned) |
+| Prompts | `Sandbox client id`, `Sandbox app key`, `Sandbox secret key`, in the SDK's prompt style (Python `Sandbox client id: `). The production prompts are unchanged |
+| Production variable ignored | `<production variable> is ignored in the sandbox; set <sandbox variable>` (for example `TRADESMART_CLIENT_ID is ignored in the sandbox; set TRADESMART_SANDBOX_CLIENT_ID`), on stderr, one line per value, only when that value is about to be asked for and the production variable is set (not blank): the client id line before the first prompt (after the refusals of 6.8), when its sandbox twin is not set and `--client-id` was not given; the App Key line and the Secret key line each right before that key's prompt, printed only when that key is asked for (no flag gave it — `--app-key`; the Secret key has none —, its sandbox twin is not set and the saved sandbox keys do not hold it). Presence only: the production value is never read into anything or shown |
+
+Everything else in 6.6 and 6.7 is the same in both environments (redirect URL, account check, exit
+codes, secrets never printed).
+
 Example login receivers (for instance a web-server example that receives the redirect itself,
 Python `examples/auth_server_flow.py`) must keep the CLI's protections: the account check of
 step 4 (case-insensitive), a callback server that serves each connection on its own thread or
@@ -1288,10 +1351,11 @@ Secret key per client id.
 | Item | Rule |
 |---|---|
 | Location | `credentials.json` in the folder of the token file in use (6.5; with `--token-file PATH`, beside that file). A tool for another environment uses its own name (`<env>-credentials.json`) and never reads or writes this file (it refuses an `<env>-credentials.json` that links to it). Mirror: the login CLI refuses a `credentials.json` that links (links followed) to a file named `*-credentials.json` (another environment's): login exits 2 before any request, `logout --forget-keys --client-id` exits 1; nothing is read or written through the link |
+| Location (sandbox, 6.8) | `sandbox-credentials.json` in the folder of the token file in use (the sandbox token file, or `--token-file PATH`), the `<env>-credentials.json` rule above; never `credentials.json`. Mirror: in sandbox the login CLI refuses a `sandbox-credentials.json` that links (links followed) to `credentials.json` or to another environment's `*-credentials.json`, with the same exits (login 2 before any request, `logout --forget-keys --client-id` 1) and nothing read or written through the link; the production rule above already refuses a `credentials.json` that links to `sandbox-credentials.json` |
 | Content | JSON object `{"version": 1, "clients": {"<client id>": {"app_key": "...", "secret_key": "..."}}}`; an entry may hold one of the two keys; client ids match ignoring case; an entry is stored under the server's spelling of the client id (6.6 step 5) |
 | Write / read | As the token file (6.5): directory 0700, file 0600, temp file + atomic rename, no partial file; on POSIX a file owned by another user or open to group/others is refused (on Windows the per-user profile folder protects it). The owner/mode check and the read use one open file (no check-then-read race). **Not encrypted** (documented trade-off: whoever can read the file can read the keys). No locking: two logins saving at the same moment may lose one entry (the last write wins) |
 | Unusable file | Not JSON (including nesting deeper than the parser allows), not an object, no `version`, another `version`, `clients` not an object, an entry not an object or with a key that is not a non-blank string, or an empty entry: refused with a message naming the file, never its content; login exits 2 before any request; the file is never overwritten |
-| Key order (login) | For each key: `--app-key` / `TRADESMART_APP_KEY` and `TRADESMART_SECRET_KEY`, then the entry for the client id, then the no-echo prompt. The file is read only when a key is still missing. Using saved keys prints which keys came from which file (never the keys) |
+| Key order (login) | For each key: `--app-key` / `TRADESMART_APP_KEY` and `TRADESMART_SECRET_KEY` (in sandbox `TRADESMART_SANDBOX_APP_KEY` and `TRADESMART_SANDBOX_SECRET_KEY`, 6.8), then the entry for the client id, then the no-echo prompt. The file is read only when a key is still missing. Using saved keys prints which keys came from which file (never the keys) |
 | Saving | Only after the token was saved (6.6 step 5): the keys typed at the prompt or given with `--app-key`, never keys from environment variables; other client ids' entries and a key not typed are kept. `--no-save-keys` skips it. A failed save only warns (exit 0). The CLI prints the file and the command to forget them |
 | Failed login with saved keys | The error is followed by a note that the saved keys were used and the `logout --forget-keys --client-id ID` command; no retry, no loop, the entry is kept |
 | `logout` | Removes the token only. `--forget-keys` also removes the saved keys: of `--client-id ID` (the file is deleted when no entry is left; an unusable file then fails with exit 1 and the advice to forget all), or the whole file without `--client-id` (listing the client ids, or saying the file was unreadable). `--client-id` without `--forget-keys`, or a blank `--client-id`, is a usage error (exit 2, nothing removed); only an omitted `--client-id` forgets every client id |
@@ -1299,6 +1363,171 @@ Secret key per client id.
 The keys never appear in output, logs, exceptions or `repr`. (The login URL printed by
 `--no-browser`, or when no browser opens, carries the App Key as `?client_id=` by the API's design,
 6.1.)
+
+### 6.8 Environments (sandbox)
+
+TradeSmart offers its UAT server as the **sandbox**, so that a client can prove an integration
+(login, reads, the stream, placing, modifying and cancelling orders) without a live account or
+money. One setting points every part of the SDK at it, keeps the sandbox login apart from the
+production login, and makes the mode visible. Going live is the same code with the setting off.
+Every rule below applies to the clients and the streams alike.
+
+| Item | Rule |
+|---|---|
+| Setting | `environment` (12), three states: not set (the default), `production` or `sandbox`, in the SDK's own style (Python `ClientConfig(environment="sandbox")`, default `None`; a constant or enum where the language favours one, a nullable or optional value for "not set"). Any other value: `ConfigurationError("environment must be 'production' or 'sandbox'")` |
+| Effective environment | Decided when a client or stream is built: the config's `environment` when set; else, in `from_env()` only, `TRADESMART_ENVIRONMENT`; else `production`. The plain constructor never reads the variable (like every other `TRADESMART_*` variable, 6.4) |
+| `TRADESMART_ENVIRONMENT` | `production` or `sandbox`, trimmed, case ignored, blank = unset (`" Sandbox "` is `sandbox`). Any other value (`uat`, `sandbox1`, `prod`): `ConfigurationError("TRADESMART_ENVIRONMENT must be 'production' or 'sandbox'")`, never a fall-back to production. A config that sets `environment` decides; a variable that then names the other environment is `ConfigurationError("TRADESMART_ENVIRONMENT=<value> conflicts with the config's environment '<value>'; remove one")` (fail safe, never a silent pick; the first `<value>` is the variable's, trimmed and in lower case). `from_env()` validates the variable even when the config sets `environment` (a bad value is the error above, never ignored). The config's value is exact (`"Sandbox"` and `" sandbox"` are refused); only the variable is trimmed and its case ignored. Case is folded in ASCII only, for the variable and for the token file's `environment` field: a look-alike such as `ſandbox` (U+017F) or `productıon` (U+0131) is a bad value, never folded into a valid one. It is not the live-test tooling's `TRADESMART_ENV` (14), which keeps its own meaning |
+| Addresses | In `sandbox`, each of `base_url`, `ws_url`, `authorize_url` and `script_master_base_url` whose value equals its production default (12) exactly, compared with the value as stored after validation (so `base_url` after its trailing `/` is stripped), is replaced by its sandbox address (table below); any other value is kept (a proxy, a test server). The script master keeps production's address, which the sandbox shares |
+| Resolved config | The client or stream keeps the resolved configuration: what it reports (`client.config.base_url`) is the address it uses, and its `environment` is the effective one (`production` or `sandbox`, never "not set"). So a resolved config reused to build another client (Python `dataclasses.replace(client.config, read_timeout=20)`) stays in its environment with its addresses |
+| Production host refused | In `sandbox`, a `base_url`, `ws_url` or `authorize_url` whose host is `v2api.tradesmartonline.in` (judged on the host part only, case ignored, one trailing dot ignored, so `v2api.tradesmartonline.in.` is the production host; never a host that merely contains it) after the replacement: `ConfigurationError("environment 'sandbox' cannot use the production host in <field>")`, `<field>` the snake_case setting name (`base_url`, `ws_url`, `authorize_url`). `script_master_base_url` is exempt (its sandbox address is production's). Before this test, in `sandbox` a host of `base_url`, `ws_url` or `authorize_url` holding any non-ASCII character is refused: `ConfigurationError("environment 'sandbox' cannot use a non-ASCII host in <field>")` (IDNA, as HTTP clients apply it, turns look-alikes such as the full stops U+3002, U+FF0E and U+FF61 into `.`, so `v2api。tradesmartonline.in` would reach production); the host is tested as written, before any lower-casing (U+212A, the Kelvin sign, lower-cases to an ASCII `k` and is refused). After the non-ASCII test and before the production-host test, in `sandbox` a `base_url`, `ws_url` or `authorize_url` whose authority holds a `%` or a `\` is refused: `ConfigurationError("environment 'sandbox' cannot use an encoded host in <field>")`, the authority being the raw text between the first `//` and the next `/`, `?` or `#` (the whole value when it has no `//`), user information included (a browser decodes `v2api%2Etradesmartonline.in` and reads `v2api.tradesmartonline.in\@x.example` as the production host). `script_master_base_url` is exempt from all three tests. The tests run in this order over the three fields: every field's non-ASCII test, then every field's encoded-host test, then every field's production-host test. Raised before anything is sent, at the latest when the client or stream is built |
+| Sandbox addresses set by hand in production | Allowed (today's documented way, and the live-test tooling's); the client then reports `production` and follows production's variable and saved-login rules: the setting, never the URLs, decides the environment. A user guide tells clients to use the setting, never hand-set addresses, here and beside the four URLs of its configuration reference |
+| Sandbox host in production: warning | A client or stream whose effective environment is `production` (set or not set) logs, when it is built, one WARNING on the SDK's main logger (13; Python `tradesmart`) for each of `base_url`, `ws_url` and `authorize_url`, in that order, whose host is the sandbox host, the host of `SANDBOX_BASE_URL` (judged like the production host: the host part only, case ignored, one trailing dot ignored, never a host that merely contains it): `environment 'production' uses the sandbox host in <field>; for the sandbox set environment sandbox; for production build the client from a default config, not from a sandbox client's config` (`<field>` the snake_case setting name). A warning, never a refusal (the live-test tooling sets sandbox addresses in production on purpose). It catches a resolved sandbox config reused with the environment set to `production` or cleared, which keeps the sandbox addresses. Once per field per client or stream built (a `from_env()` that resolves twice still logs once). `script_master_base_url` is not judged. The sandbox logs no such warning |
+| Constants | The four sandbox addresses are public constants, in one place per SDK (a test or a client can read them). Outside the constants, the vectors and the documentation's full URLs, no exported file (library, tests, docs, examples) writes the sandbox host on its own: a test derives it from a constant (Python `urllib.parse.urlsplit(SANDBOX_BASE_URL).hostname`), so the export guard can stay strict |
+| `environment` member | Clients and streams expose the effective environment read-only (2.2, 2.6) and show it in `repr` / `toString` / `Debug` beside the client id, in both environments: Python `TradeSmart(client_id='X', environment='sandbox')`; each SDK its existing style plus `environment=` |
+| INFO line | A client or stream built in `sandbox` logs one INFO line on the `tradesmart` logger (or the language's equivalent, 13): `sandbox environment: REST host <host>`, `<host>` the hostname of the resolved `base_url` (lower case, without port or user part). Built by `from_env()` it is still one line per client or stream. Production logs nothing new |
+
+| Setting | Sandbox address |
+|---|---|
+| `base_url` | `https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2` (capital `V`, unlike production's `…APIv2`) |
+| `ws_url` | `wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/` |
+| `authorize_url` | `https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth` |
+| `script_master_base_url` | `https://v2api.tradesmartonline.in` (production's) |
+
+**Variables per environment.** Clients often keep their production values in a shell profile, and
+the sandbox has its own user id and keys, so neither environment reads the other's variables: a
+value set for one can never reach the other's host. `from_env()` (clients and streams) and the
+login command (6.6) read:
+
+| Value | Production | Sandbox |
+|---|---|---|
+| Client id | `TRADESMART_CLIENT_ID` | `TRADESMART_SANDBOX_CLIENT_ID` |
+| Access token | `TRADESMART_ACCESS_TOKEN` | `TRADESMART_SANDBOX_ACCESS_TOKEN` |
+| App key | `TRADESMART_APP_KEY` | `TRADESMART_SANDBOX_APP_KEY` |
+| Secret key | `TRADESMART_SECRET_KEY` | `TRADESMART_SANDBOX_SECRET_KEY` |
+| Token file | `TRADESMART_TOKEN_FILE` | `TRADESMART_SANDBOX_TOKEN_FILE` |
+| Environment (both) | `TRADESMART_ENVIRONMENT` | `TRADESMART_ENVIRONMENT` |
+
+The sandbox names follow the rules of their production counterparts (6.4: trimmed, blank = unset,
+the access token only with the client id; a stream ignores the app key). A raw
+`TRADESMART_SANDBOX_ACCESS_TOKEN` carries no environment of its own: it is the sandbox's by its
+name. In sandbox every `from_env()` message (clients and streams) that names a variable names the
+`TRADESMART_SANDBOX_*` variable, and every login hint names the sandbox login command (Python
+`python -m tradesmart login --sandbox`), never the production ones. Production
+`from_env()` messages never name a `TRADESMART_SANDBOX_*` variable or `--sandbox`; the login
+command's save and logout refusals name the other environment's logout command (and no message in
+production names a `TRADESMART_SANDBOX_*` variable).
+
+**`from_env()` notes** (clients and streams; pinned; each appended at the very end of the
+message):
+
+| Case | Appended text |
+|---|---|
+| The sandbox was chosen by `TRADESMART_ENVIRONMENT` (the config leaves `environment` unset and the variable names the sandbox) | ` (selected by TRADESMART_ENVIRONMENT=sandbox; unset it, or set it to production, for your live account)` (a space, then the note) on every `ConfigurationError` and `AuthenticationError` that `from_env()` raises for a missing value (client id, access token, the access token without the client id) or a missing, unusable, expired, other-client or other-environment saved login. Never when the config sets `environment` (with or without a matching variable) |
+| Production, no saved login (the file of the token file in use does not exist: the "`<CLIENT_ID>` is not set and there is no saved login at `<path>`" and "No access token: `<ACCESS_TOKEN>` is not set and there is no saved login at `<path>`" errors), and the default sandbox token file exists | ` (a sandbox login exists at <path>; for the sandbox set environment sandbox or TRADESMART_ENVIRONMENT=sandbox)`, `<path>` the default sandbox token file: `sandbox-token.json` in the per-user folder of the production default (6.5), whatever `TRADESMART_TOKEN_FILE` or `TRADESMART_SANDBOX_TOKEN_FILE` say (production never reads a `TRADESMART_SANDBOX_*` variable). Existence only: the file is never opened or read. Not when the production token file exists but cannot be used (unusable, expired, other-client or other-environment). When the config itself sets `environment` to `production`, the note ends `; for the sandbox set environment sandbox in the config)` instead (no variable alternative: the variable cannot override the config): ` (a sandbox login exists at <path>; for the sandbox set environment sandbox in the config)` |
+
+When the token-file problem is the other-environment read refusal (below), which already names
+the login command of the client's environment, the error adds no second login hint (an SDK may
+add other SDKs' commands, never its own again).
+
+When `from_env()` builds a client without a token (an app key is set, so `generate_session()` can
+still supply one; 6.4), the error its first call raises for the missing token (Python
+`No access token set: <reason> or call generate_session()`) carries the same notes as the
+immediate error would, at the very end (after ` or call generate_session()`), and names the login
+command at most once (never a second login hint).
+
+**Saved login per environment.**
+
+| Item | Production | Sandbox |
+|---|---|---|
+| Token file | `TRADESMART_TOKEN_FILE`, else `token.json` (6.5) | `TRADESMART_SANDBOX_TOKEN_FILE`, else `sandbox-token.json` in the folder of the production default (6.5); `--token-file` works in both |
+| Saved keys | `credentials.json` beside the token file in use (6.7) | `sandbox-credentials.json` beside the token file in use (6.7) |
+| `environment` field | Never written (today's form) | `"environment": "sandbox"` |
+
+Any message about the token file's path (from `from_env()`, the login command or the token store)
+names `TRADESMART_SANDBOX_TOKEN_FILE` in the sandbox, never `TRADESMART_TOKEN_FILE`.
+
+- **Read.** A token file's environment is its `environment` field, absent = `production`; the
+  value is trimmed like every field (6.5) and its case ignored, and any other value (or one that is
+  not a string) makes the file unusable (6.4). A file whose environment differs from the client's
+  is refused, also one named by a variable or `--token-file`, and nothing is sent:
+  `the saved login at <path> is for <the sandbox | production>; log in with: <login command for this client's environment>`.
+  The refusal is the reason of an unusable token file (6.4): the pinned text appears within the
+  error message, which may add the variable or hint of 6.4 around it. The environment is checked
+  first, as soon as the file parses as a JSON object: before the other field and timestamp checks,
+  the client-id match and the expiry (a sandbox file with a broken `issued_at` is refused by a
+  production client as a sandbox login). So a copy of `token.json` saved as
+  `sandbox-token.json` (no field) is refused by a sandbox client as a production login.
+- **Save.** The login command refuses, exit 2 and before any request, to save over an existing
+  token file that holds the other environment's login:
+  `<path> holds a <sandbox | production> login; use another --token-file, or remove it with: <logout command for that environment> --token-file <path-arg>`
+  (the logout command of the file's environment, the one that may remove that login).
+  So a mistaken path can never replace the production login with a sandbox one, or the other way
+  round. An existing file whose environment cannot be read (not a JSON object, or an
+  `environment` value that is neither of the two) is not judged by this rule. A path that is not
+  a regular file (a FIFO, a device, a folder) is not judged and never opened for reading (it can
+  never block or exhaust memory: the read is a non-blocking open where the platform has one, the
+  open file must be a regular file, and a bounded read (at most the SDK's private-file cap, or 1 MiB)). A regular
+  file is judged whatever its permissions (a loose-mode file, such as 0644, is judged; the
+  owner-only check of 6.5 is for reading a login, not for this rule).
+- **Logout.** `logout` refuses to remove a token file of the other environment:
+  `<path> holds a <sandbox | production> login; not removed; remove it with: <logout command for that environment> --token-file <path-arg>`,
+  exit 1; nothing is removed
+  (`--forget-keys` included). A file whose environment cannot be read is not judged by this rule
+  (as for save) and is removed as today; a path that is not a regular file is not judged either
+  (never opened for reading, as for save) and is handled as today. A loose-mode regular file is
+  judged (as for save).
+- **Variable suffix.** ` (unset TRADESMART_ENVIRONMENT first)` is appended to the save and the
+  logout refusal whenever `TRADESMART_ENVIRONMENT` is set to a non-blank value, whether or not
+  `--sandbox` also decided the environment: the command named is always the other environment's
+  and cannot run while the variable is set (the variable `sandbox` turns a command without
+  `--sandbox` into a sandbox command, and `--sandbox` conflicts with
+  `TRADESMART_ENVIRONMENT=production`). A blank variable is unset: no suffix. The read refusal
+  keeps its text and gets no suffix (it names the client's own login command, which runs with the
+  variable set); the `from_env()` variable note above covers it.
+- `<login command>` is each SDK's documented login command, plus ` --sandbox` for the sandbox
+  (Python `python -m tradesmart login` and `python -m tradesmart login --sandbox`).
+  `<logout command>` is that SDK's logout spelling, built like its login command (Python
+  `python -m tradesmart logout` and `python -m tradesmart logout --sandbox`; Go the
+  `go run …@v<Version> logout` form). `<path-arg>` is `<path>` written as one command-line
+  argument for the user's shell, quoted exactly as the SDK's login command quotes a path in the
+  other commands it prints (Python on POSIX `'<path>'`); the vectors write `<path-arg>` for it.
+  When that quoting works only in PowerShell (Python on Windows: a path holding `$`, a backtick,
+  `%` or a quote), the printed command gets ` (PowerShell)` right after `<path-arg>`, before any
+  ` (unset TRADESMART_ENVIRONMENT first)`, as the login success line already marks it; the same
+  holds for every other command the login and logout commands print with that quoting (the
+  forget-keys hints of 6.7 included), the mark after the command's closing backtick there.
+- Released SDK versions ignore the field: an older SDK pointed by hand at `sandbox-token.json`
+  sends the sandbox token to production, which rejects it (no secret leaves TradeSmart, nothing is
+  placed). A user guide says the sandbox needs the versions of F2 (15) or later.
+- The live-test tooling's own per-environment token files (14, "Test environment") are not sandbox
+  files; the setting never reads them.
+
+**Login command.** `--sandbox` on `login`, `token-path` and `logout`, `TRADESMART_ENVIRONMENT`, the
+usage error, the sandbox texts, the variable note, the saved line, the prompts and the ignored
+production variables: 6.6. Saved keys: 6.7.
+
+**Authentication refusals name the environment** (4.2 row 11). An `AuthenticationError` that a
+server reply produced gets the note ` (this client: <environment>, <host>)`, and the stream's
+authentication reject (9.1) ` (this stream: <environment>, <host>)`, in both environments.
+
+**Getting access** (owner, 2026-12-11; for the user guides). The client emails
+`support@tradesmartonline.in` or calls `022 6120 8000`; TradeSmart enables sandbox access, sets
+the account's limits to ₹10 lakh, and sends the details (a UAT user id, different from the
+production id, and a web-terminal login). The client then logs in to the UAT web terminal
+`https://webuat.tradesmartonline.in/`, creates an App Key and Secret Key, and registers the
+Redirect URL `http://127.0.0.1:8080/callback` and a static IP (6.1). Orders are accepted; a fill
+needs a matching opposite order on UAT, so fills are not guaranteed. The server is not available
+from 05:00 to 07:30 IST every day (owner, 2026-12-16); the NSE and BSE feeds run during each
+exchange's market hours; carry-forward positions are cleared by the end-of-day and
+beginning-of-day processes and are not there the next day. Observed on UAT (2026-11): MARKET
+and SL-MKT refused for API orders (`ALGO_CHK`), `GetQuotes` limited to 120 per minute, data
+and symbols that may differ from production. The SDK adds no sandbox-only rule for any of these.
+
+**Behaviour that does not change.** Order safety (no auto-retry of state-changing calls,
+`OrderStatusUnknownError`; 5), success words (4.2.1), rate limits (3.4: 600 a minute, 10 a
+second), price-band refusals (4.2.2), timeouts, logging and redaction rules (13), the offline
+broker (16) and every production default are the same in both environments. No sandbox-specific
+shortcut or relaxed check.
 
 ---
 
@@ -1461,7 +1690,8 @@ On BFO the strike column is `Strike`, and an index's options and futures have di
 `Symbol`s: SENSEX options `BSXOPT`, futures `BSXFUT` (for example `SENSEX26NOVFUT`, lot 20); also
 `SX50OPT` / `SX50FUT` (SENSEX 50), `BKXOPT` / `BKXFUT` and `BITOPT` / `BITFUT` (observed in the
 live BFO file 2026-11-12; only `BSXOPT` / `BSXFUT` are verified in use, F28, and the OPT->FUT
-fallback of 10.4 applies to every family). BSE, CDS
+fallback of 10.4 applies to every family). The live option chain also takes the common names (9.9).
+BSE, CDS
 and BCD layouts are not verified live. `Expiry` is `DD-MON-YYYY`; `Instrument` starts with `OPT`
 for options and `FUT` for futures (`FUTIDX`, `FUTSTK`, `FUTCOM`).
 
@@ -1498,7 +1728,8 @@ Python reference: `stream/protocol.py`, `stream/state.py`, `stream/delivery.py`,
 4. Wait up to `ws_auth_timeout` for the `ak` message (other messages arriving first are
    dispatched normally). Timeout → `RequestTimeoutError`; socket closed → `NetworkError`.
 5. Accept when `s`, trimmed, equals `ok` **case-insensitively**: the docs say `"Ok"`, the live
-   server sends `"OK"` (F18). Anything else → `AuthenticationError(endpoint="WebSocket")`.
+   server sends `"OK"` (F18). Anything else → `AuthenticationError(endpoint="WebSocket")`, its
+   message ending with the environment note ` (this stream: <environment>, <host>)` (4.2).
 6. Replay registered subscriptions (9.4), then state CONNECTED.
 
 `connect()` may be called once per stream; the initial connect never retries. Vectors:
@@ -1541,6 +1772,11 @@ a tuple that is not one pair, or an invalid key raises `RequestValidationError`.
 - At most **1000** subscriptions per connection, counted as the distinct touchline keys plus the
   distinct depth keys (a key subscribed to both counts twice): exceeding it raises
   `SubscriptionLimitError` and nothing is sent. Key vectors: `scrip_keys.json`.
+- **One stream per login.** TradeSmart keeps only the newest stream connection of a login: another one
+  (in the same program or not) makes the server close the older one at once with code 1000 (observed on
+  production 2026-12-20; its docs only say to prefer one connection). The 1000 above are therefore in
+  practice per login; what is subscribed past them is refused silently. The SDK does not prevent a second
+  stream: it logs the likely cause (9.5), and every SDK's streaming guide says to use one stream per login.
 - After CLOSED every subscribe/unsubscribe raises `TradeSmartError` (a stream is single-use).
 - **Atomic with the replay.** Updating the registry and sending the request happen together
   under one send lock that the (re)connect replay also holds. So a subscription made while a
@@ -1579,7 +1815,8 @@ a tuple that is not one pair, or an invalid key raises `RequestValidationError`.
 | Item | Rule |
 |---|---|
 | Heartbeat | Send `{"t":"h"}` every `heartbeat_interval` (30 s) while CONNECTED. A heartbeat task failure terminates the stream with `NetworkError`. |
-| Liveness | No frame for 2 × heartbeat (60 s) → connection dead (WARNING), reconnect |
+| Liveness | No frame for 2 × heartbeat (60 s) → connection dead (WARNING), reconnect. Measured from the last frame; never detected before the limit. |
+| Loss WARNING | One per loss. A close frame with code 1000 from the server: `WebSocket connection closed by the server (code 1000); reconnecting. If this repeats, another stream is probably using this login: TradeSmart keeps only the newest stream connection of a login`. Any other loss (another code, none, a dropped socket): `WebSocket connection lost; reconnecting`. A close the SDK asked for logs neither. Silence (Liveness) logs its own line instead, `No WebSocket message for <seconds>s; reconnecting`. (.NET's library reports a close frame without a code as 1000, so that SDK logs the first line for it.) The reconnect is the same in every case |
 | Reconnect delay | `min(cap, base · 2^attempt) · (0.5 + U/2)`, base 1 s, cap 60 s, `attempt` 0-based. The delay is slept **before** every attempt, the first one included (attempt 0 waits 0.5–1 s) |
 | Token expiry | After the delay and before each attempt, an expired `AccessToken` (under `check_token_expiry`) ends the stream with the terminal `AuthenticationError`, without opening a socket; a plain string token is not checked |
 | Heartbeat count | `heartbeat_acks` counts every `hk` received, over all connections of the stream |
@@ -1645,6 +1882,13 @@ the same 2 s wait and cancellation.
   already received, then ends; a terminal error is raised after them). Undelivered `on_message`
   messages are discarded and counted in one WARNING (including how many were order/position
   updates). State-callback tasks: 9.6.
+- `error` (read-only): the terminal error, for a consumer that uses `on_message` without iterating.
+  Set before `on_state_change` reports `CLOSED` (a state callback can read it there) and sticky;
+  the iterator raises the same object. `None` while the stream runs, after `close()` and after a
+  failed `connect()` (which raises its error). Messages received before the error may still
+  reach `on_message` after `CLOSED`; a `close()` called then discards them (one WARNING). An SDK
+  whose async stream has an error callback (`onError`, `OnError`, `on_error`) that receives the
+  terminal error after the earlier messages meets this rule with it.
 
 ### 9.8 Sync wrapper
 
@@ -1717,12 +1961,30 @@ listed expiry whose expiry instant (10.2) is after now. Option rows with an unpa
 strike, `OptionType` (not `CE` / `PE`) or a blank `Token` are skipped, never raised. The stream
 reads the script master on its own (it has no REST client), from the same instruments folder (12)
 and cache as a client. `symbol` is the script master's `Symbol` column as filed (`NIFTY`,
-`BANKNIFTY`; on BFO the SENSEX options are `BSXOPT`, F28); the SDK maps no index names. No
-matching contract raises `ValueError` naming the symbol, exchange and expiry, and listing (sorted)
-up to five option `Symbol`s of that exchange that start with the same first letter, before
-anything is subscribed; on BFO, when `symbol` is not `BSXOPT`, the message ends with exactly
-`; on BFO the SENSEX options are filed under Symbol BSXOPT` (a first-letter list alone can never
-point a `SENSEX` caller there). A script-master download failure raises its error (8.2); nothing
+`BANKNIFTY`), or on BFO also the underlying's **common name** (`SENSEX` for the options filed under
+`BSXOPT`, F28), found in this order: (1) option rows are filed under `symbol`: those rows, and the
+names are not looked at; (2) exactly one `Symbol` has `symbol` as its common name: that `Symbol`'s
+rows; (3) several have it: `ValueError` with exactly `symbol "X" on BFO is the name of more than one
+underlying: AAAOPT, BBBOPT; pass one of these instead` (sorted); (4) else no contract matches. A
+recentre looks `symbol` up again in the same way. The chain's `symbol` and its snapshot's
+`tradingsymbol` stay the `symbol` passed, trimmed (Python and JavaScript also upper-case it), never
+the code found for it.
+
+The common name of a BFO option row is its `TradingSymbol` without the ending `YY` `MMM` strike type
+(monthly, `26DEC84000CE`) or `YY` `M` `DD` strike type (weekly, `26D2483700CE`; `M` is `1`-`9`, `O`,
+`N`, `D` for January to December, `DD` two digits), all trimmed and in upper case, the year, month
+and day taken from the row's own `Expiry`, the strike as filed or without the zeros that end its
+decimals (`84000.00`). A row with neither ending, or with nothing in front of it, has no name. A
+`Symbol`'s name is that of its first option row, in file order, that has one. Other exchanges have
+no such lookup: there every `TradingSymbol` starts with its `Symbol` (checked 2026-12-20 on `NFO`,
+`CDS`, `BCD` and `MCX`).
+
+No matching contract raises `ValueError` naming the symbol, exchange and expiry, and listing up to
+five option `Symbol`s of that exchange, before anything is subscribed: those that start with the
+same first letter, sorted; on BFO those whose name or code shares at least its first character with
+`symbol`, written `NAME (CODE)` (`CODE` without a name), the longest shared beginning first (the
+longer of name and code), then by the written text. Vectors: `chain_window.json` (`name_cases`,
+`symbol_cases`, exact texts). A script-master download failure raises its error (8.2); nothing
 is subscribed and the stream stays usable.
 
 **Window.** The listed strikes are the distinct strikes of the series, sorted ascending. The
@@ -2112,6 +2374,7 @@ Python reference: `config.py`. Vectors: `config_defaults.json`.
 | `ws_url` | `wss://v2api.tradesmartonline.in/NorenWSAPI/` | `ws(s)://` |
 | `authorize_url` | `https://v2api.tradesmartonline.in/OAuthlogin/authorize/oauth` | `http(s)://` |
 | `script_master_base_url` | `https://v2api.tradesmartonline.in` | `http(s)://` |
+| `environment` | not set (null; Python `None`) | `production`, `sandbox` or not set; anything else `"environment must be 'production' or 'sandbox'"`. The effective environment and the address replacement: 6.8 |
 | `connect_timeout` | 5.0 s | number, finite, > 0 |
 | `read_timeout` | 10.0 s | number, finite, > 0 |
 | `max_retries` | 2 | integer ≥ 0 |
@@ -2138,6 +2401,14 @@ Python reference: `config.py`. Vectors: `config_defaults.json`.
 | `script_master_recheck_minutes` | 15 | integer ≥ 1 |
 | `script_master_timeout` | 300 | number > 0 and ≤ 300; Python only (optional for other SDKs, which keep the fixed 300 s): the cap in seconds on the network part of one script-master download |
 | `instruments_dir` | null (the user cache folder, `~/.cache/tradesmart` in Python) | a non-empty path or null (a leading `~` is expanded); the script-master folder when no `dest_dir` is given (8.1) |
+
+The four URL defaults are production's. In `sandbox` (6.8) each one left at its default is
+replaced by the sandbox address: `base_url`
+`https://kambala-uat.tradesmartonline.in/NorenWClientAPIV2`, `ws_url`
+`wss://kambala-uat.tradesmartonline.in/NorenWSAPIExtra/`, `authorize_url`
+`https://kambala-uat.tradesmartonline.in/OAuthlogin/authorize/oauth`, and `script_master_base_url`
+production's `https://v2api.tradesmartonline.in`. Use the `environment` setting for the sandbox,
+never these addresses set by hand: hand-set, the client stays `production` (6.8).
 
 Configuration is immutable; invalid values raise `ConfigurationError` when the configuration is
 created, with a message that names the setting and never echoes the value. Types are strict:
@@ -2180,7 +2451,7 @@ Python reference: `_logging.py`, `_transport/codec.py`, `_token_store.py`.
 | Error bodies | Redacted and truncated to 2000 characters (500 for script-master errors) |
 | Parse and transport errors | Name fields only; on the REST call path never chain the underlying exception (it can embed raw values, the unredacted body or the request headers), 4.1; a send-time error from the caller's hook is reported by its type name only |
 | Nested `raw` | Secret-key values masked in the `raw` of nested models and of directly validated models (7.2) |
-| `repr`/`toString` | Clients and streams show only the client id and state; token fields masked |
+| `repr`/`toString` | Clients and streams show only the client id, the environment (6.8) and state; token fields masked |
 | Logging setup | Logger root `tradesmart` (children `transport`, `orders`, `stream`, `instruments`); a no-op handler only; never configure the application's root logger; never print (except the CLI) |
 | Payload logging | Off by default (`log_payloads`); DEBUG and redacted when on |
 | Token file | 0600 file in a 0700 directory, atomic write, ownership/permission check on POSIX (6.5) |
@@ -2198,7 +2469,7 @@ Python reference: `_logging.py`, `_transport/codec.py`, `_token_store.py`.
 | Docker-only | Build, test and lint inside the SDK's container image; never install runtimes or packages on the host |
 | Mocked by default | Unit and integration tests use mocked HTTP and a local WebSocket server; no real orders, ever, in automated tests |
 | Network block | The default test run must fail any non-loopback connection or DNS lookup (loopback allowed for local mock servers and the CLI callback); the live suites are the only exemption |
-| Saved login isolation | Default tests point the token file at an empty temp folder, never the developer's real login |
+| Saved login isolation | Default tests point the token file at an empty temp folder, never the developer's real login; the sandbox token file likewise, and `TRADESMART_ENVIRONMENT` and the `TRADESMART_SANDBOX_*` variables of the developer's shell never reach a default test (6.8) |
 | Shared fixtures | `specifications/test-fixtures/*.json` (synthetic or anonymised official examples) for every typed endpoint (the GTT acknowledgements, pending and triggered GTTs and the enabled alert types included; iceberg has none), the error bodies and one WebSocket message per `t` |
 | Conformance | Load every file in `specifications/conformance/` and assert every case at its stated tolerance (1.1) |
 | Live read-only suite | Opt-in (`TRADESMART_LIVE_TESTS=1`); uses `from_env()`; read-only methods only (enforced by a test that scans the suite for state-changing calls, including `request()`); market closed or missing contracts skip, never fail; records shapes and latencies, never secrets |
@@ -2219,7 +2490,7 @@ Python reference: `_logging.py`, `_transport/codec.py`, `_token_store.py`.
 | Id | Topic | Status | SDK behaviour |
 |---|---|---|---|
 | F1 | `PlaceMultiOrder`, `GetQuotesMultiple` schemas | Pending | `request()` only; rate groups applied |
-| F2 | UAT (test) environment access | Resolved: TradeSmart provided test-environment access (2026-11-11) | No library change: the base URLs are configurable (12); default tests stay mocked; optional live runs there (14) |
+| F2 | UAT (test) environment access | Resolved: TradeSmart provided test-environment access (2026-11-11); public since Python 2.5.0, JavaScript and Rust 2.4.0, Java, .NET and Go 2.3.0: the sandbox switch (owner, 2026-12-11) | The `environment` setting selects the UAT server as the sandbox, with its own variables and saved login (6.8, 12); default tests stay mocked; optional live runs there (14) |
 | F4 | Holdings on an empty account | Verified live (empty case) | Empty list; non-empty shape unverified |
 | F6 | Server idle keep-alive | Measured 55–65 s | Keep-alive 50 s |
 | F7 | Concurrent connection limit | Pending | Pool 10 / 5 (placeholders) |
@@ -2234,7 +2505,7 @@ Python reference: `_logging.py`, `_transport/codec.py`, `_token_store.py`.
 | F16 | IPv6 API domain | Pending | Base URLs configurable |
 | F17 | Community forum URL | Pending | — |
 | F18 | WebSocket ack `s` | Live sends `"OK"`, docs say `"Ok"` | Case-insensitive |
-| F19 | MCX API orders | Rejected until MCX API trading is approved for TradeSmart | No SDK change |
+| F19 | MCX API orders | Resolved: MCX API trading is enabled for TradeSmart (owner, 2026-12-20; not yet re-checked with a live order). Before that every MCX API order was rejected "ORA: CTCLID not assigned for the algo" | No SDK change |
 | F20 | MCX close for expiry instants | Pending | 23:30 IST |
 | F21 | MCX `qty` units or lots | Resolved: MCX order quantity is in **trade units**, a whole multiple of the lot size, like NFO/BFO (owner, 2026-11-12, replacing an earlier "lots" answer). Evidence: UAT rejected CRUDEOIL `qty=1` with "ORA:Quantity 1 is not a multiple of lot size 100.00"; production `security_info()` lot sizes and `frzqty` are in the same units (CRUDEOIL lot 100 / `frzqty` 2500, GOLD 1 / 1, SILVER 30 / 90) | Sent as given; `place_sliced_order` sizes MCX slices in units like every exchange (5.5, 5.7); `prcftr` is informational (5.5) |
 | F22 | Test-account RMS block | Account setup | No SDK change |
@@ -2243,7 +2514,7 @@ Python reference: `_logging.py`, `_transport/codec.py`, `_token_store.py`.
 | F25 | MCX data on the test environment | Pending: no MCX search results, quotes, security info or option chains there | No SDK change; MCX live tests skip on the test environment |
 | F26 | Order stuck before the exchange (test environment, BSE) | Pending: acknowledged, then `PENDING` and never confirmed; `ModifyOrder` / `CancelOrder` refused ("SAF:order is not open to modify" / "... to cancel"), so it could not be cancelled through the API | No SDK change; a live order suite treats it as an open order ("CHECK THE ACCOUNT") |
 | F27 | `MARKET` (`MKT`) orders placed through the API | Refused: `stat Not_Ok`, "ALGO_CHK: MKT Order type not allowed for API order" (owner-confirmed for production; observed on the test environment). `SL-MKT` refused the same way on the test environment ("ALGO_CHK: SL-MKT Order type not allowed for API order", 2026-11-12); not yet confirmed on production | Not blocked client-side; documented; raises `OrderRejectedError` |
-| F28 | BFO script-master layout | Verified live 2026-11-12 (production): strike column `Strike`; options `BSXOPT`, futures `BSXFUT` (SENSEX) | 8.3; strike column and `OPT`→`FUT` future fallback (10.4) |
+| F28 | BFO script-master layout | Verified live 2026-11-12 (production): strike column `Strike`; options `BSXOPT`, futures `BSXFUT` (SENSEX). Common names read from the trading symbols (verified on every option row of the live file, 2026-12-20) | 8.3; strike column and `OPT`→`FUT` future fallback (10.4); common names in the live option chain (9.9) |
 | F29 | Order rate limit and algo ID | Docs: 30/s and 600/min. Owner: most clients are limited to 10 orders per second; a higher rate needs an exchange-approved strategy and its algo ID, checked by the TradeSmart backend. **Resolved 2026-11-12:** the docs (2026-11-12 copy) list `algo_id` (String, Optional) on `PlaceOrder` and `ModifyOrder`, "Required when placing more than 10 orders per second" | Default 10 per second, configurable 1 to 30 (3.4); `ClientConfig.algo_id` and per-call `algo_id` sent on `PlaceOrder` / `ModifyOrder` (2.4); above 10 per second requires `algo_id` (12) |
 | F30 | OCO (one-cancels-other) GTT | Documented 2026-11-18 (`04-oco-orders.md`); observed on the test environment and in the web terminal (F35) | Implemented: `place_oco`, `modify_oco`, `cancel_oco` and `OcoLeg` (2.9) |
 | F31 | Closing SELL at the last price on the test environment | Pending (test environment only; recorded, not an SDK issue): a LIMIT BUY at the last price fills within seconds, but the LIMIT SELL that closes it, at the last price or the best bid, stays `OPEN` (observed 2026-11-12, also for a SELL entered by hand); not seen on production | No SDK change; a live order suite on the test environment records it as a non-strict expected failure (Python known-issue key `closing-sell`) and keeps the position in the run's own position ledger, within a per-instrument ceiling, instead of failing with "CHECK THE ACCOUNT" |
@@ -2303,7 +2574,7 @@ market hours. If it does, the lifecycle and drills below are the reference.
 | Every change | Order book row and order history row (newest first) updated, and an `om` on subscribed streams; a fill also adds a trade-book row, updates the position net quantity and average (no funds change) and pushes a `pm` |
 | GTT | Place, modify and cancel apply to a list of pending GTTs and answer the words `Oi created`, `Oi replaced` and `OI deleted` (the cancel word of the test environment, F32 / F35 b) with `request_time` and `al_id`; an unknown or already triggered alert id → `Not_Ok` "GTT not found to Modify" / "... to Cancel"; a modify that changes `ai_t` → `Not_Ok` "ai_t cannot be modified"; missing or non-numeric fields → `Not_Ok` "Invalid Input : ...". The pending and triggered lists answer the documented row shape (`qty` a JSON number), or `Not_Ok` "no data" when empty (assumed); the enabled alert types are the documented example (`ATP`, `LTP`). A GTT never fires by itself: the test fires one (`trigger_gtt`), which places its order as a new order would be (with `add_ord_id` = the alert id) and lists the GTT as triggered with `norentm` |
 | OCO | `PlaceOCOOrder`, `ModifyOCOOrder` and `CancelOCOOrder` apply to the same list of pending alerts (an OCO has two legs and two trigger values, 2.9) and answer `OI created`, `OI replaced` and `OI deleted` with `request_time` and `al_id`; a modify or cancel of an unknown or already cancelled alert answers the observed `Invalid Oi` with an `al_id` and no `emsg`. The pending and triggered lists answer the observed OCO row shape; a cancelled OCO is listed as triggered with `stat` `CANCELLED`. An OCO is **never triggered by the offline broker**: no fired OCO has been observed, so the fired row and order shapes would be invented; `trigger_gtt` on an OCO alert is an error that says so |
-| Not modelled | `PlaceMultiOrder` (F1), `GetOrderMargin`, the iceberg endpoints and any other endpoint without a route: `Not_Ok` "… does not model <endpoint>; set a reply …" |
+| Not modelled | `PlaceMultiOrder` (F1), `GetOrderMargin`, the iceberg endpoints and any other endpoint without a route: `Not_Ok` "… does not model <endpoint>; set a reply …". One stream per login (9.4): the broker keeps every stream open, where TradeSmart closes the older one |
 | REST drills (once, on the next call of one endpoint) | `reject(message)` → `Not_Ok`; `timeout_after_send()` → the call takes effect, then a read timeout (`OrderStatusUnknownError` on an order); `connect_error()` → nothing sent or recorded (`NetworkError`); `rate_limit(retry_after)` → HTTP 429 with a JSON `Not_Ok` body (assumed shape); `server_error(status=503, json=False)` → by default a non-JSON HTML gateway page, like a real 5xx (an order gets `OrderStatusUnknownError`, a read `ServerError`), with `json=True` a JSON `Not_Ok` body instead (an order gets `OrderRejectedError`); `bad_body()` → non-JSON; `session_expired()` → `Not_Ok` "Session Expired" |
 | Stream drills | Drop every connection (the client reconnects and resubscribes); refuse the next login (ack `s="Not_Ok"`); stop / resume answering heartbeats (silence detection) |
 | Stream acks | As documented (9.2): no ack for an order subscription |

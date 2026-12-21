@@ -53,6 +53,7 @@ GUIDE_PAGES = [
     "oco.md",
     "account.md",
     "reference.md",
+    "sandbox.md",
 ]
 GUIDE = [GUIDE_DIR / page for page in GUIDE_PAGES]
 REFERENCE = GUIDE_DIR / "reference.md"
@@ -82,6 +83,7 @@ EXAMPLES = [
     "gtt_alert.py",
     "oco_exit.py",
     "live_option_chain.py",
+    "sandbox_check.py",
 ]
 SAFETY_FLAG = "--i-understand-this-places-a-real-order"
 _SECRET_ATTRS = {"access_token", "susertoken", "refresh_token", "get_secret_value"}
@@ -1457,11 +1459,18 @@ def test_docker_login_recipe_is_complete(page: str) -> None:
     assert "... python -m tradesmart" not in text, f"{page} still has a `...` placeholder"
 
 
-@pytest.mark.parametrize("page", ["troubleshooting.md", "orders.md"])
-def test_mcx_api_orders_not_yet_enabled_is_stated(page: str) -> None:
+@pytest.mark.parametrize("page", ["orders.md", "reference.md", "troubleshooting.md"])
+def test_no_page_says_mcx_api_orders_are_not_enabled(page: str) -> None:
+    """MCX API trading is live since December 2026 (owner, 2026-12-20)."""
     text = " ".join((GUIDE_DIR / page).read_text(encoding="utf-8").split())
-    assert "CTCLID not assigned" in text, f"{page} does not explain the MCX rejection"
-    assert "MCX" in text and "not yet enabled" in text
+    assert "not yet enabled" not in text
+    assert "exchange approval" not in text
+
+
+def test_troubleshooting_explains_an_mcx_ctclid_refusal() -> None:
+    text = (GUIDE_DIR / "troubleshooting.md").read_text(encoding="utf-8")
+    row = next(line for line in text.splitlines() if "CTCLID not assigned" in line)
+    assert "MCX" in row and "support@tradesmartonline.in" in row
 
 
 def test_getting_started_uses_one_script_name() -> None:
@@ -1515,6 +1524,80 @@ def test_place_order_docstring_names_the_order_book() -> None:
     doc = _load_example("place_order.py").__doc__ or ""
     assert "order_history()" not in doc
     assert "orders()" in doc
+
+
+# -- the order examples name the environment before anything is placed ----------------------
+
+
+def test_place_order_live_names_the_environment_before_placing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _place_order_live(monkeypatch)
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        router.post(f"{BASE}/PlaceOrder").respond(200, json={"stat": "Ok", "norenordno": _ORDER_ID})
+        router.post(f"{BASE}/OrderBook").mock(side_effect=[_lc_book("OPEN")])
+        code = module.main(["--symbol", "SBIN-EQ", "--price", "500", SAFETY_FLAG])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "Environment: production" in out
+    assert out.index("Environment: production") < out.index("Acknowledged")
+
+
+def test_place_order_dry_run_names_the_environment_and_its_address(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TRADESMART_ENVIRONMENT", " Sandbox ")
+    monkeypatch.setenv("TRADESMART_SANDBOX_CLIENT_ID", "SBX123")
+    monkeypatch.setenv("TRADESMART_CLIENT_ID", "TEST123")
+    module = _load_example("place_order.py")
+    with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
+        assert module.main([]) == 0
+    assert not router.calls
+    out = capsys.readouterr().out
+    assert "Environment: sandbox" in out
+    assert f"POST {tradesmart.SANDBOX_BASE_URL}/PlaceOrder" in out
+    assert '"uid": "SBX123"' in out
+
+
+def test_place_order_dry_run_in_production_names_production(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("TRADESMART_ENVIRONMENT", raising=False)
+    monkeypatch.setenv("TRADESMART_CLIENT_ID", "TEST123")
+    module = _load_example("place_order.py")
+    with respx.mock(assert_all_mocked=True, assert_all_called=False):
+        assert module.main([]) == 0
+    out = capsys.readouterr().out
+    assert "Environment: production" in out
+    assert f"POST {tradesmart.ClientConfig().base_url}/PlaceOrder" in out
+
+
+def test_order_lifecycle_live_names_the_environment_before_placing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _lifecycle(monkeypatch)
+    with respx.mock(assert_all_mocked=True) as router:
+        _lc_market(router)
+        router.post(f"{BASE}/PlaceOrder").respond(200, json={"stat": "Ok", "norenordno": _ORDER_ID})
+        router.post(f"{BASE}/OrderBook").mock(
+            side_effect=[_lc_book("OPEN"), _lc_book("OPEN", "501.00"), _lc_book("CANCELED")]
+        )
+        router.post(f"{BASE}/ModifyOrder").respond(200, json={"stat": "Ok", "result": _ORDER_ID})
+        router.post(f"{BASE}/CancelOrder").respond(200, json=fixture("cancel_order_success"))
+        assert module.main([*_LIFECYCLE_ARGS, "--live"]) == 0
+    out = capsys.readouterr().out
+    assert "Environment: production" in out
+    assert out.index("Environment: production") < out.index("Placed:")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["place_order.py", "order_lifecycle.py", "sliced_order.py", "gtt_alert.py", "oco_exit.py"],
+)
+def test_order_examples_say_how_to_run_them_in_the_sandbox(name: str) -> None:
+    doc = _load_example(name).__doc__ or ""
+    assert "TRADESMART_ENVIRONMENT=sandbox" in doc
+    assert "docs/sandbox.md" in doc
 
 
 # -- review round 1: client docs and examples -------------------------------------------------
@@ -1591,10 +1674,10 @@ def test_reference_from_env_expiry_names_the_app_key_case() -> None:
     assert "when `TRADESMART_APP_KEY` is not set" in text
 
 
-def test_reference_states_mcx_api_orders_not_yet_enabled() -> None:
+def test_reference_explains_an_mcx_ctclid_refusal_but_lists_no_mcx_limitation() -> None:
     text = _flat(REFERENCE)
     limitations = text[text.index("## Known limitations") :]
-    assert "CTCLID not assigned" in limitations and "not yet enabled" in limitations
+    assert "CTCLID" not in limitations
     troubleshooting = _section(text, "## Troubleshooting", "## Testing your strategy")
     assert "CTCLID not assigned" in troubleshooting
 

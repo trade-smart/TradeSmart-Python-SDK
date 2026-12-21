@@ -22,6 +22,9 @@ decisions keep it safe. User-facing reference: `sdk-python/docs/reference.md`; d
    never waits for user code, without extra concepts in the public API.
 7. **Lean** — runtime dependencies are `httpx`, `pydantic` v2 and `websockets` only.
 
+`ClientConfig.environment` is resolved once when a client or stream is built: addresses,
+variables and token file (see [The sandbox](sandbox.md)).
+
 ## Layers
 
 ```

@@ -7,7 +7,8 @@ something on your account say so.
 
 > **Real money.** Steps 6 to 8 place a real order on your TradeSmart account. The guide uses a
 > LIMIT BUY well **below** the market price so that it waits in the order book instead of
-> filling, and then cancels it. Read each step before you run it.
+> filling, and then cancels it. Read each step before you run it. To try them without your
+> live account, use the [sandbox](sandbox.md): log in with `--sandbox` and name the environment.
 
 Contents: [1. Get API access](#1-get-api-access) ·
 [2. Install](#2-install-the-sdk) · [3. Log in](#3-log-in-once-a-day) ·
@@ -105,7 +106,7 @@ pip install "tradesmart @ git+https://github.com/trade-smart/TradeSmart-Python-S
 Check it:
 
 ```bash
-python -c "import tradesmart; print(tradesmart.__version__)"    # 2.4.0
+python -c "import tradesmart; print(tradesmart.__version__)"    # 2.5.0
 ```
 
 ## 3. Log in once a day
@@ -424,8 +425,8 @@ with TradeSmartStream.from_env(on_order_update=on_order_update) as stream:
 `with stream:` connects (and raises if the login is refused or has expired) and stops the
 stream at the end. If the connection drops, the stream reconnects by itself; updates sent while
 it was down are not replayed, so check `client.orders()` after a reconnect. A script that
-already has a client can use `TradeSmartStream.from_client(client, ...)` instead. More in
-[Streaming](streaming.md).
+already has a client can use `TradeSmartStream.from_client(client, ...)` instead (in the sandbox,
+use it or pass the same config, see [The sandbox](sandbox.md)). More in [Streaming](streaming.md).
 
 ## 10. If something goes wrong
 

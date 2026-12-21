@@ -25,8 +25,11 @@ from pathlib import Path
 from typing import Any
 
 from tradesmart._token_store import private_file_problem, write_private
+from tradesmart.config import Environment
 
 FILE_NAME = "credentials.json"
+# The sandbox's saved keys (spec 6.8): never `credentials.json`.
+SANDBOX_FILE_NAME = "sandbox-credentials.json"
 VERSION = 1
 _FIELDS = ("app_key", "secret_key")
 
@@ -49,9 +52,30 @@ class SavedKeys:
     __str__ = __repr__
 
 
+def file_name(environment: Environment) -> str:
+    """The saved-keys file name of ``environment``."""
+    return SANDBOX_FILE_NAME if environment == "sandbox" else FILE_NAME
+
+
 def path_for(token_file: Path, name: str = FILE_NAME) -> Path:
     """The saved-keys file ``name`` in the folder of ``token_file``."""
     return token_file.parent / name
+
+
+def foreign_link(keys_path: Path, environment: Environment) -> str | None:
+    """Why ``keys_path`` (the keys file of ``environment``) is refused: a link (links followed)
+    to another environment's keys file (`credentials.json` or `<env>-credentials.json` other
+    than its own name); ``None`` when it is not such a link. Nothing is read.
+    """
+    real = Path(os.path.realpath(keys_path))
+    name = real.name.casefold()
+    own = file_name(environment)
+    if name != own and (name == FILE_NAME or name.endswith(f"-{FILE_NAME}")):
+        return (
+            f"{keys_path} is a link to another environment's saved keys ({real.name}); remove "
+            "the link (each environment keeps its own keys)."
+        )
+    return None
 
 
 def _refuse(path: Path, why: str) -> KeyFileError:

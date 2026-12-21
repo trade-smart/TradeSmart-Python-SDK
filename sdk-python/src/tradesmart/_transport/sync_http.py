@@ -13,6 +13,7 @@ from typing import Any, TypeVar
 
 import httpx
 
+from tradesmart._environments import auth_note
 from tradesmart._logging import get_logger, redact
 from tradesmart._transport.codec import (
     TOO_DEEP,
@@ -39,6 +40,7 @@ from tradesmart._transport.retry import RetryPolicy
 from tradesmart.config import ClientConfig, header_user_agent
 from tradesmart.endpoints.base import Call, EndpointSpec
 from tradesmart.errors import (
+    AuthenticationError,
     ConfigurationError,
     NetworkError,
     OrderStatusUnknownError,
@@ -222,8 +224,20 @@ def response_text(response: httpx.Response, body: bytes) -> str:
     return body.decode(response.encoding or "utf-8", errors="replace")
 
 
-def finish_response(spec: EndpointSpec[T], response: httpx.Response, text: str) -> T:
-    """Classify and parse ``text``, the body of ``response`` (parsed whatever the HTTP status)."""
+def add_auth_note(exc: AuthenticationError, note: str) -> None:
+    """Append ``note`` (the client's or stream's environment and host, spec 4.2) to an
+    authentication refusal the server sent; the cleaned server text before it is unchanged."""
+    exc.message = f"{exc.message}{note}"
+    exc.args = (exc.message,)
+
+
+def finish_response(
+    spec: EndpointSpec[T], response: httpx.Response, text: str, note: str = ""
+) -> T:
+    """Classify and parse ``text``, the body of ``response`` (parsed whatever the HTTP status).
+
+    ``note`` is added to an ``AuthenticationError`` the reply produced (spec 4.2).
+    """
     try:
         try:
             body = parse_response(
@@ -240,6 +254,8 @@ def finish_response(spec: EndpointSpec[T], response: httpx.Response, text: str) 
             )
         except TradeSmartError as exc:
             apply_retry_after(exc, response)
+            if isinstance(exc, AuthenticationError):
+                add_auth_note(exc, note)
             raise
         return spec.parse(body)
     except RecursionError:
@@ -289,6 +305,7 @@ class SyncTransport:
         self._timeout = httpx.Timeout(config.read_timeout, connect=config.connect_timeout)
         self._order_timeout = order_timeout(config)
         self._user_agent = header_user_agent(config)
+        self._auth_note = auth_note(config, "client")
         self._closed = False
 
     def _build_limiter(self, clock: Callable[[], float]) -> RateLimiterRegistry:
@@ -382,7 +399,7 @@ class SyncTransport:
         progress.sent = True
         response, text = self._send(request, spec, progress)
         log_response(spec, response, text, (time.perf_counter() - started) * 1000)
-        return finish_response(spec, response, text)
+        return finish_response(spec, response, text, self._auth_note)
 
     def _send(
         self, request: httpx.Request, spec: EndpointSpec[Any], progress: SendProgress

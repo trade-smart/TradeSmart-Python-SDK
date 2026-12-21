@@ -8,6 +8,11 @@ option) are saved per client id in ``credentials.json`` next to the token file
 (:mod:`tradesmart._key_store`; ``--no-save-keys`` skips it; keys from environment variables are
 never saved). The next login takes each key from the option / environment, else the saved entry,
 else the prompt. ``logout --forget-keys [--client-id ID]`` removes them.
+
+``--sandbox`` (every command; or ``TRADESMART_ENVIRONMENT=sandbox``) works against the TradeSmart
+sandbox (spec 6.8): its login page, ``sandbox-token.json`` and ``sandbox-credentials.json``, and
+only the ``TRADESMART_SANDBOX_*`` variables. Neither environment saves over or removes the other's
+token file.
 Exit codes: 0 success, 1 login failed, 2 usage or configuration error.
 """
 
@@ -32,11 +37,13 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
-from tradesmart import _key_store, _token_store
+from tradesmart import _environments, _key_store, _token_store
+from tradesmart._environments import VARIABLES, login_command
 from tradesmart._links import signup_url
 from tradesmart._text import VALUE_LIMIT, clean_server_text
 from tradesmart.client import TradeSmart
-from tradesmart.errors import TradeSmartError
+from tradesmart.config import ClientConfig, Environment
+from tradesmart.errors import ConfigurationError, TradeSmartError
 from tradesmart.models.base import IST
 
 _PROG = "python -m tradesmart"
@@ -50,6 +57,31 @@ _COMMANDS = ("login", "token-path", "logout")
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
+
+# The sandbox texts (spec 6.6, pinned in every SDK).
+_SANDBOX_FIRST_LINE = "SANDBOX: logging in to the TradeSmart sandbox (UAT), not your live account."
+_SANDBOX_ACCESS_HINT = (
+    "No sandbox access yet? Email support@tradesmartonline.in or call 022 6120 8000."
+)
+# What makes from_env() use the sandbox login (the success line after a sandbox login).
+_SANDBOX_FROM_ENV_WHEN = (
+    "when the config sets environment sandbox or TRADESMART_ENVIRONMENT=sandbox"
+)
+
+
+def _name_ignored_production_variable(wanted: str) -> None:
+    """In a sandbox login, on stderr, right before the value ``wanted`` (``client_id``,
+    ``app_key``, ``secret_key``) is asked for: its production variable when that is set (the
+    sandbox twin, a flag and the saved keys gave nothing, or it would not be asked for).
+    Presence only; the value is never read into anything or shown."""
+    ignored = getattr(VARIABLES["production"], wanted)
+    if _is_set(ignored):
+        _err(f"{ignored} is ignored in the sandbox; set {getattr(VARIABLES['sandbox'], wanted)}")
+
+
+def _is_set(name: str) -> bool:
+    """Whether the variable ``name`` holds a non-blank value (its value is not kept)."""
+    return bool(os.environ.get(name, "").strip())
 
 
 class _UsageError(Exception):
@@ -243,12 +275,19 @@ def _paste_code() -> str | None:
         return None
 
 
-def _receive_code(url: str, port: int, use_browser: bool, listen_host: str = _HOST) -> str | None:
+def _receive_code(
+    url: str,
+    port: int,
+    use_browser: bool,
+    listen_host: str = _HOST,
+    *,
+    login: str = f"{_PROG} login",
+) -> str | None:
     """Get the authorisation code: browser + local callback first, then a pasted code or URL.
 
     The redirect URL is always ``http://127.0.0.1:PORT/callback``; ``listen_host`` is only the
     address the server binds (inside a container: ``0.0.0.0`` with the port published to the
-    host's loopback).
+    host's loopback). ``login`` is the login command the hints name (``... --sandbox`` there).
     """
     if not use_browser:
         _say("Open this URL in a browser and log in:")
@@ -274,7 +313,7 @@ def _receive_code(url: str, port: int, use_browser: bool, listen_host: str = _HO
             _err(
                 f"Cannot use port {port}: another program is listening on {listen_host}:{port}, "
                 "so the redirect after the login would reach it. The browser is not opened. "
-                f"Stop that program and run `{_PROG} login` again, or open the URL below, log in "
+                f"Stop that program and run `{login}` again, or open the URL below, log in "
                 "and paste the code from the address bar."
             )
         else:
@@ -299,25 +338,34 @@ def _receive_code(url: str, port: int, use_browser: bool, listen_host: str = _HO
             code = _wait_for_code(server, _CALLBACK_TIMEOUT)
             if code is not None:
                 return code
-            _err(
-                "No redirect received in time. If no browser opened, run "
-                f"`{_PROG} login --no-browser`."
-            )
+            _err(f"No redirect received in time. If no browser opened, run `{login} --no-browser`.")
     finally:
         if server is not None:
             server.server_close()
     return _paste_code()
 
 
+def _prompt(prefix: str, label: str) -> str:
+    """``Client id: `` (``Sandbox client id: `` with the prefix ``sandbox ``)."""
+    text = f"{prefix}{label}"
+    return f"{text[0].upper()}{text[1:]}: "
+
+
 def _setting(
-    value: str | None, env: str, label: str, flag: str | None, ask: Callable[[str], str]
+    value: str | None,
+    env: str,
+    label: str,
+    flag: str | None,
+    ask: Callable[[str], str],
+    *,
+    prompt_prefix: str = "",
 ) -> str:
     """A flag value, else the environment variable, else an interactive prompt."""
     if value is None:
         value = os.environ.get(env) or None
     if value is None:
         try:
-            value = ask(f"{label[0].upper()}{label[1:]}: ")
+            value = ask(_prompt(prompt_prefix, label))
         except EOFError:
             how = f"pass {flag} or set {env}" if flag else f"set {env}"
             raise _UsageError(f"No {label} given: {how}.") from None
@@ -335,13 +383,65 @@ def _ask_hidden(prompt: str) -> str:
     return getpass.getpass(prompt)
 
 
+def _environment(args: argparse.Namespace) -> Environment:
+    """The command's environment: ``--sandbox``, else ``TRADESMART_ENVIRONMENT``, else production.
+
+    A bad variable, or ``--sandbox`` with ``TRADESMART_ENVIRONMENT=production``, is a usage error
+    (exit 2, before anything is read, sent or removed).
+    """
+    try:
+        variable = _environments.selected_by_variable()
+    except ConfigurationError as exc:
+        raise _UsageError(str(exc)) from None
+    args.by_variable = False
+    args.variable_set = variable is not None  # set and not blank (blank is unset)
+    if args.sandbox:
+        if variable == "production":
+            raise _UsageError(
+                f"--sandbox conflicts with {_environments.VARIABLE}=production; remove one"
+            )
+        return "sandbox"
+    if variable is None:
+        return "production"
+    args.by_variable = True  # TRADESMART_ENVIRONMENT decided (spec 6.8)
+    return variable
+
+
+def _by_variable(args: argparse.Namespace) -> bool:
+    """Whether ``TRADESMART_ENVIRONMENT`` decided the command's environment (no ``--sandbox``)."""
+    return bool(getattr(args, "by_variable", False))
+
+
+def _variable_set(args: argparse.Namespace) -> bool:
+    """Whether ``TRADESMART_ENVIRONMENT`` is set (not blank), with or without ``--sandbox``."""
+    return bool(getattr(args, "variable_set", False))
+
+
+def _variable_note(args: argparse.Namespace) -> str | None:
+    """The note saying ``TRADESMART_ENVIRONMENT`` chose the sandbox; ``None`` otherwise."""
+    if _env(args) == "sandbox" and _by_variable(args):
+        return _environments.VARIABLE_NOTE
+    return None
+
+
 def _token_file(args: argparse.Namespace) -> Path:
+    """The token file of the command: ``--token-file``, else the environment's (spec 6.8)."""
     option = cast("str | None", args.token_file)
     # Absolute, so the printed TRADESMART_TOKEN_FILE and logout hints work from any directory
     # (token_path() makes a relative TRADESMART_TOKEN_FILE absolute too).
     if not option:
-        return _token_store.token_path()
+        return _token_store.token_path(_env(args))
     return Path(os.path.abspath(os.path.expanduser(option)))  # abspath keeps a symlink's path
+
+
+def _env(args: argparse.Namespace) -> Environment:
+    """The environment ``main`` decided for this command."""
+    return cast(Environment, args.environment)
+
+
+def _command(environment: Environment, name: str) -> str:
+    """``python -m tradesmart <name>``, with ``--sandbox`` in the sandbox."""
+    return f"{_PROG} {name} --sandbox" if environment == "sandbox" else f"{_PROG} {name}"
 
 
 _SAVED = "saved"
@@ -370,11 +470,43 @@ class _Keys:
         return _SAVED in self.sources
 
 
-def _quoted_arg(text: str) -> str:
-    """``text`` as one command-line argument: as is when plain, else quoted for this platform."""
+# After a printed command whose quoting works only in PowerShell (spec 6.8).
+_POWERSHELL_ONLY = " (PowerShell)"
+
+
+class _Printed(str):
+    """A command to print; ``powershell_only`` when an argument in it is quoted for PowerShell
+    only (Windows, a path holding ``$``, a backtick, ``%`` or a quote). Every str operation (``+``,
+    an f-string, ``str()``) returns a plain ``str`` and drops the flag: pass the object itself."""
+
+    powershell_only = False
+
+
+def _argument(text: str) -> tuple[str, bool]:
+    """``text`` as one command-line argument (as is when plain, else quoted for this platform)
+    and whether that quoting works only in PowerShell."""
     if text and all(c.isascii() and (c.isalnum() or c in "-_.") for c in text):
-        return text
-    return _command_arg(text)[0]
+        return text, False
+    return _command_arg(text)
+
+
+def _path_arg(path: Path) -> str:
+    """``path`` as the last argument of a printed command, followed by `` (PowerShell)`` when
+    its quoting works only in PowerShell (the refusals of spec 6.8)."""
+    arg, powershell_only = _command_arg(str(path))
+    return arg + (_POWERSHELL_ONLY if powershell_only else "")
+
+
+def _backticked(command: str, client_id: str | None = None) -> str:
+    """```command [--client-id ID]``` and `` (PowerShell)`` after it when an argument in it is
+    quoted for PowerShell only."""
+    powershell_only = bool(getattr(command, "powershell_only", False))
+    text = str(command)
+    if client_id is not None:
+        arg, client_only = _argument(client_id)
+        text += f" --client-id {arg}"
+        powershell_only = powershell_only or client_only
+    return f"`{text}`" + (_POWERSHELL_ONLY if powershell_only else "")
 
 
 def _resolve_keys(
@@ -384,13 +516,16 @@ def _resolve_keys(
     app_key_option: str | None,
     app_key_env: str,
     secret_key_env: str,
-    forget_command: str,
+    forget_command: _Printed,
     app_key_flag: str | None = "--app-key",
+    prompt_prefix: str = "",
+    before_prompt: Callable[[str], None] | None = None,
 ) -> _Keys:
     """App Key and Secret from, in order: the option / environment, the saved entry, a prompt.
 
     The saved-keys file is read only when a key is still missing; an unusable file is a usage
-    error (its content is never shown).
+    error (its content is never shown). ``before_prompt`` is called with ``app_key`` or
+    ``secret_key`` right before that key is asked for (and only then).
     """
     found: dict[str, tuple[str, str] | None] = {
         "app_key": None,
@@ -408,7 +543,8 @@ def _resolve_keys(
         except _key_store.KeyFileError as exc:
             raise _UsageError(
                 f"Cannot log in with saved keys: {exc}. Remove that file with "
-                f"`{forget_command}` (it removes every saved key there and the saved login), "
+                f"{_backticked(forget_command)} (it removes every saved key there and the saved "
+                "login), "
                 f"or set {app_key_env} and {secret_key_env}."
             ) from None
         if saved is not None:
@@ -418,8 +554,10 @@ def _resolve_keys(
     labels = {"app_key": "app key", "secret_key": "secret key"}
     for name in ("app_key", "secret_key"):
         if found[name] is None:
+            if before_prompt is not None:
+                before_prompt(name)
             try:
-                found[name] = (_ask_hidden(f"{labels[name].capitalize()}: "), _TYPED)
+                found[name] = (_ask_hidden(_prompt(prompt_prefix, labels[name])), _TYPED)
             except EOFError:
                 env = app_key_env if name == "app_key" else secret_key_env
                 flag = app_key_flag if name == "app_key" else None
@@ -434,18 +572,20 @@ def _resolve_keys(
     return _Keys(app_key, secret_key, app_key_source, secret_key_source)
 
 
-def _saved_keys_hint(keys: _Keys, client_id: str, keys_path: Path, forget_command: str) -> None:
+def _saved_keys_hint(
+    keys: _Keys, client_id: str, keys_path: Path, forget_command: _Printed
+) -> None:
     """After a failed login: the saved keys may be wrong; say how to forget them (no loop)."""
     if not keys.any_saved:
         return
     _err(
         f"The keys saved for {client_id} in {keys_path} were used. If they are wrong or were "
         f"changed on the API Dashboard, forget them with "
-        f"`{forget_command} --client-id {_quoted_arg(client_id)}` and log in again."
+        f"{_backticked(forget_command, client_id)} and log in again."
     )
 
 
-def _remember_keys(keys: _Keys, client_id: str, keys_path: Path, forget_command: str) -> None:
+def _remember_keys(keys: _Keys, client_id: str, keys_path: Path, forget_command: _Printed) -> None:
     """Save the typed keys (never ones from the environment) after a successful login."""
     given = {
         "app_key": keys.app_key if keys.app_key_source == _TYPED else None,
@@ -471,74 +611,116 @@ def _remember_keys(keys: _Keys, client_id: str, keys_path: Path, forget_command:
         f"Saved the {what} for {client_id} to {keys_path} (readable only by you, not "
         "encrypted); the next login uses them."
     )
-    _say(f"Forget them with `{forget_command} --client-id {_quoted_arg(client_id)}`.")
+    _say(f"Forget them with {_backticked(forget_command, client_id)}.")
 
 
-def _forget_command(base: str, path: Path) -> str:
-    """``<base> logout --forget-keys`` naming ``path`` when it is not the default token file."""
-    command = f"{base} logout"
-    if path != _token_store.token_path():
-        command += f" --token-file {_command_arg(str(path))[0]}"
-    return command + " --forget-keys"
+def _forget_command(base: str, path: Path, environment: Environment = "production") -> _Printed:
+    """``<base> logout [--sandbox] --forget-keys`` naming ``path`` when it is not the default
+    token file of ``environment``."""
+    command = f"{base} logout --sandbox" if environment == "sandbox" else f"{base} logout"
+    powershell_only = False
+    if path != _token_store.token_path(environment):
+        arg, powershell_only = _command_arg(str(path))
+        command += f" --token-file {arg}"
+    printed = _Printed(command + " --forget-keys")
+    printed.powershell_only = powershell_only
+    return printed
 
 
-def _other_environment_keys(keys_path: Path) -> str | None:
-    """Why the production keys file is refused: a link to another environment's keys file.
+def _other_environment_keys(keys_path: Path, environment: Environment = "production") -> str | None:
+    """Why the keys file of ``environment`` is refused: a link to another environment's keys file.
 
-    Other environments keep their keys in ``<env>-credentials.json``; reading or rewriting one
-    through the production name would mix the environments (the mirror of their own check).
+    Each environment keeps its own keys (``credentials.json``, ``sandbox-credentials.json``,
+    ``<env>-credentials.json``); reading or rewriting one through another's name would mix the
+    environments.
     """
-    real = Path(os.path.realpath(keys_path))
-    name = real.name.casefold()
-    if name != _key_store.FILE_NAME and name.endswith(f"-{_key_store.FILE_NAME}"):
-        return (
-            f"{keys_path} is a link to another environment's saved keys ({real.name}); remove "
-            "the link (each environment keeps its own keys)."
-        )
-    return None
+    return _key_store.foreign_link(keys_path, environment)
+
+
+def _keys_file(path: Path, environment: Environment) -> Path:
+    """The saved-keys file of ``environment`` beside the token file ``path``."""
+    return _key_store.path_for(path, _key_store.file_name(environment))
 
 
 def _login(args: argparse.Namespace) -> int:
+    environment = _env(args)
+    names = VARIABLES[environment]
+    login = login_command(environment)
+    if environment == "sandbox":
+        _say(_SANDBOX_FIRST_LINE)
+        note = _variable_note(args)
+        if note is not None:
+            _say(note)
     path = _token_file(args)
-    keys_path = _key_store.path_for(path)
-    forget = _forget_command(_PROG, path)
-    problem = _other_environment_keys(keys_path)
+    # Never replace the other environment's login (spec 6.8): checked before any prompt or request.
+    refusal = _token_store.refuse_save(
+        path,
+        environment,
+        path_arg=_path_arg(path),
+        variable_set=_variable_set(args),
+    )
+    if refusal is not None:
+        _err(refusal)
+        return EXIT_USAGE
+    keys_path = _keys_file(path, environment)
+    forget = _forget_command(_PROG, path, environment)
+    problem = _other_environment_keys(keys_path, environment)
     if problem is not None:
         _err(f"Cannot use the saved keys: {problem}")
         return EXIT_USAGE
     first_login = not path.exists() and not keys_path.exists()
+    sandbox = environment == "sandbox"
+    prefix = "sandbox " if sandbox else ""
+    # A production variable the sandbox ignores is named right before its value is asked for.
+    ignored = _name_ignored_production_variable if sandbox else None
 
     def ask_client_id(prompt: str) -> str:
+        if ignored is not None:
+            ignored("client_id")
         if first_login:  # a newcomer may have no account yet; returning users are not told again
-            _say(f"No TradeSmart account yet? Open one at {signup_url('cli')}")
+            if environment == "sandbox":
+                _say(_SANDBOX_ACCESS_HINT)
+            else:
+                _say(f"No TradeSmart account yet? Open one at {signup_url('cli')}")
         return _ask_visible(prompt)
 
     try:
         client_id = _setting(
-            args.client_id, "TRADESMART_CLIENT_ID", "client id", "--client-id", ask_client_id
+            args.client_id,
+            names.client_id,
+            "client id",
+            "--client-id",
+            ask_client_id,
+            prompt_prefix=prefix,
         )
         keys = _resolve_keys(
             client_id,
             keys_path,
             app_key_option=args.app_key,
-            app_key_env="TRADESMART_APP_KEY",
-            secret_key_env="TRADESMART_SECRET_KEY",  # noqa: S106 - a variable name, not a key
+            app_key_env=names.app_key,
+            secret_key_env=names.secret_key,
             forget_command=forget,
+            prompt_prefix=prefix,
+            before_prompt=ignored,
         )
     except _UsageError as exc:
         _err(str(exc))
         return EXIT_USAGE
     if keys.any_saved:
         _say(f"Using the {_saved_what(keys)} saved for {client_id} in {keys_path}.")
-    with TradeSmart(client_id, app_key=keys.app_key, secret_key=keys.secret_key) as client:
+    config = ClientConfig(environment=environment)  # the sandbox's login page and REST host
+    with TradeSmart(
+        client_id, app_key=keys.app_key, secret_key=keys.secret_key, config=config
+    ) as client:
         code = _receive_code(
             client.login_url(),
             args.port,
             use_browser=not args.no_browser,
             listen_host=args.listen_host,
+            login=login,
         )
         if code is None:
-            _err(f"No authorisation code received; run `{_PROG} login` again.")
+            _err(f"No authorisation code received; run `{login}` again.")
             _saved_keys_hint(keys, client_id, keys_path, forget)
             return EXIT_FAILED
         try:
@@ -557,11 +739,11 @@ def _login(args: argparse.Namespace) -> int:
             return EXIT_FAILED
     client_id = token.user_id or token.account_id or client_id  # the server's spelling
     try:
-        saved = _token_store.save(client_id, token, path)
+        saved = _token_store.save(client_id, token, path, environment=environment)
     except OSError as exc:
         _err(
             f"Logged in, but the token could not be saved to {path} ({_reason(exc)}). "
-            f"Choose another file with --token-file PATH and run `{_PROG} login` again "
+            f"Choose another file with --token-file PATH and run `{login}` again "
             "(the login code is single-use)."
         )
         return EXIT_FAILED
@@ -569,24 +751,29 @@ def _login(args: argparse.Namespace) -> int:
     # Server text (``uname``, ``uid``) reaches the terminal without ESC or another control.
     name = clean_server_text(token.uname or client_id, VALUE_LIMIT)
     account_id = clean_server_text(token.user_id or client_id, VALUE_LIMIT)
-    _say(f"Logged in as {name} ({account_id}).")
+    if environment == "sandbox":
+        _say(f"Logged in to the SANDBOX as {name} ({account_id}).")
+    else:
+        _say(f"Logged in as {name} ({account_id}).")
     _say(
         f"The token is valid until {expires:%Y-%m-%d %H:%M} IST "
         "(TradeSmart tokens expire daily at 06:00 IST)."
     )
-    logout, note = f"{_PROG} logout", ""
-    if saved == _token_store.token_path():
-        _say(f"Saved to {saved}; TradeSmart.from_env() uses it.")
+    logout, note = _command(environment, "logout"), ""
+    # In the sandbox, say what makes from_env() use the sandbox login (spec 6.6).
+    when = f" {_SANDBOX_FROM_ENV_WHEN}" if environment == "sandbox" else ""
+    if saved == _token_store.token_path(environment):
+        _say(f"Saved to {saved}; TradeSmart.from_env() uses it{when}.")
     else:
         _say(
-            f"Saved to {saved}. For TradeSmart.from_env() to use this file, set "
-            "TRADESMART_TOKEN_FILE in the environment of your scripts:"
+            f"Saved to {saved}. For TradeSmart.from_env() to use this file{when}, set "
+            f"{names.token_file} in the environment of your scripts:"
         )
-        for line in _env_hints(str(saved)):
+        for line in _env_hints(str(saved), names.token_file):
             _say(f"  {line}")
         arg, powershell_only = _command_arg(str(saved))
         logout += f" --token-file {arg}"
-        note = " (PowerShell)" if powershell_only else ""
+        note = _POWERSHELL_ONLY if powershell_only else ""
     _say(f"Remove the saved login with `{logout}`{note}.")
     if not args.no_save_keys:
         _remember_keys(keys, client_id, keys_path, forget)
@@ -625,17 +812,18 @@ def _cmd_safe(text: str) -> bool:
     return "%" not in text and '"' not in text
 
 
-def _env_hints(path: str) -> list[str]:
-    """Commands setting ``TRADESMART_TOKEN_FILE`` for each shell of the current platform."""
+def _env_hints(path: str, variable: str = _token_store.ENV_VAR) -> list[str]:
+    """Commands setting ``variable`` (``TRADESMART_TOKEN_FILE``, or the sandbox's) to ``path``
+    for each shell of the current platform."""
     if _token_store._os_name() != "nt":
-        return [f"export {_token_store.ENV_VAR}={_posix_quote(path)}"]
+        return [f"export {variable}={_posix_quote(path)}"]
     cmd = (
-        f'set "{_token_store.ENV_VAR}={path}"'
+        f'set "{variable}={path}"'
         if _cmd_safe(path)
         else "(this path cannot be quoted safely for cmd; use PowerShell)"
     )
     return [
-        f"PowerShell: $env:{_token_store.ENV_VAR} = {_powershell_quote(path)}",
+        f"PowerShell: $env:{variable} = {_powershell_quote(path)}",
         f"cmd:        {cmd}",
     ]
 
@@ -654,12 +842,15 @@ def _command_arg(path: str) -> tuple[str, bool]:
 
 
 def _token_path(args: argparse.Namespace) -> int:
+    note = _variable_note(args)
+    if note is not None:
+        _err(note)  # stdout stays the bare path
     _say(str(_token_file(args)))
     return EXIT_OK
 
 
 def _remove_login(path: Path) -> int:
-    """Delete the token file and say so."""
+    """Delete the token file ``path`` (always the resolved path, never a default) and say so."""
     try:
         removed = _token_store.delete(path)
     except OSError as exc:
@@ -669,14 +860,14 @@ def _remove_login(path: Path) -> int:
     return EXIT_OK
 
 
-def _forget_keys(keys_path: Path, client_id: str | None, forget_command: str) -> int:
+def _forget_keys(keys_path: Path, client_id: str | None, forget_command: _Printed) -> int:
     """Remove the saved keys of ``client_id``, or the whole file when ``None``; say which."""
     if client_id is not None:
         try:
             forgotten = _key_store.forget(keys_path, client_id)
         except _key_store.KeyFileError as exc:
             _err(
-                f"Cannot forget the keys of {client_id}: {exc}. Run `{forget_command}` "
+                f"Cannot forget the keys of {client_id}: {exc}. Run {_backticked(forget_command)} "
                 "(without --client-id) to remove the whole file."
             )
             return EXIT_FAILED
@@ -708,17 +899,31 @@ def _forget_keys(keys_path: Path, client_id: str | None, forget_command: str) ->
 
 
 def _logout(args: argparse.Namespace) -> int:
+    environment = _env(args)
+    note = _variable_note(args)
+    if note is not None:
+        _err(note)
     path = _token_file(args)
+    # Never remove the other environment's login (spec 6.8); nothing is removed, keys included.
+    refusal = _token_store.refuse_logout(
+        path,
+        environment,
+        path_arg=_path_arg(path),
+        variable_set=_variable_set(args),
+    )
+    if refusal is not None:
+        _err(refusal)
+        return EXIT_FAILED
     status = _remove_login(path)
     if args.forget_keys:
-        keys_path = _key_store.path_for(path)
+        keys_path = _keys_file(path, environment)
         client_id = cast("str | None", args.client_id)
         client_id = client_id.strip() if client_id is not None else None  # blank: refused in main
-        problem = _other_environment_keys(keys_path) if client_id is not None else None
+        problem = _other_environment_keys(keys_path, environment) if client_id is not None else None
         if problem is not None:  # forgetting one id would rewrite that file under this name
             _err(f"Cannot forget the keys of {client_id}: {problem}")
             return EXIT_FAILED
-        forgot = _forget_keys(keys_path, client_id, _forget_command(_PROG, path))
+        forgot = _forget_keys(keys_path, client_id, _forget_command(_PROG, path, environment))
         status = max(status, forgot)
     return status
 
@@ -750,7 +955,15 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--token-file",
         metavar="PATH",
-        help="token file to use instead of TRADESMART_TOKEN_FILE or the per-user default",
+        help="token file to use instead of TRADESMART_TOKEN_FILE (TRADESMART_SANDBOX_TOKEN_FILE "
+        "with --sandbox) or the per-user default",
+    )
+    common.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="use the TradeSmart sandbox (UAT), not your live account: its login page, "
+        "sandbox-token.json, sandbox-credentials.json and only the TRADESMART_SANDBOX_* "
+        "variables (also selected by TRADESMART_ENVIRONMENT=sandbox)",
     )
     parser = argparse.ArgumentParser(
         prog=_PROG,
@@ -763,13 +976,19 @@ def _parser() -> argparse.ArgumentParser:
         parents=[common],
         help="log in in the browser and save the access token (default)",
         description="Log in in the browser and save the access token (valid until 06:00 IST). "
-        "The secret key is read from TRADESMART_SECRET_KEY or asked for without echo.",
+        "The secret key is read from TRADESMART_SECRET_KEY (TRADESMART_SANDBOX_SECRET_KEY with "
+        "--sandbox), the saved keys, or asked for without echo.",
     )
-    login.add_argument("--client-id", help="your TradeSmart client id (else TRADESMART_CLIENT_ID)")
+    login.add_argument(
+        "--client-id",
+        help="your TradeSmart client id (else TRADESMART_CLIENT_ID; with --sandbox "
+        "TRADESMART_SANDBOX_CLIENT_ID)",
+    )
     login.add_argument(
         "--app-key",
         help="your app's App Key; prefer TRADESMART_APP_KEY or the prompt (command-line "
-        "arguments are visible to other local users)",
+        "arguments are visible to other local users; with --sandbox the variable is "
+        "TRADESMART_SANDBOX_APP_KEY)",
     )
     login.add_argument(
         "--port",
@@ -798,8 +1017,8 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not save the App Key and Secret key typed at the prompt (or given with "
         "--app-key). By default they are saved after a successful login, per client id, in "
-        "credentials.json next to the token file (owner-only, not encrypted); keys from "
-        "environment variables are never saved",
+        "credentials.json (sandbox-credentials.json with --sandbox) next to the token file "
+        "(owner-only, not encrypted); keys from environment variables are never saved",
     )
     login.set_defaults(handler=_login)
     commands.add_parser(
@@ -852,6 +1071,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(args_list)
     if args.command == "logout":
         _check_logout_args(args)
+    try:  # every command, before anything is read, sent or removed
+        args.environment = _environment(args)
+    except _UsageError as exc:
+        _err(str(exc))
+        return EXIT_USAGE
     handler = cast("Callable[[argparse.Namespace], int]", args.handler)
     try:
         return handler(args)

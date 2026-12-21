@@ -9,6 +9,7 @@ from typing import TypeVar
 
 import httpx
 
+from tradesmart._environments import auth_note
 from tradesmart._transport.limits import (
     DEADLINE_FACTOR,
     MAX_RESPONSE_BYTES,
@@ -70,6 +71,7 @@ class AsyncTransport:
         self._timeout = httpx.Timeout(config.read_timeout, connect=config.connect_timeout)
         self._order_timeout = order_timeout(config)
         self._user_agent = header_user_agent(config)
+        self._auth_note = auth_note(config, "client")
         self._closed = False
 
     def _build_limiter(self, clock: Callable[[], float]) -> RateLimiterRegistry:
@@ -166,7 +168,7 @@ class AsyncTransport:
         progress.sent = True
         response, text = await self._send(call, request, progress, started)
         log_response(spec, response, text, (time.perf_counter() - started) * 1000)
-        return finish_response(spec, response, text)
+        return finish_response(spec, response, text, self._auth_note)
 
     async def _send(
         self, call: Call[T], request: httpx.Request, progress: SendProgress, started: float

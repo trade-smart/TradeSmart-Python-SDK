@@ -40,7 +40,10 @@ match, limits check, pacing, circuit breakers, caps, the stop file) stays in the
 re-checked before every place and modify. A driver never decides whether an order may be sent.
 
 The driver builds its client from the same `TRADESMART_*` environment variables and the same saved
-login as the SDK's own live tests, and never writes them anywhere.
+login as the SDK's own live tests, and never writes them anywhere. A driver never follows the
+clients' sandbox switch (`sdk-behaviour.md` 6.8): the harness passes no `TRADESMART_ENVIRONMENT` or
+`TRADESMART_SANDBOX_*` variable to a driver (the live-SDK compose file names none; the JavaScript
+driver also drops any it inherits). A new driver must not pass them either.
 
 **Order rate (mock session only).** When the owner's mock-only rate switch is on
 (`TRADESMART_LIVE_MOCK_ORDER_RATE`; the harness checks it, the driver
@@ -48,7 +51,7 @@ never reads or parses it), the harness puts the run's rate in the driver's envir
 `TRADESMART_LIVE_DRIVER_ORDER_RATE=<N>`, a plain integer from 10 to 600, and only then; it drops any
 inherited value of that variable otherwise. The driver builds its client with that per-minute order
 limit (Python `order_rate_limit_per_minute`, JavaScript `orderRateLimitPerMinute`, Java the same
-setting, .NET and Go `OrderRateLimitPerMinute`) and keeps the SDK's per-second default (10, so no algo id is needed; the harness's own
+setting, .NET and Go `OrderRateLimitPerMinute`, Rust `order_rate_limit_per_minute`) and keeps the SDK's per-second default (10, so no algo id is needed; the harness's own
 pacer sends at most 9 order calls a second); unset, the SDK default (600 order calls a minute, places, modifies, cancels and exits together) stands. A value that is not a plain integer from 10 to 600
 (ASCII digits, no sign, no leading zero, no decimals, nothing around it) is a start-up refusal like
 the two above: one line to stderr, a non-zero exit, no client built.
@@ -61,9 +64,9 @@ The first line the driver writes, once its client is built:
 {"hello": {"sdk": "javascript", "version": "2.1.0", "environment": "uat", "client_id": "<id>", "run": "<nonce>", "protocol": 2}}
 ```
 
-- `sdk`: the SDK's name (`python`, `javascript`, `java`, `dotnet`, `go`), `version`: its version.
+- `sdk`: the SDK's name (`python`, `javascript`, `java`, `dotnet`, `go`, `rust`), `version`: its version.
 - `environment`: the environment the client was built for (`uat` or `production`, the
-  `TRADESMART_ENV` name; `production` when it is unset).
+  `TRADESMART_ENV` name; `production` when it is unset; never the sandbox switch's `environment`).
 - `client_id`: the account the client holds. This is the **one place** a driver writes an account
   id (see "What a driver must not do"). The harness compares it, ignoring letter case, with
   `TRADESMART_LIVE_ORDER_ACCOUNT` and with its own Python client's id, and refuses to start on a
@@ -186,7 +189,7 @@ A call that raised:
   `ConfigurationError`, `ValueError`), as listed in the conformance vectors. A driver maps its
   language's error to the contract name; an unknown error is reported as `OrderStatusUnknownError` for a
   state-changing call (the outcome is ambiguous), never as a success. A `PriceBandError` (Java and
-  .NET `PriceBandException`, `sdk-behaviour.md` 4.2.2) is reported as `OrderRejectedError` (it is
+  .NET `PriceBandException`, Go `*PriceBandError`, Rust `Error::PriceBand`, `sdk-behaviour.md` 4.2.2) is reported as `OrderRejectedError` (it is
   one; the protocol has no other name for it and its version is unchanged).
 - `message`: the error's message.
 - `raw`: the error's **wire body**, the response body as the SDK kept it on the error, filled from

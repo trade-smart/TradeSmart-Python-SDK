@@ -44,7 +44,9 @@ def test_gen_acs_tok_failure_is_authentication_error() -> None:
     assert "used-code" not in str(info.value)
 
 
-_NO_EMSG = "GenAcsTok failed (no error message from the server)"
+# generate_session adds the client's environment and REST host to the server's refusal.
+_NOTE = " (this client: production, v2api.tradesmartonline.in)"
+_NO_EMSG = "GenAcsTok failed (no error message from the server)" + _NOTE
 _GEN_ACS_TOK_FAILURES = [
     pytest.param(200, {"stat": "Not_Ok"}, _NO_EMSG, id="200-no-emsg"),
     pytest.param(500, {"stat": "Not_Ok"}, _NO_EMSG, id="500-no-emsg"),
@@ -53,13 +55,13 @@ _GEN_ACS_TOK_FAILURES = [
     pytest.param(
         200,
         {"stat": "Not_Ok", "emsg": "Invalid Input"},
-        "GenAcsTok failed: Invalid Input",
+        "GenAcsTok failed: Invalid Input" + _NOTE,
         id="200-emsg",
     ),
     pytest.param(
         403,
         {"stat": "Not_Ok", "emsg": "Invalid Session"},
-        "GenAcsTok failed: Invalid Session",
+        "GenAcsTok failed: Invalid Session" + _NOTE,
         id="403-emsg",
     ),
 ]
@@ -192,7 +194,7 @@ def test_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TRADESMART_ACCESS_TOKEN", "test-access-token")
     c = TradeSmart.from_env()
     assert c.client_id == "TEST123" and "test-access-token" not in repr(c)
-    assert repr(c) == "TradeSmart(client_id='TEST123')"
+    assert repr(c) == "TradeSmart(client_id='TEST123', environment='production')"
 
 
 def test_from_env_requires_client_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,7 +238,7 @@ async def test_async_generate_token_and_request() -> None:
     async with AsyncTradeSmart("TEST123", app_key="ABC", secret_key="123") as c:
         await c.generate_session("x1y2z3")
         assert await c.request("Limits", {}, state_changing=False) == {"stat": "Ok"}
-        assert repr(c) == "AsyncTradeSmart(client_id='TEST123')"
+        assert repr(c) == "AsyncTradeSmart(client_id='TEST123', environment='production')"
     assert route.calls.last.request.headers["Authorization"] == "Bearer test-access-token"
 
 
@@ -278,4 +280,21 @@ def test_async_login_url_and_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert AsyncTradeSmart("TEST123", app_key="ABC").login_url().endswith("?client_id=ABC")
     monkeypatch.setenv("TRADESMART_CLIENT_ID", "TEST123")
     monkeypatch.setenv("TRADESMART_ACCESS_TOKEN", "test-access-token")
-    assert repr(AsyncTradeSmart.from_env()) == "AsyncTradeSmart(client_id='TEST123')"
+    assert repr(AsyncTradeSmart.from_env()) == (
+        "AsyncTradeSmart(client_id='TEST123', environment='production')"
+    )
+
+
+def test_sandbox_missing_token_hint_names_the_switch() -> None:
+    from tradesmart import ClientConfig
+
+    sandbox = TradeSmart("TEST123", config=ClientConfig(environment="sandbox"))
+    with pytest.raises(AuthenticationError) as info:
+        sandbox.profile()
+    text = str(info.value)
+    assert "python -m tradesmart login --sandbox" in text
+    assert "from_env() and environment='sandbox' (or TRADESMART_ENVIRONMENT=sandbox)" in text
+    with pytest.raises(AuthenticationError) as production:
+        TradeSmart("TEST123").profile()
+    assert "and build the client with from_env()" in str(production.value)
+    assert "sandbox" not in str(production.value)

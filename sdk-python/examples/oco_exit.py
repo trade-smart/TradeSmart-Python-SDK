@@ -15,7 +15,10 @@ between the two triggers.
 
 ``main()`` runs it against ``tradesmart.testing.OfflineBroker``, an in-memory broker: no account,
 keys, network or market hours. The offline broker does not simulate OCO triggering.
-``exit_long(TradeSmart.from_env(), ...)`` would place a real OCO on your account.
+``exit_long(TradeSmart.from_env(), ...)`` would place a real OCO on your account. To try it against
+TradeSmart's sandbox instead, run ``python -m tradesmart login --sandbox`` and set
+``TRADESMART_ENVIRONMENT=sandbox`` (see docs/sandbox.md); print ``client.environment`` before the
+first OCO.
 
 Run:  python oco_exit.py
 Guide: docs/oco.md.

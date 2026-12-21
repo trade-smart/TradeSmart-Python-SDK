@@ -2331,3 +2331,64 @@ def test_the_reply_timeout_allows_the_limiters_wait_at_600() -> None:
     assert default_reply_timeout(ClientConfig(order_rate_limit_per_minute=600)) == 30.0
     text = (REPO / "specifications" / "live-driver.md").read_text(encoding="utf-8")
     assert DRIVER_ORDER_RATE_ENV in text
+
+
+CO_FILL_CASE = "cobo-nse-l-co-lmt-day-buy-fill"
+
+
+def _leg_left(session: gate.MatrixSession, order_id: str, *, cancelled: bool = True) -> None:
+    """A CO leg noted open after its exit; with ``cancelled`` the teardown's one cancel was
+    acknowledged and the leg stayed open (``exit_leg_left``)."""
+    session.ledger.note("exit_leg_open", order_id=order_id, segment="nse", case_id=CO_FILL_CASE,
+                        tradingsymbol="SBIN-EQ")  # fmt: skip
+    if cancelled:
+        session.ledger.note("exit_leg_left", order_id=order_id, segment="nse")
+
+
+def test_a_later_sdk_starts_past_an_exit_leg_an_earlier_sdk_listed(tmp_path: Path) -> None:
+    # Owner, 21 Dec 2026: a CO / BO leg left open after its exit and the teardown's cancel is
+    # listed, not CHECK THE ACCOUNT; the next SDK of the group starts past it and never touches it.
+    group = RunGroup(("python", "javascript"))
+    root = tmp_path / "runs"
+    first = _session(MatrixClient(), root, group=group)
+    _leg_left(first, "1001")
+    matrix_conftest.end_session(first, group)
+    assert group.check_the_account is None
+    leg_row = ("1001", "TRIGGER_PENDING", f"sdkuat-{first.run_id}-p01k-1")
+    client = MatrixClient(books=[_book(leg_row)])
+    second = _session(client, root, sdk_name="javascript", group=group,
+                      factory=lambda: FakeSdk())  # fmt: skip
+    assert "1001" in second.ignored_open
+    report = calls.cancel_ours(second)
+    assert "1001" in report.untouched and client.count("cancel_order") == 0
+    gate.release_run_lock(second)
+
+
+def test_a_later_sdk_still_stops_on_an_open_order_no_earlier_sdk_listed(tmp_path: Path) -> None:
+    from tests.live_orders.uat_matrix.guard import StopRun
+
+    group = RunGroup(("python", "javascript"))
+    root = tmp_path / "runs"
+    first = _session(MatrixClient(), root, group=group)
+    _leg_left(first, "1001")
+    matrix_conftest.end_session(first, group)
+    client = MatrixClient(books=[_book(("2002", "OPEN", "not-ours"))])
+    with pytest.raises(StopRun, match="2002"):
+        _session(client, root, sdk_name="javascript", group=group, factory=lambda: FakeSdk())
+
+
+def test_a_later_sdk_stops_on_a_leg_an_earlier_sdk_never_cancelled(tmp_path: Path) -> None:
+    # Review, 21 Dec 2026: an earlier run interrupted before its teardown (or whose cancel had an
+    # unknown outcome) noted the leg exit_leg_open only; a resumed later SDK must still stop.
+    from tests.live_orders.uat_matrix.guard import StopRun
+
+    group = RunGroup(("python", "javascript"))
+    root = tmp_path / "runs"
+    first = _session(MatrixClient(), root, group=group)
+    _leg_left(first, "1001", cancelled=False)
+    gate.release_run_lock(first)  # no teardown: the run was interrupted
+    leg_row = ("1001", "TRIGGER_PENDING", f"sdkuat-{first.run_id}-p01k-1")
+    client = MatrixClient(books=[_book(leg_row)])
+    with pytest.raises(StopRun, match="1001"):
+        _session(client, root, sdk_name="javascript", group=group, factory=lambda: FakeSdk())
+    assert client.count("cancel_order") == 0

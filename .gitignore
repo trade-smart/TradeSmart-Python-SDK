@@ -50,5 +50,8 @@ Thumbs.db
 # Observations recorded by the live tests and probes
 .live-results/
 
+# Built live-order drivers (the harness's driver store)
+.live-drivers/
+
 # git worktrees for parallel feature work (superpowers:using-git-worktrees)
 .worktrees/

@@ -22,6 +22,11 @@ Live:     ``python examples/order_lifecycle.py --symbol SBIN-EQ --price P --new-
 
 Safety: the order carries a unique ``tag``. If placing it ends in ``OrderStatusUnknownError``
 the script looks for that tag in the order book and never sends the order a second time.
+
+Try it in the sandbox first (TradeSmart's test environment, not your live account): run
+``python -m tradesmart login --sandbox`` once, then run the script with
+``TRADESMART_ENVIRONMENT=sandbox`` set in the same shell (see docs/sandbox.md). A live run prints
+the environment (``Environment: sandbox`` or ``Environment: production``) before anything is sent.
 """
 
 from __future__ import annotations
@@ -298,6 +303,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Not logged in, nothing was sent: {exc}", file=sys.stderr)
         return 2
     with client:
+        # Before anything is sent: which account this order goes to.
+        print(f"Environment: {client.environment} (REST {client.config.base_url})")
         try:
             checked = checked_plan(client, plan)
             if checked is None:

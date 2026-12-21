@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -159,7 +160,7 @@ def test_from_env_forwards_config_and_sync_callbacks(_no_saved_login: Path) -> N
         )
     }
     stream = TradeSmartStream.from_env(config=config, **callbacks)
-    assert stream._stream._config is config
+    assert stream._stream._config == dataclasses.replace(config, environment="production")
     for name, callback in callbacks.items():
         assert getattr(stream, f"_{name}") is callback
 
@@ -177,7 +178,7 @@ def test_from_env_forwards_config_and_async_callbacks(_no_saved_login: Path) -> 
     stream = AsyncTradeSmartStream.from_env(
         config=config, on_message=on_message, on_state_change=on_state_change
     )
-    assert stream._config is config
+    assert stream._config == dataclasses.replace(config, environment="production")
     assert stream._on_message is on_message
     assert stream._on_state_change is on_state_change
 
@@ -231,7 +232,8 @@ def test_from_client_uses_the_client_id_and_token(
     inner = _inner(stream)
     assert _identity(stream) == ("TEST123", FILE_TOKEN)
     assert inner._access_token is token  # keeps the expiry for the connect check
-    assert inner._config is config  # the client's config by default
+    assert inner._config is client.config  # the client's (resolved) config by default
+    assert inner._config == dataclasses.replace(config, environment="production")
 
 
 @pytest.mark.parametrize("cls", STREAMS)
@@ -240,7 +242,7 @@ def test_from_client_with_a_plain_token_and_own_config(cls: type[AnyStream]) -> 
     config = ClientConfig(heartbeat_interval=3)
     stream = cls.from_client(client, config=config)
     assert _identity(stream) == ("TEST123", "test-access-token")
-    assert _inner(stream)._config is config
+    assert _inner(stream)._config == dataclasses.replace(config, environment="production")
 
 
 def test_from_client_forwards_callbacks() -> None:
